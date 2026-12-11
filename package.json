@@ -28,6 +28,7 @@
     "check": "bun run format:check && bun run lint && bun run check:arch && bun run typecheck && bun run test",
     "db:generate": "bun --filter @app/api db:generate",
     "db:migrate": "bun --filter @app/api db:migrate",
+    "db:bootstrap": "bun --filter @app/api db:bootstrap",
     "db:push": "bun --filter @app/api db:push",
     "prepare": "lefthook install 2>/dev/null || true"
   },

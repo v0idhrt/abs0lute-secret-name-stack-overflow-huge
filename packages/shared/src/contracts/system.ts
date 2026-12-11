@@ -15,6 +15,7 @@ export const SystemHealthSchema = z.object({
   uptimeSeconds: z.number(),
   dependencies: z.object({
     database: DependencyStatusSchema,
+    redis: DependencyStatusSchema,
     llmGateway: DependencyStatusSchema,
   }),
 });

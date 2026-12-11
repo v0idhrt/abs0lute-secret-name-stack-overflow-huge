@@ -30,10 +30,14 @@ export function SystemStatusCard() {
       </div>
 
       {data && (
-        <dl className="mt-4 grid grid-cols-2 gap-3 text-xs text-slate-400 sm:grid-cols-3">
+        <dl className="mt-4 grid grid-cols-2 gap-3 text-xs text-slate-400 sm:grid-cols-4">
           <div>
             <dt className="text-slate-500">Database</dt>
             <dd className="mt-0.5 font-mono text-slate-200">{data.dependencies.database}</dd>
+          </div>
+          <div>
+            <dt className="text-slate-500">Redis</dt>
+            <dd className="mt-0.5 font-mono text-slate-200">{data.dependencies.redis}</dd>
           </div>
           <div>
             <dt className="text-slate-500">LLM Gateway</dt>

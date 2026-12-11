@@ -1,23 +1,23 @@
-name: CI
+name: CI / CD
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
-permissions:
-  contents: read
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   quality:
     name: Lint, Typecheck, Tests & Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -26,7 +26,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -50,10 +50,13 @@ jobs:
         run: bun run build
 
   docker:
-    name: Validate Docker Multi-Stage Builds
+    name: Build & Publish Container Images
     needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout repository
@@ -62,20 +65,154 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build API image
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push API image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: apps/api/Dockerfile
-          push: false
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ghcr.io/${{ github.repository }}/api:latest
+            ghcr.io/${{ github.repository }}/api:${{ github.sha }}
           cache-from: type=gha,scope=api
           cache-to: type=gha,scope=api,mode=max
 
-      - name: Build Web image
+      - name: Build & Push Web image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: apps/web/Dockerfile
-          push: false
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ghcr.io/${{ github.repository }}/web:latest
+            ghcr.io/${{ github.repository }}/web:${{ github.sha }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
+
+  deploy:
+    name: Deploy to Production VPS
+    needs: docker
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST || '83.219.248.140' }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      PUBLIC_DOMAIN: ${{ vars.PUBLIC_DOMAIN || 'sad31dasd13esd.boxes-app.site' }}
+      GHCR_REPO: ${{ github.repository }}
+      IMAGE_TAG: ${{ github.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "DEPLOY_SSH_KEY secret is not configured; skipping remote deploy."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync configuration and deploy stack on VPS
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFIGURED_USER: ${{ vars.DEPLOY_USER || '' }}
+          GRAFANA_PASSWORD_SECRET: ${{ secrets.GRAFANA_ADMIN_PASSWORD || '' }}
+        run: |
+          SSH_OPTS="-i ~/.ssh/deploy_key -p ${DEPLOY_PORT} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10"
+          REMOTE_USER=""
+          for candidate in $CONFIGURED_USER root ubuntu debian admin; do
+            [ -z "$candidate" ] && continue
+            if ssh $SSH_OPTS "${candidate}@${DEPLOY_HOST}" "true" 2>/dev/null; then
+              REMOTE_USER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$REMOTE_USER" ]; then
+            echo "Failed to authenticate to ${DEPLOY_HOST} via SSH."
+            exit 1
+          fi
+
+          SUDO=""
+          if [ "$REMOTE_USER" != "root" ]; then
+            SUDO="sudo"
+          fi
+
+          ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "$SUDO mkdir -p /opt/platform && $SUDO chown -R ${REMOTE_USER}:${REMOTE_USER} /opt/platform"
+          tar czf - docker-compose.prod.yml infra | ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "tar xzf - -C /opt/platform"
+
+          ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" \
+            "SUDO='$SUDO' PUBLIC_DOMAIN='$PUBLIC_DOMAIN' GHCR_REPO='$GHCR_REPO' IMAGE_TAG='$IMAGE_TAG' GHCR_ACTOR='$GHCR_ACTOR' GHCR_TOKEN='$GHCR_TOKEN' GRAFANA_PASSWORD_SECRET='$GRAFANA_PASSWORD_SECRET' bash -s" << 'EOF'
+          set -euo pipefail
+          cd /opt/platform
+
+          if ! command -v docker >/dev/null 2>&1; then
+            curl -fsSL https://get.docker.com | $SUDO sh
+          fi
+
+          if [ ! -f .env ]; then
+            PG_PASS="$(openssl rand -hex 16)"
+            GF_PASS="${GRAFANA_PASSWORD_SECRET:-$(openssl rand -hex 12)}"
+            printf '%s\n' \
+              "POSTGRES_USER=app" \
+              "POSTGRES_PASSWORD=${PG_PASS}" \
+              "POSTGRES_DB=platform_db" \
+              "GRAFANA_ADMIN_USER=admin" \
+              "GRAFANA_ADMIN_PASSWORD=${GF_PASS}" > .env
+            chmod 600 .env
+          elif [ -n "$GRAFANA_PASSWORD_SECRET" ]; then
+            sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env
+            echo "GRAFANA_ADMIN_PASSWORD=${GRAFANA_PASSWORD_SECRET}" >> .env
+          fi
+
+          sed -i '/^PUBLIC_DOMAIN=/d; /^GHCR_REPO=/d; /^IMAGE_TAG=/d' .env
+          {
+            echo "PUBLIC_DOMAIN=${PUBLIC_DOMAIN}"
+            echo "GHCR_REPO=${GHCR_REPO}"
+            echo "IMAGE_TAG=${IMAGE_TAG}"
+          } >> .env
+
+          echo "$GHCR_TOKEN" | $SUDO docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+          $SUDO docker compose -f docker-compose.prod.yml pull
+          $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
+
+          echo "Waiting for local API & DB/Redis readiness..."
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8080/api/v1/system/health | grep -q '"status":"ok"'; then
+              echo "Internal stack healthcheck passed:"
+              curl -fsS http://127.0.0.1:8080/api/v1/system/health
+              echo ""
+              exit 0
+            fi
+            sleep 3
+          done
+
+          echo "Healthcheck timed out. Container statuses:"
+          $SUDO docker compose -f docker-compose.prod.yml ps
+          $SUDO docker compose -f docker-compose.prod.yml logs --tail=50
+          exit 1
+          EOF

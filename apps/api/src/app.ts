@@ -4,12 +4,14 @@ import { cors } from 'hono/cors';
 import { requestId } from 'hono/request-id';
 import { config } from './core/config';
 import { handleError, handleNotFound } from './core/errors';
+import { metricsMiddleware, renderPrometheusMetrics } from './core/metrics';
 import { systemRoutes } from './modules/system';
 
 export function createApp() {
   const base = new OpenAPIHono();
 
   base.use('*', requestId());
+  base.use('*', metricsMiddleware());
   base.use(
     '/api/*',
     cors({
@@ -25,12 +27,18 @@ export function createApp() {
   // Register module vertical slices here (chained for end-to-end Hono RPC type inference)
   const routes = base.route('/api/v1/system', systemRoutes);
 
+  base.get('/api/metrics', (c) => {
+    return c.body(renderPrometheusMetrics(), 200, {
+      'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
+    });
+  });
+
   base.doc('/api/openapi.json', {
     openapi: '3.1.0',
     info: {
       title: 'Platform API',
       version: '0.1.0',
-      description: 'Modular Monolith API (Hono + Zod OpenAPI + Drizzle)',
+      description: 'Modular Monolith API (Hono + Zod OpenAPI + Drizzle + Redis)',
     },
   });
 

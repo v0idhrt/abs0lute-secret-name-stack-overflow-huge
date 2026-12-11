@@ -1,6 +1,6 @@
 # Архитектура платформы и инженерные решения
 
-Документ описывает архитектурный фундамент проекта, выбор технологического стека, организацию модулей, инфраструктуру и контур контроля качества (CI/CD).
+Документ описывает архитектурный фундамент проекта, выбор технологического стека, организацию модулей, production-инфраструктуру, наблюдаемость и CI/CD.
 
 ---
 
@@ -11,39 +11,43 @@
 ```mermaid
 flowchart LR
   subgraph Client["Клиентский контур"]
-    Web["React 19 + Vite 8 SPA<br/>(apps/web)"]
+    Browser["Desktop & Mobile Web"]
   end
 
-  subgraph Edge["Ingress / Reverse Proxy"]
-    Nginx["Nginx 1.31<br/>Static + /api SSE Proxy"]
+  subgraph Ingress["Production Ingress"]
+    Caddy["Caddy 2 (Auto-HTTPS / HTTP3)"]
+    Nginx["Nginx 1.31 (SPA + /api SSE Proxy)"]
   end
 
   subgraph Backend["Backend Modular Monolith (apps/api — Bun + Hono 5)"]
+    Migrator["Init Job: Drizzle Migrate + Seed"]
     Routes["OpenAPI 3.1 Router + Hono RPC"]
-    ModSystem["Module: system"]
-    ModDomain["Modules: <domain slices>"]
+    ModDomain["Vertical Modules (system, ...)"]
     CoreLLM["Port: LlmGateway"]
-    CoreDB["Drizzle ORM Core"]
+    Metrics["/api/metrics Exporter"]
   end
 
-  subgraph Storage["Хранилище"]
+  subgraph Data["Данные и Кэш"]
     PG[("PostgreSQL 16 + pgvector<br/>ACID + JSONB + Vector")]
+    Redis[("Redis 7 (AOF)<br/>Cache / Rate-Limit / State")]
   end
 
-  subgraph External["Внешние провайдеры"]
-    OpenAI["OpenAI-compatible / Local LLM API"]
-    Mock["Deterministic Fallback Adapter"]
+  subgraph Observability["Observability-as-Code"]
+    Prom["Prometheus 3"]
+    Grafana["Grafana 11 (/grafana/)"]
   end
 
-  Web <-->|"Typed Hono RPC / SSE"| Nginx
-  Nginx <--> Routes
-  Routes --> ModSystem
+  Browser <-->|"TLS :443"| Caddy
+  Caddy --> Nginx
+  Caddy -->|"/grafana/*"| Grafana
+  Nginx -->|"/api/*"| Routes
   Routes --> ModDomain
-  ModDomain --> CoreDB
+  Migrator --> PG
+  ModDomain --> PG
+  ModDomain --> Redis
   ModDomain --> CoreLLM
-  CoreDB --> PG
-  CoreLLM --> OpenAI
-  CoreLLM -.->|"Circuit-breaker / Offline"| Mock
+  Prom -->|"Scrape 5s"| Metrics
+  Grafana --> Prom
 ```
 
 ### Почему Modular Monolith, а не микросервисы на старте
@@ -59,32 +63,29 @@ flowchart LR
 
 ## 2. Технологический стек
 
-| Уровень              | Технология                                       | Обоснование выбора                                                                                                                          |
-| -------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime & Workspaces | **Bun 1.4+**                                     | Единое управление монорепозиторием, быстрый старт HTTP-сервера и мгновенная установка зависимостей                                          |
-| Язык и типизация     | **TypeScript 7 (`strict`) + Zod 4**              | Сквозная статическая и рантайм-валидация контрактов между API, БД, LLM и UI                                                                 |
-| Backend API          | **Hono 5 + `@hono/zod-openapi` + Scalar**        | Web-Standards HTTP-фреймворк, автогенерация OpenAPI 3.1 (`/api/openapi.json`), интерактивная документация `/api/docs` и `Hono RPC`          |
-| СУБД и ORM           | **PostgreSQL 16 (`pgvector`) + Drizzle ORM**     | ACID-транзакции, `JSONB` для гибких структур и векторный поиск `pgvector` в единой БД без лишних хранилищ                                   |
-| LLM-интеграция       | **`LlmGateway` (OpenAI SDK + Mock Fallback)**    | Поддержка любых облачных и локальных OpenAI-compatible API с автоматическим отказоустойчивым fallback-режимом                               |
-| Frontend             | **React 19.3 + Vite 8 (Rolldown) + Tailwind v4** | Высокая скорость сборки, реактивный UI с `@tanstack/react-query`, адаптивность под ПК и смартфоны (`browserslist: > 0.1%, last 2 versions`) |
-| Качество и тесты     | **Biome 2.6 + Vitest 5 + Lefthook**              | Единый Rust-линтер/форматтер на всю монорепу, быстрые интеграционные тесты API и UI-компонентов                                             |
+| Уровень              | Технология                                             | Обоснование выбора                                                                                                                          |
+| -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime & Workspaces | **Bun 1.4.5**                                          | Единое управление монорепозиторием, быстрый старт HTTP-сервера и воспроизводимый `bun.lock`                                                 |
+| Язык и типизация     | **TypeScript 7 (`strict`) + Zod 4**                    | Сквозная статическая и рантайм-валидация контрактов между API, БД, LLM и UI                                                                 |
+| Backend API          | **Hono 5 + `@hono/zod-openapi` + Scalar**              | Web-Standards HTTP-фреймворк, автогенерация OpenAPI 3.1 (`/api/openapi.json`), интерактивная документация `/api/docs` и `Hono RPC`          |
+| СУБД и Кэш           | **PostgreSQL 16 (`pgvector`) + Drizzle ORM + Redis 7** | ACID-транзакции, `JSONB`, векторный поиск `pgvector` в единой СУБД + быстрый кэш/квоты/состояние в Redis                                    |
+| LLM-интеграция       | **`LlmGateway` (OpenAI SDK + Mock Fallback)**          | Поддержка любых облачных и локальных OpenAI-compatible API с метриками латентности и отказоустойчивым fallback                              |
+| Frontend             | **React 19.3 + Vite 8 (Rolldown) + Tailwind v4**       | Высокая скорость сборки, реактивный UI с `@tanstack/react-query`, адаптивность под ПК и смартфоны (`browserslist: > 0.1%, last 2 versions`) |
+| Observability        | **Prometheus 3 + Grafana 11 (Auto-Provisioned)**       | Встроенный экспорт метрик RPS, гистограмм P95 латентности, памяти и вызовов LLM с готовым дашбордом из кода                                 |
+| Качество и тесты     | **Biome 2.6 + Vitest 5 + Lefthook**                    | Единый Rust-линтер/форматтер на всю монорепу, контрактные тесты API и компонентные тесты UI                                                 |
 
 ---
 
-## 3. Инфраструктура и контроль качества (CI/CD)
+## 3. Инфраструктура, Наблюдаемость и CI/CD
 
-### Контейнеризация (`Docker` & `docker-compose.yml`)
+### Production-контур (`docker-compose.prod.yml`)
 
-- **`apps/api/Dockerfile`** — multi-stage сборка с кэшированием слоёв workspace-манифестов и запуском от непривилегированного пользователя (`USER node`).
-- **`apps/web/Dockerfile` + `nginx.conf`** — сборка статики через Vite 8 и раздача через `Nginx 1.31` с поддержкой SPA-роутинга и отключённой буферизацией (`proxy_buffering off`) на `/api/*` для корректного проброса SSE-стриминга от LLM.
-- **`postgres` (`pgvector/pgvector:pg16`)** — изолирован во внутренней Docker-сети с проверкой готовности `pg_isready` (`healthcheck`).
+- **Ingress & Auto-TLS (`Caddy 2`):** автоматически выпускает и обновляет Let's Encrypt сертификаты для `sad31dasd13esd.boxes-app.site` (включая HTTP/3), проксирует трафик без буферизации (`flush_interval -1`) и изолирует внутренние порты БД/Redis.
+- **Авто-миграции и идемпотентный Seed (`migrator`):** одноразовый init-контейнер перед стартом `api` активирует расширение `pgvector`, применяет SQL-миграции `Drizzle` и выполняет идемпотентное начальное наполнение БД.
+- **Изоляция метрик:** эндпоинт `/api/metrics` закрыт от внешнего интернета на уровне `Nginx` (`403 Forbidden`) и опрашивается `Prometheus` только внутри приватной Docker-сети каждые 5 секунд. `Grafana` автоматически провиженит datasource и стартовый дашборд (`infra/monitoring/grafana/`) и доступна по защищённому пути `/grafana/`.
 
-### Пайплайн GitHub Actions (`.github/workflows/ci.yml`)
+### Пайплайн GitHub Actions CI/CD (`.github/workflows/ci.yml`)
 
-На каждый `push` и `pull_request` автоматически выполняются:
-
-1. **Formatting & Linting (`Biome 2.6`)** — единый стиль кода и статический анализ без предупреждений.
-2. **Architecture Boundary Check (`check:arch`)** — автоматическая защита от нарушения инкапсуляции между вертикальными модулями.
-3. **Strict Typecheck (`TypeScript 7`)** — проверка типов всех пакетов монорепозитория (`shared`, `api`, `web`).
-4. **Automated Tests (`Vitest 5`)** — контрактные тесты HTTP API (включая валидацию OpenAPI 3.1 схемы) и компонентные тесты фронтенда.
-5. **Production Build & Docker Buildx Validation** — проверка собираемости фронтенд-бандла, серверного бандла и multi-stage Docker-образов с GHA-кэшированием слоёв.
+1. **`quality`:** `Biome format/lint` → `check:arch` (границы модулей) → `TypeScript 7` → `Vitest 5` → `bun run build`.
+2. **`docker`:** multi-stage сборка `api` и `web` с кэшированием слоёв GitHub Actions и публикацией версионированных образов (`:latest` и `:<git-sha>`) в **GitHub Container Registry (`ghcr.io`)**.
+3. **`deploy`:** автоматическая выкатка на production VPS при пуше в `main` с сериализованной очередью (`concurrency: production-deploy`), идемпотентным обновлением контейнеров, прогоном миграций и обязательным post-deploy smoke-тестом `/api/v1/system/health`.

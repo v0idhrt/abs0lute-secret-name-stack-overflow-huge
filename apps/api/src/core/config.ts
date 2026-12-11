@@ -5,6 +5,7 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   DATABASE_URL: z.string().optional(),
+  REDIS_URL: z.string().optional(),
   LLM_PROVIDER: z.enum(['mock', 'openai', 'auto']).default('auto'),
   LLM_BASE_URL: z.string().default('http://localhost:11434/v1'),
   LLM_API_KEY: z.string().optional(),

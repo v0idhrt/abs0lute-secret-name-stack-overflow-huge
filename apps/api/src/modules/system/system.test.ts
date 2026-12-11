@@ -15,7 +15,19 @@ describe('system module', () => {
     expect(parsed.success).toBe(true);
     if (parsed.success) {
       expect(parsed.data.service).toBe('@app/api');
+      expect(parsed.data.dependencies.redis).toBeDefined();
     }
+  });
+
+  it('exposes Prometheus exposition metrics endpoint', async () => {
+    await app.request('/api/v1/system/health');
+    const res = await app.request('/api/metrics');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/plain');
+
+    const text = await res.text();
+    expect(text).toContain('platform_http_requests_total');
+    expect(text).toContain('platform_http_request_duration_seconds_bucket');
   });
 
   it('exposes OpenAPI 3.1 specification', async () => {

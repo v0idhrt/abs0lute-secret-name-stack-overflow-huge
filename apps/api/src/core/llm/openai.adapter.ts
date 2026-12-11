@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import type { AppConfig } from '../config';
+import { recordLlmMetric } from '../metrics';
 import type { LlmCompletionInput, LlmCompletionOutput, LlmGateway } from './llm.port';
 
 export class OpenAiCompatibleLlmAdapter implements LlmGateway {
@@ -20,6 +21,7 @@ export class OpenAiCompatibleLlmAdapter implements LlmGateway {
   }
 
   async complete(input: LlmCompletionInput): Promise<LlmCompletionOutput> {
+    const start = performance.now();
     try {
       const response = await this.client.chat.completions.create({
         model: this.model,
@@ -27,6 +29,7 @@ export class OpenAiCompatibleLlmAdapter implements LlmGateway {
         temperature: input.temperature ?? 0.2,
       });
 
+      recordLlmMetric('openai', 'ok', (performance.now() - start) / 1000);
       const content = response.choices[0]?.message?.content ?? '';
       return {
         content,
@@ -34,9 +37,12 @@ export class OpenAiCompatibleLlmAdapter implements LlmGateway {
         model: response.model || this.model,
       };
     } catch (error) {
+      const elapsed = (performance.now() - start) / 1000;
       if (this.fallback) {
+        recordLlmMetric('openai', 'fallback', elapsed);
         return this.fallback.complete(input);
       }
+      recordLlmMetric('openai', 'error', elapsed);
       throw error;
     }
   }

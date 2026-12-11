@@ -20,6 +20,7 @@ describe('SystemStatusCard', () => {
       uptimeSeconds: 12,
       dependencies: {
         database: 'unconfigured',
+        redis: 'unconfigured',
         llmGateway: 'mock',
       },
     };

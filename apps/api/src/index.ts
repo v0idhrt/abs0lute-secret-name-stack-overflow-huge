@@ -1,6 +1,7 @@
 import { app } from './app';
 import { config } from './core/config';
 import { closeDatabase } from './core/db';
+import { closeRedis } from './core/redis';
 
 const server = Bun.serve({
   port: config.PORT,
@@ -12,7 +13,7 @@ console.info(`[api] Listening on http://localhost:${server.port} (docs: /api/doc
 async function shutdown(signal: string) {
   console.info(`[api] Received ${signal}, shutting down gracefully...`);
   await server.stop();
-  await closeDatabase();
+  await Promise.all([closeDatabase(), closeRedis()]);
   process.exit(0);
 }
 
