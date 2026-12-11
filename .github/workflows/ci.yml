@@ -212,14 +212,40 @@ jobs:
             echo "$GHCR_TOKEN" | $SUDO docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
             $SUDO docker compose -f docker-compose.prod.yml pull
             $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
-            $SUDO docker compose -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null || true
+
+            echo "===HOST_INGRESS==="
+            if $SUDO systemctl is-active --quiet caddy && [ -f /etc/caddy/Caddyfile ]; then
+              if ! $SUDO grep -rnF "$PUBLIC_DOMAIN" /etc/caddy/ >/dev/null 2>&1; then
+                $SUDO cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-pre-platform
+                printf '\n%s {\n  encode zstd gzip\n  reverse_proxy 127.0.0.1:8080 {\n    flush_interval -1\n  }\n}\n' "$PUBLIC_DOMAIN" | $SUDO tee -a /etc/caddy/Caddyfile >/dev/null
+                if $SUDO caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+                  $SUDO systemctl reload caddy
+                  echo "Configured host systemd Caddy for ${PUBLIC_DOMAIN} -> 127.0.0.1:8080"
+                else
+                  $SUDO cp /etc/caddy/Caddyfile.bak-pre-platform /etc/caddy/Caddyfile
+                  echo "Caddyfile validation failed; restored backup"
+                fi
+              else
+                echo "Host systemd Caddy already contains ${PUBLIC_DOMAIN}"
+              fi
+            else
+              echo "Non-systemd ingress on :80/:443:"
+              $SUDO ss -tulpn | grep -E ':(80|443)\b' || true
+              $SUDO docker ps --format '{{.Names}}|{{.Image}}|{{.Ports}}' | grep -E '80|443|caddy|nginx|traefik' || true
+              for cid in $($SUDO docker ps -q); do
+                cname="$($SUDO docker inspect --format '{{.Name}}' "$cid")"
+                case "$cname" in *caddy*|*proxy*|*ingress*)
+                  echo "Container $cname mounts:"
+                  $SUDO docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$cid"
+                  ;;
+                esac
+              done
+            fi
 
             for i in $(seq 1 20); do
               HEALTH_PAYLOAD="$($SUDO docker compose -f docker-compose.prod.yml exec -T web wget -qO- http://127.0.0.1:8080/api/v1/system/health 2>/dev/null || true)"
               if printf '%s' "$HEALTH_PAYLOAD" | grep -q '"status":"ok"'; then
                 echo "HEALTH_OK=${HEALTH_PAYLOAD}"
-                echo "===CADDY_LOGS==="
-                $SUDO docker compose -f docker-compose.prod.yml logs --tail=15 caddy 2>&1 || true
                 exit 0
               fi
               sleep 3
@@ -233,11 +259,11 @@ jobs:
           RC=$?
           cat "$DEPLOY_LOG"
           HEALTH_LINE="$(grep 'HEALTH_OK=' "$DEPLOY_LOG" | tail -n 1 || true)"
-          CADDY_LINES="$(sed -n '/===CADDY_LOGS===/,$p' "$DEPLOY_LOG" | tail -n +2 | tr '\r\n' '  ' | cut -c1-1000)"
+          INGRESS_LINES="$(sed -n '/===HOST_INGRESS===/,/HEALTH_OK=/p' "$DEPLOY_LOG" | head -n -1 | tail -n +2 | tr '\r\n' '  ' | cut -c1-1000)"
           if [ "$RC" -ne 0 ]; then
             SUMMARY="$(tail -n 30 "$DEPLOY_LOG" | tr '\r\n' '  ' | cut -c1-1200)"
             echo "::error title=Deploy Diagnostic::${SUMMARY}"
             exit "$RC"
           fi
           echo "::notice title=Stack Health::${HEALTH_LINE}"
-          echo "::notice title=Caddy Logs::${CADDY_LINES}"
+          echo "::notice title=Ingress Status::${INGRESS_LINES}"

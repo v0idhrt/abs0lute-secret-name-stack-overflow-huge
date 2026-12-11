@@ -76,7 +76,7 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${APP_HOST_PORT:-8080}:8080"
 
   prometheus:
     image: prom/prometheus:v3.2.1
@@ -109,33 +109,8 @@ services:
       - ./infra/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
 
-  caddy:
-    image: caddy:2.9-alpine
-    restart: unless-stopped
-    logging: *default-logging
-    dns:
-      - 1.1.1.1
-      - 8.8.8.8
-    depends_on:
-      web:
-        condition: service_healthy
-      grafana:
-        condition: service_started
-    environment:
-      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-sad31dasd13esd.boxes-app.site}
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-
 volumes:
   pg_data:
   redis_data:
   prometheus_data:
   grafana_data:
-  caddy_data:
-  caddy_config:
