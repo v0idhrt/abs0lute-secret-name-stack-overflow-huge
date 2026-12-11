@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -119,14 +119,14 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Configure SSH key
         env:
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           if [ -z "$SSH_PRIVATE_KEY" ]; then
-            echo "DEPLOY_SSH_KEY secret is not configured; skipping remote deploy."
+            echo "::error title=Missing Secret::DEPLOY_SSH_KEY secret is not configured."
             exit 1
           fi
           mkdir -p ~/.ssh
@@ -142,80 +142,91 @@ jobs:
           CONFIGURED_USER: ${{ vars.DEPLOY_USER || '' }}
           GRAFANA_PASSWORD_SECRET: ${{ secrets.GRAFANA_ADMIN_PASSWORD || '' }}
         run: |
-          SSH_OPTS="-i ~/.ssh/deploy_key -p ${DEPLOY_PORT} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10"
-          REMOTE_USER=""
-          for candidate in $CONFIGURED_USER root ubuntu debian admin; do
-            [ -z "$candidate" ] && continue
-            if ssh $SSH_OPTS "${candidate}@${DEPLOY_HOST}" "true" 2>/dev/null; then
-              REMOTE_USER="$candidate"
-              break
-            fi
-          done
+          set +e
+          DEPLOY_LOG="$(mktemp)"
+          (
+            set -euo pipefail
+            SSH_OPTS="-i ~/.ssh/deploy_key -p ${DEPLOY_PORT} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10"
+            REMOTE_USER=""
+            for candidate in $CONFIGURED_USER root ubuntu debian admin v0idhrt; do
+              [ -z "$candidate" ] && continue
+              if ssh $SSH_OPTS "${candidate}@${DEPLOY_HOST}" "true" 2>/dev/null; then
+                REMOTE_USER="$candidate"
+                break
+              fi
+            done
 
-          if [ -z "$REMOTE_USER" ]; then
-            echo "Failed to authenticate to ${DEPLOY_HOST} via SSH."
+            if [ -z "$REMOTE_USER" ]; then
+              echo "SSH auth failed for all candidate users on ${DEPLOY_HOST}"
+              ssh -v $SSH_OPTS "root@${DEPLOY_HOST}" "true" 2>&1 | grep -E "Offering|Authentications|Permission|debug1: Next" || true
+              exit 1
+            fi
+
+            echo "Authenticated as ${REMOTE_USER}@${DEPLOY_HOST}"
+            SUDO=""
+            if [ "$REMOTE_USER" != "root" ]; then
+              SUDO="sudo"
+            fi
+
+            ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "$SUDO ss -tulpn | grep -E ':(80|443|8080)\b' || true; [ -f /etc/caddy/Caddyfile ] && echo 'HOST_CADDYFILE:' && head -n 30 /etc/caddy/Caddyfile || true; $SUDO docker ps --format '{{.Names}} {{.Ports}}' || true"
+            ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "$SUDO mkdir -p /opt/platform && $SUDO chown -R ${REMOTE_USER}:${REMOTE_USER} /opt/platform"
+            tar czf - docker-compose.prod.yml infra | ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "tar xzf - -C /opt/platform"
+
+            ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" \
+              "SUDO='$SUDO' PUBLIC_DOMAIN='$PUBLIC_DOMAIN' GHCR_REPO='$GHCR_REPO' IMAGE_TAG='$IMAGE_TAG' GHCR_ACTOR='$GHCR_ACTOR' GHCR_TOKEN='$GHCR_TOKEN' GRAFANA_PASSWORD_SECRET='$GRAFANA_PASSWORD_SECRET' bash -s" << 'EOF'
+            set -euo pipefail
+            cd /opt/platform
+
+            if ! command -v docker >/dev/null 2>&1; then
+              curl -fsSL https://get.docker.com | $SUDO sh
+            fi
+
+            if [ ! -f .env ]; then
+              PG_PASS="$(openssl rand -hex 16)"
+              GF_PASS="${GRAFANA_PASSWORD_SECRET:-$(openssl rand -hex 12)}"
+              printf '%s\n' \
+                "POSTGRES_USER=app" \
+                "POSTGRES_PASSWORD=${PG_PASS}" \
+                "POSTGRES_DB=platform_db" \
+                "GRAFANA_ADMIN_USER=admin" \
+                "GRAFANA_ADMIN_PASSWORD=${GF_PASS}" > .env
+              chmod 600 .env
+            elif [ -n "$GRAFANA_PASSWORD_SECRET" ]; then
+              sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env
+              echo "GRAFANA_ADMIN_PASSWORD=${GRAFANA_PASSWORD_SECRET}" >> .env
+            fi
+
+            sed -i '/^PUBLIC_DOMAIN=/d; /^GHCR_REPO=/d; /^IMAGE_TAG=/d' .env
+            {
+              echo "PUBLIC_DOMAIN=${PUBLIC_DOMAIN}"
+              echo "GHCR_REPO=${GHCR_REPO}"
+              echo "IMAGE_TAG=${IMAGE_TAG}"
+            } >> .env
+
+            echo "$GHCR_TOKEN" | $SUDO docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+            $SUDO docker compose -f docker-compose.prod.yml pull
+            $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            $SUDO docker compose -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null || true
+
+            for i in $(seq 1 20); do
+              HEALTH_PAYLOAD="$($SUDO docker compose -f docker-compose.prod.yml exec -T web wget -qO- http://127.0.0.1:8080/api/v1/system/health 2>/dev/null || true)"
+              if printf '%s' "$HEALTH_PAYLOAD" | grep -q '"status":"ok"'; then
+                echo "HEALTH_OK=${HEALTH_PAYLOAD}"
+                exit 0
+              fi
+              sleep 3
+            done
+
+            $SUDO docker compose -f docker-compose.prod.yml ps
+            $SUDO docker compose -f docker-compose.prod.yml logs --tail=25 api caddy migrator
             exit 1
-          fi
-
-          SUDO=""
-          if [ "$REMOTE_USER" != "root" ]; then
-            SUDO="sudo"
-          fi
-
-          ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "$SUDO mkdir -p /opt/platform && $SUDO chown -R ${REMOTE_USER}:${REMOTE_USER} /opt/platform"
-          tar czf - docker-compose.prod.yml infra | ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "tar xzf - -C /opt/platform"
-
-          ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" \
-            "SUDO='$SUDO' PUBLIC_DOMAIN='$PUBLIC_DOMAIN' GHCR_REPO='$GHCR_REPO' IMAGE_TAG='$IMAGE_TAG' GHCR_ACTOR='$GHCR_ACTOR' GHCR_TOKEN='$GHCR_TOKEN' GRAFANA_PASSWORD_SECRET='$GRAFANA_PASSWORD_SECRET' bash -s" << 'EOF'
-          set -euo pipefail
-          cd /opt/platform
-
-          if ! command -v docker >/dev/null 2>&1; then
-            curl -fsSL https://get.docker.com | $SUDO sh
-          fi
-
-          if [ ! -f .env ]; then
-            PG_PASS="$(openssl rand -hex 16)"
-            GF_PASS="${GRAFANA_PASSWORD_SECRET:-$(openssl rand -hex 12)}"
-            printf '%s\n' \
-              "POSTGRES_USER=app" \
-              "POSTGRES_PASSWORD=${PG_PASS}" \
-              "POSTGRES_DB=platform_db" \
-              "GRAFANA_ADMIN_USER=admin" \
-              "GRAFANA_ADMIN_PASSWORD=${GF_PASS}" > .env
-            chmod 600 .env
-          elif [ -n "$GRAFANA_PASSWORD_SECRET" ]; then
-            sed -i '/^GRAFANA_ADMIN_PASSWORD=/d' .env
-            echo "GRAFANA_ADMIN_PASSWORD=${GRAFANA_PASSWORD_SECRET}" >> .env
-          fi
-
-          sed -i '/^PUBLIC_DOMAIN=/d; /^GHCR_REPO=/d; /^IMAGE_TAG=/d' .env
-          {
-            echo "PUBLIC_DOMAIN=${PUBLIC_DOMAIN}"
-            echo "GHCR_REPO=${GHCR_REPO}"
-            echo "IMAGE_TAG=${IMAGE_TAG}"
-          } >> .env
-
-          echo "$GHCR_TOKEN" | $SUDO docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          $SUDO docker compose -f docker-compose.prod.yml pull
-          $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
-          $SUDO docker compose -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null || true
-
-          echo "Waiting for API, PostgreSQL & Redis readiness..."
-          HEALTH_PAYLOAD=""
-          for i in $(seq 1 20); do
-            HEALTH_PAYLOAD="$($SUDO docker compose -f docker-compose.prod.yml exec -T web wget -qO- http://127.0.0.1:8080/api/v1/system/health 2>/dev/null || true)"
-            if printf '%s' "$HEALTH_PAYLOAD" | grep -q '"status":"ok"'; then
-              echo "Internal stack healthcheck passed: $HEALTH_PAYLOAD"
-              CADDY_TAIL="$($SUDO docker compose -f docker-compose.prod.yml logs --tail=12 caddy 2>&1 | tr '\n' ' ' | cut -c1-600)"
-              echo "::notice title=Deploy Health::${HEALTH_PAYLOAD} | Caddy: ${CADDY_TAIL}"
-              exit 0
-            fi
-            sleep 3
-          done
-
-          PS_OUT="$($SUDO docker compose -f docker-compose.prod.yml ps 2>&1 | tr '\n' ' ' | cut -c1-500)"
-          LOG_OUT="$($SUDO docker compose -f docker-compose.prod.yml logs --tail=20 api caddy migrator 2>&1 | tr '\n' ' ' | cut -c1-900)"
-          echo "::error title=Deploy Failed::Health=${HEALTH_PAYLOAD} | PS=${PS_OUT} | Logs=${LOG_OUT}"
-          exit 1
           EOF
+          ) >"$DEPLOY_LOG" 2>&1
+          RC=$?
+          cat "$DEPLOY_LOG"
+          SUMMARY="$(tail -n 30 "$DEPLOY_LOG" | tr '\r\n' '  ' | cut -c1-1200)"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=Deploy Diagnostic::${SUMMARY}"
+            exit "$RC"
+          fi
+          echo "::notice title=Deploy Succeeded::${SUMMARY}"
