@@ -8,6 +8,7 @@ export interface LlmMessage {
 export interface LlmCompletionInput {
   messages: LlmMessage[];
   temperature?: number;
+  operation?: string;
 }
 
 export interface LlmCompletionOutput {

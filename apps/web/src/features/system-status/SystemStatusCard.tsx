@@ -24,9 +24,17 @@ export function SystemStatusCard() {
           <Activity className="h-5 w-5 text-emerald-400" aria-hidden="true" />
           <h2 className="text-base font-medium text-slate-100">System Health</h2>
         </div>
-        <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
-          {isLoading ? 'checking...' : isError ? 'offline' : data?.status}
-        </span>
+        <div className="flex items-center gap-2">
+          <a
+            href="/api/v1/system/diagnostics"
+            className="font-mono text-xs text-slate-400 underline underline-offset-4 hover:text-slate-200"
+          >
+            /diagnostics
+          </a>
+          <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
+            {isLoading ? 'checking...' : isError ? 'offline' : data?.status}
+          </span>
+        </div>
       </div>
 
       {data && (

@@ -1,2 +1,2 @@
 export { systemRoutes } from './system.routes';
-export { getSystemHealth } from './system.service';
+export { getSystemDiagnostics, getSystemHealth } from './system.service';

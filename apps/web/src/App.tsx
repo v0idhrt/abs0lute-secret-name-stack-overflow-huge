@@ -1,27 +1,76 @@
+import { useState } from 'react';
+import { AuthPortal, useAuthSession } from '@/features/auth';
+import { CustomerBusinessWorkspace, CustomerGuestFlow } from '@/features/customer-onboarding';
+import { ProfileWorkspace } from '@/features/profile';
 import { SystemStatusCard } from '@/features/system-status';
 
+type GuestScreen = 'customer_onboarding' | 'direct_login' | 'executor_auth';
+
 export function App() {
+  const { token, user, isLoading, logout } = useAuthSession();
+  const [guestScreen, setGuestScreen] = useState<GuestScreen>('customer_onboarding');
+
+  const handleLogout = () => {
+    logout();
+    setGuestScreen('customer_onboarding');
+  };
+
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-6 px-4 py-12">
-      <header className="space-y-2">
-        <p className="font-mono text-xs uppercase tracking-wider text-slate-400">
-          Modular Monolith Chassis
-        </p>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-50 sm:text-3xl">
-          Platform Workspace Ready
-        </h1>
-        <p className="text-sm text-slate-400">
-          Базовый каркас монорепозитория готов к подключению продуктовых модулей. Интерактивная
-          спецификация API доступна по адресу{' '}
-          <a
-            href="/api/docs"
-            className="font-mono text-emerald-400 underline underline-offset-4 hover:text-emerald-300"
+    <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-6 px-4 py-10">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+        <div className="space-y-1.5">
+          <p className="font-mono text-xs uppercase tracking-wider text-slate-400">
+            Platform Prototype · Wireframe Mode
+          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100 sm:text-2xl">
+            Портал диагностики бизнеса и подбора ИИ-решений
+          </h1>
+          <p className="text-xs text-slate-400">
+            Схематичный интерфейс онбординга заказчика и профилей. Спецификация OpenAPI:{' '}
+            <a
+              href="/api/docs"
+              className="font-mono text-slate-200 underline underline-offset-4 hover:text-white"
+            >
+              /api/docs
+            </a>
+          </p>
+        </div>
+
+        {!user && guestScreen !== 'customer_onboarding' && (
+          <button
+            type="button"
+            onClick={() => setGuestScreen('customer_onboarding')}
+            className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800"
           >
-            /api/docs
-          </a>
-          .
-        </p>
+            ← К онбордингу заказчика
+          </button>
+        )}
       </header>
+
+      {isLoading ? (
+        <section
+          aria-busy="true"
+          className="rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-sm text-slate-400"
+        >
+          Проверка текущей сессии...
+        </section>
+      ) : user && token ? (
+        user.role === 'customer' ? (
+          <CustomerBusinessWorkspace user={user} token={token} onLogout={handleLogout} />
+        ) : (
+          <ProfileWorkspace user={user} onLogout={handleLogout} />
+        )
+      ) : guestScreen === 'customer_onboarding' ? (
+        <CustomerGuestFlow
+          onSwitchToDirectLogin={() => setGuestScreen('direct_login')}
+          onSwitchToExecutor={() => setGuestScreen('executor_auth')}
+        />
+      ) : (
+        <AuthPortal
+          initialRole={guestScreen === 'executor_auth' ? 'executor' : 'customer'}
+          initialMode="login"
+        />
+      )}
 
       <SystemStatusCard />
     </main>

@@ -1,7 +1,12 @@
 import OpenAI from 'openai';
 import type { AppConfig } from '../config';
-import { recordLlmMetric } from '../metrics';
+import { recordLlmCall } from '../metrics';
 import type { LlmCompletionInput, LlmCompletionOutput, LlmGateway } from './llm.port';
+
+export type LlmAdapterConfig = Pick<
+  AppConfig,
+  'LLM_BASE_URL' | 'LLM_API_KEY' | 'LLM_MODEL' | 'LLM_TIMEOUT_MS'
+>;
 
 export class OpenAiCompatibleLlmAdapter implements LlmGateway {
   readonly mode = 'openai' as const;
@@ -9,7 +14,7 @@ export class OpenAiCompatibleLlmAdapter implements LlmGateway {
   private readonly model: string;
   private readonly fallback?: LlmGateway;
 
-  constructor(cfg: AppConfig, fallback?: LlmGateway) {
+  constructor(cfg: LlmAdapterConfig, fallback?: LlmGateway) {
     this.model = cfg.LLM_MODEL;
     this.fallback = fallback;
     this.client = new OpenAI({
@@ -22,6 +27,7 @@ export class OpenAiCompatibleLlmAdapter implements LlmGateway {
 
   async complete(input: LlmCompletionInput): Promise<LlmCompletionOutput> {
     const start = performance.now();
+    const operation = input.operation ?? 'chat.complete';
     try {
       const response = await this.client.chat.completions.create({
         model: this.model,
@@ -29,20 +35,50 @@ export class OpenAiCompatibleLlmAdapter implements LlmGateway {
         temperature: input.temperature ?? 0.2,
       });
 
-      recordLlmMetric('openai', 'ok', (performance.now() - start) / 1000);
       const content = response.choices[0]?.message?.content ?? '';
+      const resolvedModel = response.model || this.model;
+      recordLlmCall({
+        operation,
+        provider: 'openai',
+        model: resolvedModel,
+        status: 'ok',
+        durationMs: performance.now() - start,
+        promptMessages: input.messages.length,
+        responseChars: content.length,
+        errorMessage: null,
+      });
+
       return {
         content,
         provider: 'openai',
-        model: response.model || this.model,
+        model: resolvedModel,
       };
     } catch (error) {
-      const elapsed = (performance.now() - start) / 1000;
+      const durationMs = performance.now() - start;
+      const errorMessage = error instanceof Error ? error.message : String(error);
       if (this.fallback) {
-        recordLlmMetric('openai', 'fallback', elapsed);
+        recordLlmCall({
+          operation,
+          provider: 'openai',
+          model: this.model,
+          status: 'fallback',
+          durationMs,
+          promptMessages: input.messages.length,
+          responseChars: 0,
+          errorMessage,
+        });
         return this.fallback.complete(input);
       }
-      recordLlmMetric('openai', 'error', elapsed);
+      recordLlmCall({
+        operation,
+        provider: 'openai',
+        model: this.model,
+        status: 'error',
+        durationMs,
+        promptMessages: input.messages.length,
+        responseChars: 0,
+        errorMessage,
+      });
       throw error;
     }
   }

@@ -1,0 +1,443 @@
+import { z } from 'zod';
+
+export const CustomerTrackSchema = z.enum(['test_1', 'test_2', 'test_3']);
+export type CustomerTrack = z.infer<typeof CustomerTrackSchema>;
+
+export const CUSTOMER_TRACK_OPTIONS: ReadonlyArray<{
+  id: CustomerTrack;
+  title: string;
+  description: string;
+}> = [
+  {
+    id: 'test_1',
+    title: 'Тест 1',
+    description: 'Временный профиль заказчика №1 (переименовывается в одном справочнике).',
+  },
+  {
+    id: 'test_2',
+    title: 'Тест 2',
+    description: 'Временный профиль заказчика №2 (переименовывается в одном справочнике).',
+  },
+  {
+    id: 'test_3',
+    title: 'Тест 3',
+    description: 'Временный профиль заказчика №3 (переименовывается в одном справочнике).',
+  },
+];
+
+export const LegalEntityTypeSchema = z.enum(['legal_entity', 'sole_proprietor', 'other']);
+export type LegalEntityType = z.infer<typeof LegalEntityTypeSchema>;
+
+const INN_WEIGHTS_10 = [2, 4, 10, 3, 5, 9, 4, 6, 8] as const;
+const INN_WEIGHTS_12_1 = [7, 2, 4, 10, 3, 5, 9, 4, 6, 8] as const;
+const INN_WEIGHTS_12_2 = [3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8] as const;
+
+const RUSSIAN_REGION_BY_CODE: Record<string, string> = {
+  '02': 'Республика Башкортостан',
+  '16': 'Республика Татарстан',
+  '23': 'Краснодарский край',
+  '24': 'Красноярский край',
+  '25': 'Приморский край',
+  '36': 'Воронежская область',
+  '38': 'Иркутская область',
+  '42': 'Кемеровская область',
+  '47': 'Ленинградская область',
+  '50': 'Московская область',
+  '52': 'Нижегородская область',
+  '54': 'Новосибирская область',
+  '55': 'Омская область',
+  '59': 'Пермский край',
+  '61': 'Ростовская область',
+  '63': 'Самарская область',
+  '66': 'Свердловская область',
+  '70': 'Томская область',
+  '72': 'Тюменская область',
+  '74': 'Челябинская область',
+  '77': 'Москва',
+  '78': 'Санкт-Петербург',
+  '97': 'Москва',
+  '99': 'Москва',
+};
+
+export interface ParsedRussianInn {
+  valid: boolean;
+  normalized: string;
+  legalEntityType: 'legal_entity' | 'sole_proprietor' | null;
+  legalLabel: 'ООО / Юрлицо' | 'ИП' | null;
+  regionCode: string | null;
+  regionName: string | null;
+  error?: string;
+}
+
+function computeInnCheckDigit(digits: number[], weights: readonly number[]): number {
+  let sum = 0;
+  for (let i = 0; i < weights.length; i++) {
+    sum += (digits[i] ?? 0) * (weights[i] ?? 0);
+  }
+  return (sum % 11) % 10;
+}
+
+/**
+ * Pure offline validator & region/type decoder for 10-digit (legal entity / ООО)
+ * and 12-digit (sole proprietor / ИП) Russian INNs. Makes zero network requests.
+ */
+export function parseRussianInn(rawInn: string): ParsedRussianInn {
+  const normalized = rawInn.replace(/\s+/g, '');
+
+  if (!/^\d+$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      legalEntityType: null,
+      legalLabel: null,
+      regionCode: null,
+      regionName: null,
+      error: 'ИНН должен содержать только цифры (10 для ООО или 12 для ИП)',
+    };
+  }
+
+  if (normalized.length !== 10 && normalized.length !== 12) {
+    return {
+      valid: false,
+      normalized,
+      legalEntityType: null,
+      legalLabel: null,
+      regionCode: null,
+      regionName: null,
+      error: 'ИНН должен состоять из 10 цифр (юрлицо / ООО) или 12 цифр (ИП)',
+    };
+  }
+
+  if (/^0+$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      legalEntityType: null,
+      legalLabel: null,
+      regionCode: null,
+      regionName: null,
+      error: 'Некорректный ИНН',
+    };
+  }
+
+  const digits = Array.from(normalized, (ch) => Number(ch));
+  const regionCode = normalized.slice(0, 2);
+  const regionNum = Number(regionCode);
+  const regionName =
+    RUSSIAN_REGION_BY_CODE[regionCode] ??
+    (regionNum >= 1 && regionNum <= 95 ? `Регион РФ (код ${regionCode})` : null);
+
+  if (digits.length === 10) {
+    const expected = computeInnCheckDigit(digits, INN_WEIGHTS_10);
+    if (expected !== digits[9]) {
+      return {
+        valid: false,
+        normalized,
+        legalEntityType: null,
+        legalLabel: null,
+        regionCode: null,
+        regionName: null,
+        error: 'Контрольная сумма 10-значного ИНН не совпадает',
+      };
+    }
+
+    return {
+      valid: true,
+      normalized,
+      legalEntityType: 'legal_entity',
+      legalLabel: 'ООО / Юрлицо',
+      regionCode,
+      regionName,
+    };
+  }
+
+  const expected11 = computeInnCheckDigit(digits, INN_WEIGHTS_12_1);
+  const expected12 = computeInnCheckDigit(digits, INN_WEIGHTS_12_2);
+  if (expected11 !== digits[10] || expected12 !== digits[11]) {
+    return {
+      valid: false,
+      normalized,
+      legalEntityType: null,
+      legalLabel: null,
+      regionCode: null,
+      regionName: null,
+      error: 'Контрольная сумма 12-значного ИНН ИП не совпадает',
+    };
+  }
+
+  return {
+    valid: true,
+    normalized,
+    legalEntityType: 'sole_proprietor',
+    legalLabel: 'ИП',
+    regionCode,
+    regionName,
+  };
+}
+
+export const RussianInnSchema = z
+  .string()
+  .trim()
+  .refine((val) => parseRussianInn(val).valid, {
+    message: 'Некорректный ИНН (требуется валидный 10-значный ИНН юрлица или 12-значный ИНН ИП)',
+  })
+  .transform((val) => val.replace(/\s+/g, ''));
+
+export const FieldSourceSchema = z.enum([
+  'website',
+  'web_search',
+  'inn',
+  'user_input',
+  'diagnostic',
+]);
+export type FieldSource = z.infer<typeof FieldSourceSchema>;
+
+export const FieldVerificationStatusSchema = z.enum(['unconfirmed', 'confirmed', 'corrected']);
+export type FieldVerificationStatus = z.infer<typeof FieldVerificationStatusSchema>;
+
+export const TrackedStringFieldSchema = z.object({
+  value: z.string().nullable(),
+  source: FieldSourceSchema,
+  status: FieldVerificationStatusSchema,
+  updatedAt: z.string(),
+});
+export type TrackedStringField = z.infer<typeof TrackedStringFieldSchema>;
+
+export const TrackedStringListFieldSchema = z.object({
+  value: z.array(z.string()),
+  source: FieldSourceSchema,
+  status: FieldVerificationStatusSchema,
+  updatedAt: z.string(),
+});
+export type TrackedStringListField = z.infer<typeof TrackedStringListFieldSchema>;
+
+export const BusinessModelSchema = z.enum(['B2B', 'B2C', 'B2G', 'B2B2C', 'other']);
+export type BusinessModel = z.infer<typeof BusinessModelSchema>;
+
+export const EmployeeRangeSchema = z.enum([
+  '1',
+  '2-10',
+  '11-50',
+  '51-200',
+  '201-500',
+  '501-1000',
+  '1000+',
+]);
+export type EmployeeRange = z.infer<typeof EmployeeRangeSchema>;
+
+export const SystemCategorySchema = z.enum([
+  'CRM',
+  'ERP',
+  'accounting',
+  'ecommerce',
+  'cms',
+  'communication',
+  'telephony',
+  'helpdesk',
+  'edo',
+  'analytics',
+  'hrm',
+  'other',
+]);
+export type SystemCategory = z.infer<typeof SystemCategorySchema>;
+
+export const SystemUsageStatusSchema = z.enum(['active', 'partial', 'planned']);
+export type SystemUsageStatus = z.infer<typeof SystemUsageStatusSchema>;
+
+export const RequestTypeSchema = z.enum(['knows_problem', 'knows_solution', 'seeks_growth']);
+export type RequestType = z.infer<typeof RequestTypeSchema>;
+
+export const RequestStatusSchema = z.enum([
+  'draft',
+  'diagnosing',
+  'solution_matched',
+  'in_pilot',
+  'completed',
+]);
+export type RequestStatus = z.infer<typeof RequestStatusSchema>;
+
+export const DeepSearchSummarySchema = z.object({
+  ranAt: z.string(),
+  sourcesChecked: z.array(z.string()),
+  websitePagesRead: z.number().int().nonnegative(),
+  searchSnippetsRead: z.number().int().nonnegative(),
+  llmProvider: z.string(),
+  notes: z.array(z.string()),
+});
+export type DeepSearchSummary = z.infer<typeof DeepSearchSummarySchema>;
+
+export const BusinessProfileSchema = z.object({
+  id: z.string().uuid(),
+  ownerUserId: z.string().uuid(),
+  customerTrack: CustomerTrackSchema,
+  companyName: z.string(),
+  inn: z.string().nullable(),
+  legalEntityType: LegalEntityTypeSchema.nullable(),
+  website: z.string().nullable(),
+  industry: TrackedStringFieldSchema,
+  businessDescription: TrackedStringFieldSchema,
+  businessModel: TrackedStringFieldSchema,
+  activities: TrackedStringListFieldSchema,
+  productsAndServices: TrackedStringListFieldSchema,
+  clientCategories: TrackedStringListFieldSchema,
+  geography: TrackedStringFieldSchema,
+  employeeRange: EmployeeRangeSchema.nullable(),
+  locationsCount: z.number().int().nonnegative().nullable(),
+  lastDeepSearch: DeepSearchSummarySchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type BusinessProfile = z.infer<typeof BusinessProfileSchema>;
+
+export const BusinessMemberSchema = z.object({
+  id: z.string().uuid(),
+  businessProfileId: z.string().uuid(),
+  userId: z.string().uuid(),
+  memberRole: z.enum(['owner', 'member']),
+  position: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type BusinessMember = z.infer<typeof BusinessMemberSchema>;
+
+export const BusinessSystemSchema = z.object({
+  id: z.string().uuid(),
+  businessProfileId: z.string().uuid(),
+  name: z.string().min(1).max(120),
+  category: SystemCategorySchema,
+  usageStatus: SystemUsageStatusSchema,
+  purpose: z.string().max(240).nullable(),
+  updatedAt: z.string(),
+});
+export type BusinessSystem = z.infer<typeof BusinessSystemSchema>;
+
+export const BusinessRequestSchema = z.object({
+  id: z.string().uuid(),
+  businessProfileId: z.string().uuid(),
+  createdByUserId: z.string().uuid(),
+  rawQuery: z.string(),
+  requestType: RequestTypeSchema,
+  identifiedProblem: z.string().nullable(),
+  rootCauses: z.string().nullable(),
+  desiredOutcome: z.string().nullable(),
+  diagnosticSummary: z.string().nullable(),
+  recommendedSolution: z.string().nullable(),
+  selectedSolution: z.string().nullable(),
+  status: RequestStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type BusinessRequest = z.infer<typeof BusinessRequestSchema>;
+
+export const InteractionHistoryItemSchema = z.object({
+  id: z.string().uuid(),
+  businessProfileId: z.string().uuid(),
+  userId: z.string().uuid(),
+  businessRequestId: z.string().uuid().nullable(),
+  actionType: z.enum([
+    'onboarding_completed',
+    'deep_search_enriched',
+    'field_confirmed',
+    'field_corrected',
+    'adaptive_context_saved',
+    'request_created',
+  ]),
+  summary: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.string(),
+});
+export type InteractionHistoryItem = z.infer<typeof InteractionHistoryItemSchema>;
+
+export const BusinessWorkspaceResponseSchema = z.object({
+  profile: BusinessProfileSchema.nullable(),
+  member: BusinessMemberSchema.nullable(),
+  systems: z.array(BusinessSystemSchema),
+  requests: z.array(BusinessRequestSchema),
+  recentInteractions: z.array(InteractionHistoryItemSchema),
+});
+export type BusinessWorkspaceResponse = z.infer<typeof BusinessWorkspaceResponseSchema>;
+
+export const CompleteCustomerOnboardingRequestSchema = z.object({
+  customerTrack: CustomerTrackSchema,
+  companyName: z.string().trim().min(2).max(120).optional(),
+  inn: RussianInnSchema.optional(),
+  website: z.string().trim().max(255).optional(),
+  initialQuery: z.string().trim().max(1000).optional(),
+  requestType: RequestTypeSchema.optional(),
+});
+export type CompleteCustomerOnboardingRequest = z.infer<
+  typeof CompleteCustomerOnboardingRequestSchema
+>;
+
+export const EnrichBusinessProfileRequestSchema = z.object({
+  companyName: z.string().trim().min(2).max(120).optional(),
+  inn: RussianInnSchema.optional(),
+  website: z.string().trim().max(255).optional(),
+  descriptionHint: z.string().trim().max(1000).optional(),
+});
+export type EnrichBusinessProfileRequest = z.infer<typeof EnrichBusinessProfileRequestSchema>;
+
+export const VerifiableScalarFieldNameSchema = z.enum([
+  'industry',
+  'businessDescription',
+  'businessModel',
+  'geography',
+]);
+export type VerifiableScalarFieldName = z.infer<typeof VerifiableScalarFieldNameSchema>;
+
+export const VerifiableListFieldNameSchema = z.enum([
+  'activities',
+  'productsAndServices',
+  'clientCategories',
+]);
+export type VerifiableListFieldName = z.infer<typeof VerifiableListFieldNameSchema>;
+
+export const VerifyBusinessProfileFieldsRequestSchema = z.object({
+  companyName: z.string().trim().min(2).max(120).optional(),
+  customerTrack: CustomerTrackSchema.optional(),
+  scalarUpdates: z
+    .array(
+      z.object({
+        field: VerifiableScalarFieldNameSchema,
+        action: z.enum(['confirm', 'correct']),
+        value: z.string().trim().max(500).nullable().optional(),
+      }),
+    )
+    .optional(),
+  listUpdates: z
+    .array(
+      z.object({
+        field: VerifiableListFieldNameSchema,
+        action: z.enum(['confirm', 'correct']),
+        value: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+      }),
+    )
+    .optional(),
+});
+export type VerifyBusinessProfileFieldsRequest = z.infer<
+  typeof VerifyBusinessProfileFieldsRequestSchema
+>;
+
+export const UpsertAdaptiveContextRequestSchema = z.object({
+  employeeRange: EmployeeRangeSchema.nullable().optional(),
+  locationsCount: z.number().int().nonnegative().max(100_000).nullable().optional(),
+  representativePosition: z.string().trim().max(120).nullable().optional(),
+  systems: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(120),
+        category: SystemCategorySchema,
+        usageStatus: SystemUsageStatusSchema,
+        purpose: z.string().trim().max(240).optional(),
+      }),
+    )
+    .max(30)
+    .optional(),
+});
+export type UpsertAdaptiveContextRequest = z.infer<typeof UpsertAdaptiveContextRequestSchema>;
+
+export const CreateBusinessRequestInputSchema = z.object({
+  rawQuery: z.string().trim().min(3).max(2000),
+  requestType: RequestTypeSchema,
+  desiredOutcome: z.string().trim().max(500).optional(),
+});
+export type CreateBusinessRequestInput = z.infer<typeof CreateBusinessRequestInputSchema>;

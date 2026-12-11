@@ -1,5 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { seedDemoUsers } from '@api/modules/auth';
+import { seedDemoBusinessProfile } from '@api/modules/business-profile';
 import { systemAuditEvents } from '@api/modules/system/system.schema';
 import { count } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -26,6 +28,9 @@ export async function runMigrateAndSeed(databaseUrl = config.DATABASE_URL): Prom
     await migrate(db, { migrationsFolder });
 
     console.info('[db:bootstrap] Running idempotent seed...');
+    await seedDemoUsers(db);
+    await seedDemoBusinessProfile(db);
+
     const existing = await db.select({ value: count() }).from(systemAuditEvents);
     const total = existing[0]?.value ?? 0;
 

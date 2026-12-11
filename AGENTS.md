@@ -10,6 +10,8 @@
 - Автоисправление стиля и импортов: `bun run check:fix`
 - Сборка production-артефактов: `bun run build`
 - Миграции БД (`apps/api`): `bun run db:generate` / `bun run db:migrate`
+- Диагностика API, ошибок и метрик: `bun run diag` _(или `bun run diag --prod`, `bun run diag:errors`)_
+- PromQL-запрос в Prometheus: `bun run diag:prom '<PromQL>'`
 
 ## Структура монорепозитория (Modular Monolith)
 
@@ -29,3 +31,31 @@
    - Линтинг и форматирование — только `Biome` (`biome.json`), не добавлять ESLint/Prettier.
    - HTTP-клиент на фронте — `apiClient` (`hono/client`) + `@tanstack/react-query`, не добавлять `axios`.
    - Работа с LLM на бэке — через порт `src/core/llm` (`LlmGateway`), чтобы сохранялся fallback на `mock`-адаптер в тестах и офлайн-демо.
+
+## Метрики, Prometheus и самодиагностика для агентов
+
+Для быстрой проверки состояния API, БД/Redis, LLM Gateway, недавних ошибок и метрик Prometheus все агенты используют единый CLI `scripts/agent-metrics.ts` и открытые системные эндпоинты.
+
+### Быстрые CLI-команды
+
+- `bun run diag` — сводка по состоянию API, режиму хранилища (`postgres`/`in-memory`), задержкам БД/Redis/Prometheus, HTTP-счётчикам и P95, LLM-вызовам, доменным событиям, последним ошибкам и медленным запросам. Если локальный API не запущен, скрипт автоматически проверяет TCP-порты `127.0.0.1:3000/:5173/:5432/:6379/:9090` (и при доступном `:9090` опрашивает Prometheus напрямую).
+- `bun run diag --json` — чистый машиночитаемый JSON без баннеров (рекомендуется для автоматического анализа агентами).
+- `bun run diag:errors` — все `recentErrors` (включая Zod `details` и очищенные стеки) и неуспешные/fallback вызовы `recentLlmCalls`.
+- `bun run diag:prom 'sum(rate(platform_http_requests_total[1m]))'` — выполнение произвольного PromQL (поддерживаются `--range <minutes>` и `--step <step>`). Локально сначала пробует прямой Prometheus (`PROMETHEUS_URL` / `http://127.0.0.1:9090`), при недоступности автоматически переключается на API-прокси.
+- `bun run diag:targets` — проверка scrape-таргетов и активных алертов Prometheus.
+- `bun run diag raw --filter platform_domain_events_total` — сырой вывод метрик в формате Prometheus exposition с фильтрацией по подстроке.
+- `bun run diag --prod` (а также `--url <baseUrl>` и `--token <token>` / env `DIAGNOSTICS_TOKEN`) — диагностика и PromQL против развёрнутого production-стенда (`https://sad31dasd13esd.boxes-app.site`), включая запросы к приватному Prometheus через API-прокси.
+
+### HTTP-эндпоинты и использование в тестах
+
+- `GET /api/v1/system/diagnostics` — структурированный JSON-снимок (`SystemDiagnostics`).
+- `GET /api/v1/system/metrics` — сырые метрики Prometheus exposition.
+- `GET /api/v1/system/prometheus/query?query=<PromQL>` — мгновенный PromQL-прокси.
+- `GET /api/v1/system/prometheus/query-range?query=<PromQL>&start=<ts>&end=<ts>&step=<step>` — диапазонный PromQL-прокси.
+- `GET /api/v1/system/prometheus/targets` — scrape-таргеты и алерты Prometheus.
+- В модульных и интеграционных тестах диагностику можно читать без поднятия HTTP-порта через `createApp().request('/api/v1/system/diagnostics')`.
+
+### Инструментирование бизнес-модулей
+
+- **Доменные события:** фиксируйте ключевые действия модулей через `recordDomainEvent(module, action, outcome)` из `@api/core/metrics` — они автоматически попадают в Prometheus-счётчик `platform_domain_events_total` (и панель Grafana `Domain Events (5m window)`) и в `diagnostics.domainEvents`.
+- **LLM-вызовы:** передавайте осмысленное имя операции в `llmGateway.complete({ operation, messages })`, чтобы вызовы отслеживались в `diagnostics.recentLlmCalls` и метриках LLM Gateway.

@@ -3,7 +3,13 @@ import type { LlmGateway } from './llm.port';
 import { MockLlmAdapter } from './mock.adapter';
 import { OpenAiCompatibleLlmAdapter } from './openai.adapter';
 
-export function createLlmGateway(cfg: AppConfig = config): LlmGateway {
+export type LlmGatewayConfig = Pick<
+  AppConfig,
+  'LLM_PROVIDER' | 'LLM_BASE_URL' | 'LLM_API_KEY' | 'LLM_MODEL' | 'LLM_TIMEOUT_MS'
+> &
+  Partial<AppConfig>;
+
+export function createLlmGateway(cfg: LlmGatewayConfig = config): LlmGateway {
   const mock = new MockLlmAdapter();
 
   if (cfg.LLM_PROVIDER === 'mock') {

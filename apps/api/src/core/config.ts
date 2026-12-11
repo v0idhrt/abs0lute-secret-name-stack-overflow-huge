@@ -11,6 +11,17 @@ const EnvSchema = z.object({
   LLM_API_KEY: z.string().optional(),
   LLM_MODEL: z.string().default('qwen2.5:7b'),
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
+  JWT_SECRET: z.string().min(16).default('platform-dev-jwt-secret-change-in-production-2026'),
+  JWT_EXPIRES_IN_SECONDS: z.coerce.number().int().positive().default(86_400),
+  PROMETHEUS_URL: z.string().default('http://127.0.0.1:9090'),
+  SLOW_REQUEST_THRESHOLD_MS: z.coerce.number().int().positive().default(300),
+  DIAGNOSTICS_TOKEN: z.string().optional(),
+  DEEP_SEARCH_MAX_PER_HOUR: z.coerce.number().int().positive().default(5),
+  DEEP_SEARCH_ENABLE_NETWORK: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => v !== 'false'),
+  DADATA_API_KEY: z.string().optional(),
 });
 
 export type AppConfig = z.infer<typeof EnvSchema>;

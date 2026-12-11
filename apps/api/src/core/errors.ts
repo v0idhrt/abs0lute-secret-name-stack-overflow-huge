@@ -1,5 +1,19 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { recordErrorEvent, redactSensitiveText } from './metrics';
+
+const MAX_STACK_LINES = 6;
+
+function truncateStack(stack: string | undefined): string | null {
+  if (!stack) {
+    return null;
+  }
+  const lines = stack
+    .split('\n')
+    .slice(0, MAX_STACK_LINES)
+    .map((line) => line.trimEnd());
+  return lines.length > 0 ? lines.join('\n') : null;
+}
 
 export class AppError extends Error {
   readonly code: string;
@@ -14,9 +28,19 @@ export class AppError extends Error {
 }
 
 export function handleError(err: Error, c: Context) {
-  const requestId = c.get('requestId') as string | undefined;
+  const requestId = (c.get('requestId') as string | undefined) ?? null;
 
   if (err instanceof AppError) {
+    recordErrorEvent({
+      requestId,
+      method: c.req.method,
+      route: c.req.path,
+      status: err.statusCode,
+      code: err.code,
+      message: err.message,
+      stack: err.statusCode >= 500 ? truncateStack(err.stack) : null,
+    });
+
     return c.json(
       {
         error: {
@@ -29,7 +53,17 @@ export function handleError(err: Error, c: Context) {
     );
   }
 
-  console.error('[api:error]', err);
+  recordErrorEvent({
+    requestId,
+    method: c.req.method,
+    route: c.req.path,
+    status: 500,
+    code: 'INTERNAL_SERVER_ERROR',
+    message: err.message || 'Unexpected server error',
+    stack: truncateStack(err.stack),
+  });
+
+  console.error('[api:error]', redactSensitiveText(err.stack ?? err.message));
   return c.json(
     {
       error: {
@@ -43,12 +77,24 @@ export function handleError(err: Error, c: Context) {
 }
 
 export function handleNotFound(c: Context) {
-  const requestId = c.get('requestId') as string | undefined;
+  const requestId = (c.get('requestId') as string | undefined) ?? null;
+  const message = `Route ${c.req.method} ${c.req.path} not found`;
+
+  recordErrorEvent({
+    requestId,
+    method: c.req.method,
+    route: c.req.path,
+    status: 404,
+    code: 'NOT_FOUND',
+    message,
+    stack: null,
+  });
+
   return c.json(
     {
       error: {
         code: 'NOT_FOUND',
-        message: `Route ${c.req.method} ${c.req.path} not found`,
+        message,
         ...(requestId ? { requestId } : {}),
       },
     },

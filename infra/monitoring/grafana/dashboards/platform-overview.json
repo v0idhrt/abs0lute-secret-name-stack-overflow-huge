@@ -113,6 +113,42 @@
       ],
       "title": "LLM Gateway Calls (5m window)",
       "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "reqps" },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 15 },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "sum(rate(platform_http_errors_total[5m])) by (code, route, status) or vector(0)",
+          "legendFormat": "{{code}} {{route}} ({{status}})",
+          "refId": "A"
+        }
+      ],
+      "title": "API Error Rate by Code & Route",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 15 },
+      "id": 8,
+      "targets": [
+        {
+          "expr": "sum(increase(platform_domain_events_total[5m])) by (module, action, outcome) or vector(0)",
+          "legendFormat": "{{module}}.{{action}} ({{outcome}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Domain Events (5m window)",
+      "type": "timeseries"
     }
   ],
   "refresh": "5s",
@@ -123,5 +159,5 @@
   "timezone": "browser",
   "title": "Platform API & LLM Overview",
   "uid": "platform-overview",
-  "version": 1
+  "version": 2
 }

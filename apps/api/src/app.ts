@@ -5,6 +5,8 @@ import { requestId } from 'hono/request-id';
 import { config } from './core/config';
 import { handleError, handleNotFound } from './core/errors';
 import { metricsMiddleware, renderPrometheusMetrics } from './core/metrics';
+import { authRoutes } from './modules/auth';
+import { businessProfileRoutes } from './modules/business-profile';
 import { systemRoutes } from './modules/system';
 
 export function createApp() {
@@ -17,7 +19,7 @@ export function createApp() {
     cors({
       origin: config.CORS_ORIGIN,
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowHeaders: ['Content-Type', 'Authorization'],
+      allowHeaders: ['Content-Type', 'Authorization', 'X-Diagnostics-Token'],
     }),
   );
 
@@ -25,7 +27,10 @@ export function createApp() {
   base.notFound(handleNotFound);
 
   // Register module vertical slices here (chained for end-to-end Hono RPC type inference)
-  const routes = base.route('/api/v1/system', systemRoutes);
+  const routes = base
+    .route('/api/v1/system', systemRoutes)
+    .route('/api/v1/auth', authRoutes)
+    .route('/api/v1/business-profile', businessProfileRoutes);
 
   base.get('/api/metrics', (c) => {
     return c.body(renderPrometheusMetrics(), 200, {
