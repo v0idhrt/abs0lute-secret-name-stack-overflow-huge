@@ -113,6 +113,9 @@ services:
     image: caddy:2.9-alpine
     restart: unless-stopped
     logging: *default-logging
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     depends_on:
       web:
         condition: service_healthy

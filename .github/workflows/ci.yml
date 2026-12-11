@@ -199,20 +199,23 @@ jobs:
           echo "$GHCR_TOKEN" | $SUDO docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
           $SUDO docker compose -f docker-compose.prod.yml pull
           $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
+          $SUDO docker compose -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null || true
 
-          echo "Waiting for local API & DB/Redis readiness..."
+          echo "Waiting for API, PostgreSQL & Redis readiness..."
+          HEALTH_PAYLOAD=""
           for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:8080/api/v1/system/health | grep -q '"status":"ok"'; then
-              echo "Internal stack healthcheck passed:"
-              curl -fsS http://127.0.0.1:8080/api/v1/system/health
-              echo ""
+            HEALTH_PAYLOAD="$($SUDO docker compose -f docker-compose.prod.yml exec -T web wget -qO- http://127.0.0.1:8080/api/v1/system/health 2>/dev/null || true)"
+            if printf '%s' "$HEALTH_PAYLOAD" | grep -q '"status":"ok"'; then
+              echo "Internal stack healthcheck passed: $HEALTH_PAYLOAD"
+              CADDY_TAIL="$($SUDO docker compose -f docker-compose.prod.yml logs --tail=12 caddy 2>&1 | tr '\n' ' ' | cut -c1-600)"
+              echo "::notice title=Deploy Health::${HEALTH_PAYLOAD} | Caddy: ${CADDY_TAIL}"
               exit 0
             fi
             sleep 3
           done
 
-          echo "Healthcheck timed out. Container statuses:"
-          $SUDO docker compose -f docker-compose.prod.yml ps
-          $SUDO docker compose -f docker-compose.prod.yml logs --tail=50
+          PS_OUT="$($SUDO docker compose -f docker-compose.prod.yml ps 2>&1 | tr '\n' ' ' | cut -c1-500)"
+          LOG_OUT="$($SUDO docker compose -f docker-compose.prod.yml logs --tail=20 api caddy migrator 2>&1 | tr '\n' ' ' | cut -c1-900)"
+          echo "::error title=Deploy Failed::Health=${HEALTH_PAYLOAD} | PS=${PS_OUT} | Logs=${LOG_OUT}"
           exit 1
           EOF
