@@ -214,7 +214,32 @@ jobs:
             $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
 
             echo "===HOST_INGRESS==="
-            if $SUDO systemctl is-active --quiet caddy && [ -f /etc/caddy/Caddyfile ]; then
+            CADDY_CONTAINER="$($SUDO docker ps --format '{{.Names}}|{{.Image}}' | awk -F'|' '$2 ~ /caddy/ {print $1; exit}')"
+            if [ -n "$CADDY_CONTAINER" ]; then
+              HOST_CADDYFILE="$($SUDO docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' "$CADDY_CONTAINER")"
+              if [ -z "$HOST_CADDYFILE" ]; then
+                HOST_CADDYDIR="$($SUDO docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy"}}{{.Source}}{{end}}{{end}}' "$CADDY_CONTAINER")"
+                [ -n "$HOST_CADDYDIR" ] && HOST_CADDYFILE="${HOST_CADDYDIR}/Caddyfile"
+              fi
+              echo "Detected Docker Caddy container=${CADDY_CONTAINER} mount=${HOST_CADDYFILE} cmd=$($SUDO docker inspect --format '{{json .Config.Cmd}}' "$CADDY_CONTAINER")"
+              if [ -n "$HOST_CADDYFILE" ] && $SUDO test -f "$HOST_CADDYFILE"; then
+                if ! $SUDO grep -qF "$PUBLIC_DOMAIN" "$HOST_CADDYFILE"; then
+                  $SUDO cp "$HOST_CADDYFILE" "${HOST_CADDYFILE}.bak-pre-platform"
+                  printf '\n%s {\n  encode zstd gzip\n  reverse_proxy 127.0.0.1:8080 {\n    flush_interval -1\n  }\n}\n' "$PUBLIC_DOMAIN" | $SUDO tee -a "$HOST_CADDYFILE" >/dev/null
+                  if $SUDO docker exec "$CADDY_CONTAINER" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+                    $SUDO docker exec "$CADDY_CONTAINER" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+                    echo "Reloaded ${CADDY_CONTAINER} with ${PUBLIC_DOMAIN} -> 127.0.0.1:8080"
+                  else
+                    $SUDO sh -c "cat '${HOST_CADDYFILE}.bak-pre-platform' > '${HOST_CADDYFILE}'"
+                    echo "Validation failed in ${CADDY_CONTAINER}; restored backup."
+                  fi
+                else
+                  echo "${CADDY_CONTAINER} Caddyfile already has ${PUBLIC_DOMAIN}"
+                fi
+              else
+                $SUDO docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$CADDY_CONTAINER"
+              fi
+            elif $SUDO systemctl is-active --quiet caddy && [ -f /etc/caddy/Caddyfile ]; then
               if ! $SUDO grep -rnF "$PUBLIC_DOMAIN" /etc/caddy/ >/dev/null 2>&1; then
                 $SUDO cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-pre-platform
                 printf '\n%s {\n  encode zstd gzip\n  reverse_proxy 127.0.0.1:8080 {\n    flush_interval -1\n  }\n}\n' "$PUBLIC_DOMAIN" | $SUDO tee -a /etc/caddy/Caddyfile >/dev/null
@@ -222,24 +247,12 @@ jobs:
                   $SUDO systemctl reload caddy
                   echo "Configured host systemd Caddy for ${PUBLIC_DOMAIN} -> 127.0.0.1:8080"
                 else
-                  $SUDO cp /etc/caddy/Caddyfile.bak-pre-platform /etc/caddy/Caddyfile
+                  $SUDO sh -c "cat /etc/caddy/Caddyfile.bak-pre-platform > /etc/caddy/Caddyfile"
                   echo "Caddyfile validation failed; restored backup"
                 fi
               else
                 echo "Host systemd Caddy already contains ${PUBLIC_DOMAIN}"
               fi
-            else
-              echo "Non-systemd ingress on :80/:443:"
-              $SUDO ss -tulpn | grep -E ':(80|443)\b' || true
-              $SUDO docker ps --format '{{.Names}}|{{.Image}}|{{.Ports}}' | grep -E '80|443|caddy|nginx|traefik' || true
-              for cid in $($SUDO docker ps -q); do
-                cname="$($SUDO docker inspect --format '{{.Name}}' "$cid")"
-                case "$cname" in *caddy*|*proxy*|*ingress*)
-                  echo "Container $cname mounts:"
-                  $SUDO docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$cid"
-                  ;;
-                esac
-              done
             fi
 
             for i in $(seq 1 20); do
