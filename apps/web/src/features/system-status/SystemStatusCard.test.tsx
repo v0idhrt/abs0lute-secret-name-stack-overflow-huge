@@ -22,6 +22,7 @@ describe('SystemStatusCard', () => {
         database: 'unconfigured',
         redis: 'unconfigured',
         llmGateway: 'mock',
+        objectStorage: 'up',
       },
     };
 
@@ -42,5 +43,7 @@ describe('SystemStatusCard', () => {
     expect(screen.getByText('System Health')).toBeInTheDocument();
     expect(await screen.findByText('ok')).toBeInTheDocument();
     expect(screen.getByText('mock')).toBeInTheDocument();
+    expect(screen.getByText('Object Storage (S3)')).toBeInTheDocument();
+    expect(screen.getByText('up')).toBeInTheDocument();
   });
 });

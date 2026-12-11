@@ -38,7 +38,7 @@ export function SystemStatusCard() {
       </div>
 
       {data && (
-        <dl className="mt-4 grid grid-cols-2 gap-3 text-xs text-slate-400 sm:grid-cols-4">
+        <dl className="mt-4 grid grid-cols-2 gap-3 text-xs text-slate-400 sm:grid-cols-5">
           <div>
             <dt className="text-slate-500">Database</dt>
             <dd className="mt-0.5 font-mono text-slate-200">{data.dependencies.database}</dd>
@@ -50,6 +50,10 @@ export function SystemStatusCard() {
           <div>
             <dt className="text-slate-500">LLM Gateway</dt>
             <dd className="mt-0.5 font-mono text-slate-200">{data.dependencies.llmGateway}</dd>
+          </div>
+          <div>
+            <dt className="text-slate-500">Object Storage (S3)</dt>
+            <dd className="mt-0.5 font-mono text-slate-200">{data.dependencies.objectStorage}</dd>
           </div>
           <div>
             <dt className="text-slate-500">Version</dt>

@@ -1,0 +1,450 @@
+import { randomUUID } from 'node:crypto';
+import { config } from '@api/core/config';
+import { getDb } from '@api/core/db';
+import type {
+  ActiveScenarioSummary,
+  DiagnosticAnswerFormat,
+  DiagnosticClassification,
+  DiagnosticFact,
+  DiagnosticFinalResult,
+  DiagnosticQuestion,
+  DiagnosticSession,
+  DiagnosticSessionStatus,
+  DiagnosticSessionSummary,
+  DiagnosticSymptom,
+  DiagnosticTurnRecord,
+  ProblemConfirmationProposal,
+  RequestType,
+  RootCauseHypothesis,
+} from '@app/shared';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import type { DiagnosticEngineInternalState } from './diagnostic.engine';
+import {
+  type DiagnosticSessionRow,
+  type DiagnosticTurnRow,
+  diagnosticSessions,
+  diagnosticTurns,
+} from './diagnostic.schema';
+
+export interface StoredDiagnosticSession extends DiagnosticSession {
+  engineState: DiagnosticEngineInternalState;
+}
+
+export interface CreateDiagnosticSessionRecordInput {
+  businessProfileId: string;
+  businessRequestId: string;
+  createdByUserId: string;
+  kbVersion: string;
+  requestType: RequestType;
+  rawQuery: string;
+  websiteUrl: string | null;
+  attachedDocumentIds: string[];
+  status: DiagnosticSessionStatus;
+  sufficiencyScore: number;
+  prepopulatedSlotKeys: string[];
+  classification: DiagnosticClassification;
+  activeScenarios: ActiveScenarioSummary[];
+  symptoms: DiagnosticSymptom[];
+  facts: DiagnosticFact[];
+  hypotheses: RootCauseHypothesis[];
+  currentQuestion: DiagnosticQuestion | null;
+  problemProposal: ProblemConfirmationProposal | null;
+  result: DiagnosticFinalResult | null;
+  engineState: DiagnosticEngineInternalState;
+}
+
+export interface UpdateDiagnosticSessionRecordPatch {
+  attachedDocumentIds?: string[];
+  status?: DiagnosticSessionStatus;
+  sufficiencyScore?: number;
+  classification?: DiagnosticClassification;
+  activeScenarios?: ActiveScenarioSummary[];
+  symptoms?: DiagnosticSymptom[];
+  facts?: DiagnosticFact[];
+  hypotheses?: RootCauseHypothesis[];
+  currentQuestion?: DiagnosticQuestion | null;
+  problemProposal?: ProblemConfirmationProposal | null;
+  result?: DiagnosticFinalResult | null;
+  engineState?: DiagnosticEngineInternalState;
+}
+
+export interface CreateDiagnosticTurnRecordInput {
+  sessionId: string;
+  stepNumber: number;
+  question: DiagnosticQuestion;
+  answerDisplay: string;
+  answeredFormat: DiagnosticAnswerFormat;
+  skipped: boolean;
+  attachedDocumentIds: string[];
+  rawAnswerPayload: Record<string, unknown>;
+}
+
+export interface DiagnosticRepository {
+  listSessionsByProfileId(
+    profileId: string,
+    businessRequestId?: string,
+  ): Promise<DiagnosticSessionSummary[]>;
+  findSessionById(sessionId: string): Promise<StoredDiagnosticSession | null>;
+  createSession(input: CreateDiagnosticSessionRecordInput): Promise<StoredDiagnosticSession>;
+  updateSession(
+    sessionId: string,
+    patch: UpdateDiagnosticSessionRecordPatch,
+  ): Promise<StoredDiagnosticSession>;
+  appendTurn(input: CreateDiagnosticTurnRecordInput): Promise<DiagnosticTurnRecord>;
+}
+
+export function toPublicDiagnosticSession(session: StoredDiagnosticSession): DiagnosticSession {
+  const { engineState: _internal, ...publicSession } = session;
+  return {
+    ...publicSession,
+    // Enforce strict confirmation gate invariant on serialization as well
+    result: publicSession.status === 'completed' ? publicSession.result : null,
+  };
+}
+
+function mapTurnRow(row: DiagnosticTurnRow): DiagnosticTurnRecord {
+  return {
+    id: row.id,
+    stepNumber: row.stepNumber,
+    question: row.question,
+    answerDisplay: row.answerDisplay,
+    answeredFormat: row.answeredFormat,
+    skipped: row.skipped,
+    attachedDocumentIds: row.attachedDocumentIds,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function mapSessionRow(
+  row: DiagnosticSessionRow,
+  turns: DiagnosticTurnRecord[],
+): StoredDiagnosticSession {
+  return {
+    id: row.id,
+    businessProfileId: row.businessProfileId,
+    businessRequestId: row.businessRequestId,
+    createdByUserId: row.createdByUserId,
+    kbVersion: row.kbVersion,
+    requestType: row.requestType,
+    rawQuery: row.rawQuery,
+    websiteUrl: row.websiteUrl ?? null,
+    attachedDocumentIds: row.attachedDocumentIds,
+    status: row.status,
+    sufficiencyScore: row.sufficiencyScore,
+    prepopulatedSlotKeys: row.prepopulatedSlotKeys,
+    classification: row.classification,
+    activeScenarios: row.activeScenarios,
+    symptoms: row.symptoms,
+    facts: row.facts,
+    hypotheses: row.hypotheses,
+    turns,
+    currentQuestion: row.currentQuestion ?? null,
+    problemProposal: row.problemProposal ?? null,
+    result: row.status === 'completed' ? (row.result ?? null) : null,
+    engineState: row.engineState,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function toSummary(
+  session: Pick<
+    StoredDiagnosticSession,
+    | 'id'
+    | 'businessRequestId'
+    | 'requestType'
+    | 'rawQuery'
+    | 'status'
+    | 'sufficiencyScore'
+    | 'classification'
+    | 'result'
+    | 'createdAt'
+    | 'updatedAt'
+  >,
+  turnsCount: number,
+): DiagnosticSessionSummary {
+  const completedResult = session.status === 'completed' ? session.result : null;
+  return {
+    id: session.id,
+    businessRequestId: session.businessRequestId,
+    requestType: session.requestType,
+    rawQuery: session.rawQuery,
+    status: session.status,
+    sufficiencyScore: session.sufficiencyScore,
+    turnsCount,
+    businessFunctionL0: session.classification.businessFunctionL0,
+    processFamilyL1: session.classification.processFamilyL1,
+    confirmedProblem: completedResult?.taskCard.confirmedProblem ?? null,
+    recommendedApproach: completedResult?.aiAssessment.recommendedApproach ?? null,
+    isAiNeeded: completedResult ? completedResult.aiAssessment.isAiNeeded : null,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+  };
+}
+
+export class DrizzleDiagnosticRepository implements DiagnosticRepository {
+  async listSessionsByProfileId(
+    profileId: string,
+    businessRequestId?: string,
+  ): Promise<DiagnosticSessionSummary[]> {
+    const db = getDb();
+    const condition = businessRequestId
+      ? and(
+          eq(diagnosticSessions.businessProfileId, profileId),
+          eq(diagnosticSessions.businessRequestId, businessRequestId),
+        )
+      : eq(diagnosticSessions.businessProfileId, profileId);
+
+    const rows = await db
+      .select()
+      .from(diagnosticSessions)
+      .where(condition)
+      .orderBy(desc(diagnosticSessions.updatedAt));
+
+    const summaries: DiagnosticSessionSummary[] = [];
+    for (const row of rows) {
+      const turnRows = await db
+        .select({ id: diagnosticTurns.id })
+        .from(diagnosticTurns)
+        .where(eq(diagnosticTurns.sessionId, row.id));
+      summaries.push(toSummary(mapSessionRow(row, []), turnRows.length));
+    }
+
+    return summaries;
+  }
+
+  async findSessionById(sessionId: string): Promise<StoredDiagnosticSession | null> {
+    const db = getDb();
+    const [row] = await db
+      .select()
+      .from(diagnosticSessions)
+      .where(eq(diagnosticSessions.id, sessionId))
+      .limit(1);
+
+    if (!row) {
+      return null;
+    }
+
+    const turnRows = await db
+      .select()
+      .from(diagnosticTurns)
+      .where(eq(diagnosticTurns.sessionId, row.id))
+      .orderBy(asc(diagnosticTurns.stepNumber));
+
+    return mapSessionRow(row, turnRows.map(mapTurnRow));
+  }
+
+  async createSession(input: CreateDiagnosticSessionRecordInput): Promise<StoredDiagnosticSession> {
+    const now = new Date();
+    const [row] = await getDb()
+      .insert(diagnosticSessions)
+      .values({
+        businessProfileId: input.businessProfileId,
+        businessRequestId: input.businessRequestId,
+        createdByUserId: input.createdByUserId,
+        kbVersion: input.kbVersion,
+        requestType: input.requestType,
+        rawQuery: input.rawQuery,
+        websiteUrl: input.websiteUrl,
+        attachedDocumentIds: input.attachedDocumentIds,
+        status: input.status,
+        sufficiencyScore: input.sufficiencyScore,
+        prepopulatedSlotKeys: input.prepopulatedSlotKeys,
+        classification: input.classification,
+        activeScenarios: input.activeScenarios,
+        symptoms: input.symptoms,
+        facts: input.facts,
+        hypotheses: input.hypotheses,
+        currentQuestion: input.currentQuestion,
+        problemProposal: input.problemProposal,
+        result: input.status === 'completed' ? input.result : null,
+        engineState: input.engineState,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    if (!row) {
+      throw new Error('Failed to create diagnostic session');
+    }
+
+    return mapSessionRow(row, []);
+  }
+
+  async updateSession(
+    sessionId: string,
+    patch: UpdateDiagnosticSessionRecordPatch,
+  ): Promise<StoredDiagnosticSession> {
+    const db = getDb();
+    const [row] = await db
+      .update(diagnosticSessions)
+      .set({
+        ...patch,
+        updatedAt: new Date(),
+      })
+      .where(eq(diagnosticSessions.id, sessionId))
+      .returning();
+
+    if (!row) {
+      throw new Error('Diagnostic session not found');
+    }
+
+    const turnRows = await db
+      .select()
+      .from(diagnosticTurns)
+      .where(eq(diagnosticTurns.sessionId, row.id))
+      .orderBy(asc(diagnosticTurns.stepNumber));
+
+    return mapSessionRow(row, turnRows.map(mapTurnRow));
+  }
+
+  async appendTurn(input: CreateDiagnosticTurnRecordInput): Promise<DiagnosticTurnRecord> {
+    const [row] = await getDb()
+      .insert(diagnosticTurns)
+      .values({
+        sessionId: input.sessionId,
+        stepNumber: input.stepNumber,
+        question: input.question,
+        answerDisplay: input.answerDisplay,
+        answeredFormat: input.answeredFormat,
+        skipped: input.skipped,
+        attachedDocumentIds: input.attachedDocumentIds,
+        rawAnswerPayload: input.rawAnswerPayload,
+        createdAt: new Date(),
+      })
+      .returning();
+
+    if (!row) {
+      throw new Error('Failed to append diagnostic turn');
+    }
+
+    return mapTurnRow(row);
+  }
+}
+
+export class InMemoryDiagnosticRepository implements DiagnosticRepository {
+  private readonly sessionsById = new Map<string, StoredDiagnosticSession>();
+
+  reset(): void {
+    this.sessionsById.clear();
+  }
+
+  async listSessionsByProfileId(
+    profileId: string,
+    businessRequestId?: string,
+  ): Promise<DiagnosticSessionSummary[]> {
+    const filtered = Array.from(this.sessionsById.values())
+      .filter((session) => {
+        if (session.businessProfileId !== profileId) return false;
+        if (businessRequestId && session.businessRequestId !== businessRequestId) return false;
+        return true;
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    return filtered.map((session) => toSummary(session, session.turns.length));
+  }
+
+  async findSessionById(sessionId: string): Promise<StoredDiagnosticSession | null> {
+    const found = this.sessionsById.get(sessionId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async createSession(input: CreateDiagnosticSessionRecordInput): Promise<StoredDiagnosticSession> {
+    const nowIso = new Date().toISOString();
+    const session: StoredDiagnosticSession = {
+      id: randomUUID(),
+      businessProfileId: input.businessProfileId,
+      businessRequestId: input.businessRequestId,
+      createdByUserId: input.createdByUserId,
+      kbVersion: input.kbVersion,
+      requestType: input.requestType,
+      rawQuery: input.rawQuery,
+      websiteUrl: input.websiteUrl,
+      attachedDocumentIds: [...input.attachedDocumentIds],
+      status: input.status,
+      sufficiencyScore: input.sufficiencyScore,
+      prepopulatedSlotKeys: [...input.prepopulatedSlotKeys],
+      classification: structuredClone(input.classification),
+      activeScenarios: structuredClone(input.activeScenarios),
+      symptoms: structuredClone(input.symptoms),
+      facts: structuredClone(input.facts),
+      hypotheses: structuredClone(input.hypotheses),
+      turns: [],
+      currentQuestion: structuredClone(input.currentQuestion),
+      problemProposal: structuredClone(input.problemProposal),
+      result: input.status === 'completed' ? structuredClone(input.result) : null,
+      engineState: structuredClone(input.engineState),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.sessionsById.set(session.id, structuredClone(session));
+    return structuredClone(session);
+  }
+
+  async updateSession(
+    sessionId: string,
+    patch: UpdateDiagnosticSessionRecordPatch,
+  ): Promise<StoredDiagnosticSession> {
+    const existing = this.sessionsById.get(sessionId);
+    if (!existing) {
+      throw new Error('Diagnostic session not found');
+    }
+
+    const nextStatus = patch.status ?? existing.status;
+    const updated: StoredDiagnosticSession = {
+      ...existing,
+      ...patch,
+      result:
+        nextStatus === 'completed'
+          ? structuredClone(patch.result !== undefined ? patch.result : existing.result)
+          : null,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.sessionsById.set(sessionId, structuredClone(updated));
+    return structuredClone(updated);
+  }
+
+  async appendTurn(input: CreateDiagnosticTurnRecordInput): Promise<DiagnosticTurnRecord> {
+    const existing = this.sessionsById.get(input.sessionId);
+    if (!existing) {
+      throw new Error('Diagnostic session not found');
+    }
+
+    const turn: DiagnosticTurnRecord = {
+      id: randomUUID(),
+      stepNumber: input.stepNumber,
+      question: structuredClone(input.question),
+      answerDisplay: input.answerDisplay,
+      answeredFormat: input.answeredFormat,
+      skipped: input.skipped,
+      attachedDocumentIds: [...input.attachedDocumentIds],
+      createdAt: new Date().toISOString(),
+    };
+
+    existing.turns.push(turn);
+    existing.updatedAt = new Date().toISOString();
+    this.sessionsById.set(input.sessionId, structuredClone(existing));
+    return structuredClone(turn);
+  }
+}
+
+const inMemoryDiagnosticRepository = new InMemoryDiagnosticRepository();
+let drizzleDiagnosticRepository: DrizzleDiagnosticRepository | null = null;
+
+export function getDiagnosticRepository(): DiagnosticRepository {
+  if (!config.DATABASE_URL) {
+    return inMemoryDiagnosticRepository;
+  }
+
+  if (!drizzleDiagnosticRepository) {
+    drizzleDiagnosticRepository = new DrizzleDiagnosticRepository();
+  }
+
+  return drizzleDiagnosticRepository;
+}
+
+export function resetDiagnosticRepository(): void {
+  inMemoryDiagnosticRepository.reset();
+}

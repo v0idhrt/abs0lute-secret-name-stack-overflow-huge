@@ -23,6 +23,7 @@ const healthFixture: SystemHealth = {
     database: 'unconfigured',
     redis: 'unconfigured',
     llmGateway: 'mock',
+    objectStorage: 'mock',
   },
 };
 
@@ -72,7 +73,7 @@ const customerWorkspaceFixture: BusinessWorkspaceResponse = {
   profile: {
     id: '00000000-0000-4000-8000-000000000101',
     ownerUserId: '00000000-0000-4000-8000-000000000001',
-    customerTrack: 'test_1',
+    customerTrack: 'knows_problem',
     companyName: 'АО «ЛогистикПром»',
     inn: '7707083893',
     legalEntityType: 'legal_entity',
@@ -141,6 +142,7 @@ const customerWorkspaceFixture: BusinessWorkspaceResponse = {
     createdAt: '2026-12-11T15:00:00.000Z',
   },
   systems: [],
+  documents: [],
   requests: [],
   recentInteractions: [],
 };
@@ -196,11 +198,11 @@ describe('App customer onboarding, executor button & workspace integration', () 
     );
 
     expect(
-      screen.getByRole('heading', { name: 'Шаг 1. Выбор профиля и стартовый контекст' }),
+      screen.getByRole('heading', { name: 'Шаг 1. Выбор сценария обращения и стартовый контекст' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Тест 1')).toBeInTheDocument();
-    expect(screen.getByText('Тест 2')).toBeInTheDocument();
-    expect(screen.getByText('Тест 3')).toBeInTheDocument();
+    expect(screen.getByText('Есть конкретная проблема')).toBeInTheDocument();
+    expect(screen.getByText('Знаю желаемое решение')).toBeInTheDocument();
+    expect(screen.getByText('Ищу точки роста')).toBeInTheDocument();
 
     // Switch to Executor screen via the secondary button and return back
     fireEvent.click(screen.getByRole('button', { name: 'Я исполнитель' }));
@@ -208,7 +210,7 @@ describe('App customer onboarding, executor button & workspace integration', () 
 
     fireEvent.click(screen.getByRole('button', { name: '← К онбордингу заказчика' }));
     expect(
-      screen.getByRole('heading', { name: 'Шаг 1. Выбор профиля и стартовый контекст' }),
+      screen.getByRole('heading', { name: 'Шаг 1. Выбор сценария обращения и стартовый контекст' }),
     ).toBeInTheDocument();
 
     // Open direct login / demo showcase and log in as demo customer
@@ -227,7 +229,9 @@ describe('App customer onboarding, executor button & workspace integration', () 
 
     await waitFor(() => {
       expect(
-        screen.getByRole('heading', { name: 'Шаг 1. Выбор профиля и стартовый контекст' }),
+        screen.getByRole('heading', {
+          name: 'Шаг 1. Выбор сценария обращения и стартовый контекст',
+        }),
       ).toBeInTheDocument();
     });
   });

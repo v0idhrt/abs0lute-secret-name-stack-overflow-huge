@@ -22,14 +22,16 @@ flowchart LR
   subgraph Backend["Backend Modular Monolith (apps/api — Bun + Hono 5)"]
     Migrator["Init Job: Drizzle Migrate + Seed"]
     Routes["OpenAPI 3.1 Router + Hono RPC"]
-    ModDomain["Vertical Modules (system, ...)"]
+    ModDomain["Vertical Modules (system, auth, business-profile, ...)"]
     CoreLLM["Port: LlmGateway"]
+    CoreStorage["Port: ObjectStorageGateway"]
     Metrics["/api/metrics Exporter"]
   end
 
-  subgraph Data["Данные и Кэш"]
+  subgraph Data["Данные, Файлы и Кэш"]
     PG[("PostgreSQL 16 + pgvector<br/>ACID + JSONB + Vector")]
     Redis[("Redis 7 (AOF)<br/>Cache / Rate-Limit / State")]
+    S3[("SeaweedFS 4.57 (S3 API)<br/>ТЗ и документы диагностики")]
   end
 
   subgraph Observability["Observability-as-Code"]
@@ -46,6 +48,8 @@ flowchart LR
   ModDomain --> PG
   ModDomain --> Redis
   ModDomain --> CoreLLM
+  ModDomain --> CoreStorage
+  CoreStorage --> S3
   Prom -->|"Scrape 5s"| Metrics
   Grafana --> Prom
 ```
@@ -69,6 +73,7 @@ flowchart LR
 | Язык и типизация     | **TypeScript 7 (`strict`) + Zod 4**                    | Сквозная статическая и рантайм-валидация контрактов между API, БД, LLM и UI                                                                 |
 | Backend API          | **Hono 5 + `@hono/zod-openapi` + Scalar**              | Web-Standards HTTP-фреймворк, автогенерация OpenAPI 3.1 (`/api/openapi.json`), интерактивная документация `/api/docs` и `Hono RPC`          |
 | СУБД и Кэш           | **PostgreSQL 16 (`pgvector`) + Drizzle ORM + Redis 7** | ACID-транзакции, `JSONB`, векторный поиск `pgvector` в единой СУБД + быстрый кэш/квоты/состояние в Redis                                    |
+| Объектное хранилище  | **SeaweedFS 4.57 (S3 Object Storage, Apache 2.0)**     | S3-совместимое хранилище для ТЗ и диагностических документов заказчика через порт `ObjectStorageGateway` (AWS SigV4 + in-memory fallback)   |
 | LLM-интеграция       | **`LlmGateway` (OpenAI SDK + Mock Fallback)**          | Поддержка любых облачных и локальных OpenAI-compatible API с метриками латентности и отказоустойчивым fallback                              |
 | Frontend             | **React 19.3 + Vite 8 (Rolldown) + Tailwind v4**       | Высокая скорость сборки, реактивный UI с `@tanstack/react-query`, адаптивность под ПК и смартфоны (`browserslist: > 0.1%, last 2 versions`) |
 | Observability        | **Prometheus 3 + Grafana 11 (Auto-Provisioned)**       | Встроенный экспорт метрик RPS, гистограмм P95 латентности, памяти и вызовов LLM с готовым дашбордом из кода                                 |

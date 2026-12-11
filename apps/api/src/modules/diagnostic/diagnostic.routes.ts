@@ -1,0 +1,310 @@
+import { recordErrorEvent } from '@api/core/metrics';
+import {
+  ApiErrorSchema,
+  ConfirmDiagnosticProblemRequestSchema,
+  DiagnosticSessionSchema,
+  ListDiagnosticSessionsResponseSchema,
+  StartDiagnosticSessionRequestSchema,
+  SubmitDiagnosticAnswerRequestSchema,
+} from '@app/shared';
+import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
+import {
+  confirmMyDiagnosticProblem,
+  getMyDiagnosticSession,
+  listMyDiagnosticSessions,
+  startMyDiagnosticSession,
+  submitMyDiagnosticAnswer,
+} from './diagnostic.service';
+
+const SessionIdParamSchema = z.object({
+  sessionId: z.string().uuid(),
+});
+
+const ListSessionsQuerySchema = z.object({
+  businessRequestId: z.string().uuid().optional(),
+});
+
+const listSessionsRoute = createRoute({
+  method: 'get',
+  path: '/sessions',
+  tags: ['Diagnostic'],
+  summary: 'List diagnostic sessions for the authenticated customer business profile',
+  request: {
+    query: ListSessionsQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'Diagnostic sessions ordered by most recently updated',
+      content: {
+        'application/json': {
+          schema: ListDiagnosticSessionsResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid query parameter',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    403: {
+      description: 'Only customer accounts may access diagnostic sessions',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    404: {
+      description: 'Business profile does not exist yet',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+  },
+});
+
+const startSessionRoute = createRoute({
+  method: 'post',
+  path: '/sessions',
+  tags: ['Diagnostic'],
+  summary: 'Start a new adaptive diagnostic session hydrated with BusinessProfile & S3 documents',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: StartDiagnosticSessionRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Created diagnostic session with initial classification and first question',
+      content: {
+        'application/json': {
+          schema: DiagnosticSessionSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Validation error or unsafe website URL',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    403: {
+      description: 'Only customer accounts may start diagnostic sessions',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    404: {
+      description: 'Business profile, request, or attached document not found',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+  },
+});
+
+const getSessionRoute = createRoute({
+  method: 'get',
+  path: '/sessions/{sessionId}',
+  tags: ['Diagnostic'],
+  summary: 'Get a single diagnostic session by ID',
+  request: {
+    params: SessionIdParamSchema,
+  },
+  responses: {
+    200: {
+      description:
+        'Full diagnostic session state, turns, hypotheses, proposal, and result (only after confirmation)',
+      content: {
+        'application/json': {
+          schema: DiagnosticSessionSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid sessionId',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    403: {
+      description: 'Only customer accounts may view diagnostic sessions',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    404: {
+      description: 'Diagnostic session not found',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+  },
+});
+
+const submitAnswerRoute = createRoute({
+  method: 'post',
+  path: '/sessions/{sessionId}/answers',
+  tags: ['Diagnostic'],
+  summary: 'Submit an answer to the active diagnostic question and advance the State Machine',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: {
+        'application/json': {
+          schema: SubmitDiagnosticAnswerRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated diagnostic session with next question or problem confirmation proposal',
+      content: {
+        'application/json': {
+          schema: DiagnosticSessionSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid answer payload or question mismatch',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    403: {
+      description: 'Only customer accounts may submit diagnostic answers',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    404: {
+      description: 'Diagnostic session or document not found',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    409: {
+      description: 'Session is not currently accepting answers',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+  },
+});
+
+const confirmProblemRoute = createRoute({
+  method: 'post',
+  path: '/sessions/{sessionId}/confirm',
+  tags: ['Diagnostic'],
+  summary: 'Confirm the formulated problem to unlock recommendations, or submit a correction',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: {
+        'application/json': {
+          schema: ConfirmDiagnosticProblemRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description:
+        'Confirmed session with taskCard + aiAssessment, or updated proposal / extra question after correction',
+      content: {
+        'application/json': {
+          schema: DiagnosticSessionSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid confirmation payload or missing correctionNote',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    403: {
+      description: 'Only customer accounts may confirm diagnostic problems',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    404: {
+      description: 'Diagnostic session not found',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    409: {
+      description: 'Session is not in awaiting_confirmation state',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+  },
+});
+
+export const diagnosticRoutes = new OpenAPIHono({
+  defaultHook: (result, c) => {
+    if (result.success) {
+      return;
+    }
+
+    const requestId = (c.get('requestId') as string | undefined) ?? null;
+    const firstIssue = result.error.issues[0];
+    const message = firstIssue?.message ?? 'Ошибка валидации входных данных диагностики';
+
+    recordErrorEvent({
+      requestId,
+      method: c.req.method,
+      route: c.req.path,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message,
+      details: result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      stack: null,
+    });
+
+    return c.json(
+      {
+        error: {
+          code: 'VALIDATION_ERROR',
+          message,
+          ...(requestId ? { requestId } : {}),
+        },
+      },
+      400,
+    );
+  },
+})
+  .openapi(listSessionsRoute, async (c) => {
+    const query = c.req.valid('query');
+    const result = await listMyDiagnosticSessions(
+      c.req.header('authorization'),
+      query.businessRequestId,
+    );
+    return c.json(result, 200);
+  })
+  .openapi(startSessionRoute, async (c) => {
+    const created = await startMyDiagnosticSession(
+      c.req.header('authorization'),
+      c.req.valid('json'),
+    );
+    return c.json(created, 201);
+  })
+  .openapi(getSessionRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const session = await getMyDiagnosticSession(c.req.header('authorization'), sessionId);
+    return c.json(session, 200);
+  })
+  .openapi(submitAnswerRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const updated = await submitMyDiagnosticAnswer(
+      c.req.header('authorization'),
+      sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(updated, 200);
+  })
+  .openapi(confirmProblemRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const updated = await confirmMyDiagnosticProblem(
+      c.req.header('authorization'),
+      sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(updated, 200);
+  });

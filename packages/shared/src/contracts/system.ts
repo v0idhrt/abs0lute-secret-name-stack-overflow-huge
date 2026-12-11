@@ -3,6 +3,9 @@ import { z } from 'zod';
 export const LlmModeSchema = z.enum(['mock', 'openai']);
 export type LlmMode = z.infer<typeof LlmModeSchema>;
 
+export const ObjectStorageModeSchema = z.enum(['s3', 'in-memory']);
+export type ObjectStorageMode = z.infer<typeof ObjectStorageModeSchema>;
+
 export const DependencyStatusSchema = z.enum(['up', 'down', 'unconfigured', 'mock']);
 export type DependencyStatus = z.infer<typeof DependencyStatusSchema>;
 
@@ -17,6 +20,7 @@ export const SystemHealthSchema = z.object({
     database: DependencyStatusSchema,
     redis: DependencyStatusSchema,
     llmGateway: DependencyStatusSchema,
+    objectStorage: DependencyStatusSchema,
   }),
 });
 export type SystemHealth = z.infer<typeof SystemHealthSchema>;
@@ -101,6 +105,15 @@ export const PrometheusProbeSchema = z.object({
 });
 export type PrometheusProbe = z.infer<typeof PrometheusProbeSchema>;
 
+export const ObjectStorageDiagnosticsSchema = z.object({
+  mode: ObjectStorageModeSchema,
+  status: DependencyStatusSchema,
+  endpoint: z.string().nullable(),
+  bucket: z.string(),
+  latencyMs: z.number().nullable(),
+});
+export type ObjectStorageDiagnostics = z.infer<typeof ObjectStorageDiagnosticsSchema>;
+
 export const StorageDiagnosticsSchema = z.object({
   authStorageMode: z.enum(['postgres', 'in-memory']),
   database: z.object({
@@ -113,6 +126,7 @@ export const StorageDiagnosticsSchema = z.object({
     status: DependencyStatusSchema,
     latencyMs: z.number().nullable(),
   }),
+  objectStorage: ObjectStorageDiagnosticsSchema,
 });
 export type StorageDiagnostics = z.infer<typeof StorageDiagnosticsSchema>;
 

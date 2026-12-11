@@ -1,10 +1,14 @@
+import { AppError } from '@api/core/errors';
 import { recordErrorEvent } from '@api/core/metrics';
 import {
   ApiErrorSchema,
+  BusinessDocumentKindSchema,
+  BusinessDocumentSchema,
   BusinessRequestSchema,
   BusinessWorkspaceResponseSchema,
   CompleteCustomerOnboardingRequestSchema,
   CreateBusinessRequestInputSchema,
+  DeleteBusinessDocumentResponseSchema,
   EnrichBusinessProfileRequestSchema,
   UpsertAdaptiveContextRequestSchema,
   VerifyBusinessProfileFieldsRequestSchema,
@@ -13,9 +17,12 @@ import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
   completeCustomerOnboarding,
   createMyBusinessRequest,
+  deleteMyBusinessDocument,
+  downloadMyBusinessDocument,
   enrichMyBusinessProfile,
   getMyBusinessWorkspace,
   listMyBusinessRequests,
+  uploadMyBusinessDocument,
   upsertMyAdaptiveContext,
   verifyMyBusinessProfileFields,
 } from './business-profile.service';
@@ -391,6 +398,189 @@ const createRequestRoute = createRoute({
   },
 });
 
+const uploadDocumentRoute = createRoute({
+  method: 'post',
+  path: '/documents',
+  tags: ['BusinessProfile'],
+  summary: 'Upload a business document (ТЗ, process doc, PDF/DOCX/MD/TXT/CSV/JSON) to S3',
+  request: {
+    body: {
+      content: {
+        'multipart/form-data': {
+          schema: z.object({
+            file: z.any().openapi({
+              type: 'string',
+              format: 'binary',
+              description: 'Document file (.txt, .md, .csv, .json, .pdf, .docx up to 10 MB)',
+            }),
+            kind: BusinessDocumentKindSchema.optional(),
+            businessRequestId: z.string().uuid().optional(),
+          }),
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Uploaded document metadata and extracted text preview',
+      content: {
+        'application/json': {
+          schema: BusinessDocumentSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Unsupported document type, oversized file, or validation error',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Only customer accounts may upload business documents',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    404: {
+      description: 'Business profile or referenced request does not exist',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+const documentIdParamSchema = z.object({
+  documentId: z.string().uuid(),
+});
+
+const downloadDocumentRoute = createRoute({
+  method: 'get',
+  path: '/documents/{documentId}/download',
+  tags: ['BusinessProfile'],
+  summary: 'Download an uploaded business document binary stream',
+  request: {
+    params: documentIdParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'Raw document binary payload with Content-Disposition attachment header',
+      content: {
+        'application/octet-stream': {
+          schema: z.string().openapi({ format: 'binary' }),
+        },
+      },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Only customer accounts may download business documents',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    404: {
+      description: 'Document not found or inaccessible',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+const deleteDocumentRoute = createRoute({
+  method: 'delete',
+  path: '/documents/{documentId}',
+  tags: ['BusinessProfile'],
+  summary: 'Delete an uploaded business document from S3 and database',
+  request: {
+    params: documentIdParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'Deleted document identifier',
+      content: {
+        'application/json': {
+          schema: DeleteBusinessDocumentResponseSchema,
+        },
+      },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Only customer accounts may delete business documents',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    404: {
+      description: 'Document not found or inaccessible',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+function buildAttachmentContentDisposition(filename: string): string {
+  const cleanName = filename.replace(/[\r\n"]/g, '_');
+  const asciiFallback =
+    cleanName
+      .replace(/[^\x20-\x7e]/g, '_')
+      .replace(/_{2,}/g, '_')
+      .replace(/^_+|_+$/g, '') || 'document';
+  const utf8Encoded = encodeURIComponent(cleanName).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
+}
+
+function isUploadedFile(value: unknown): value is File {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as File).arrayBuffer === 'function' &&
+    typeof (value as File).name === 'string' &&
+    typeof (value as File).size === 'number'
+  );
+}
+
 export const businessProfileRoutes = new OpenAPIHono({
   defaultHook: (result, c) => {
     if (result.success) {
@@ -470,4 +660,40 @@ export const businessProfileRoutes = new OpenAPIHono({
       c.req.valid('json'),
     );
     return c.json(created, 201);
+  })
+  .openapi(uploadDocumentRoute, async (c) => {
+    const form = c.req.valid('form');
+    const rawFile = form.file;
+    if (!isUploadedFile(rawFile)) {
+      throw new AppError('VALIDATION_ERROR', 'Поле file обязательно для загрузки документа', 400);
+    }
+
+    const created = await uploadMyBusinessDocument(c.req.header('authorization'), {
+      file: rawFile,
+      kind: typeof form.kind === 'string' ? form.kind : undefined,
+      businessRequestId:
+        typeof form.businessRequestId === 'string' ? form.businessRequestId : undefined,
+    });
+    return c.json(created, 201);
+  })
+  .openapi(downloadDocumentRoute, async (c) => {
+    const { documentId } = c.req.valid('param');
+    const result = await downloadMyBusinessDocument(c.req.header('authorization'), documentId);
+    const bodyCopy = new Uint8Array(result.body);
+
+    return new Response(bodyCopy, {
+      status: 200,
+      headers: {
+        'content-type': result.contentType,
+        'content-disposition': buildAttachmentContentDisposition(result.document.originalName),
+        'content-length': String(bodyCopy.byteLength),
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, no-store',
+      },
+    });
+  })
+  .openapi(deleteDocumentRoute, async (c) => {
+    const { documentId } = c.req.valid('param');
+    const result = await deleteMyBusinessDocument(c.req.header('authorization'), documentId);
+    return c.json(result, 200);
   });

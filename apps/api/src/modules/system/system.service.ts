@@ -9,6 +9,7 @@ import {
   queryPrometheusRange,
 } from '@api/core/prometheus-client';
 import { checkRedisHealth, probeRedisDiagnostics } from '@api/core/redis';
+import { checkObjectStorageHealth, probeObjectStorageDiagnostics } from '@api/core/storage';
 import type {
   PrometheusProxyResponse,
   PrometheusQueryParams,
@@ -21,9 +22,14 @@ import type {
 const startedAt = Date.now();
 
 export async function getSystemHealth(): Promise<SystemHealth> {
-  const [dbStatus, redisStatus] = await Promise.all([checkDatabaseHealth(), checkRedisHealth()]);
+  const [dbStatus, redisStatus, objectStorageStatus] = await Promise.all([
+    checkDatabaseHealth(),
+    checkRedisHealth(),
+    checkObjectStorageHealth(),
+  ]);
   const llmStatus = llmGateway.mode === 'mock' ? 'mock' : 'up';
-  const isDegraded = dbStatus === 'down' || redisStatus === 'down';
+  const isDegraded =
+    dbStatus === 'down' || redisStatus === 'down' || objectStorageStatus === 'down';
 
   return {
     status: isDegraded ? 'degraded' : 'ok',
@@ -36,20 +42,23 @@ export async function getSystemHealth(): Promise<SystemHealth> {
       database: dbStatus,
       redis: redisStatus,
       llmGateway: llmStatus,
+      objectStorage: objectStorageStatus,
     },
   };
 }
 
 export async function getSystemDiagnostics(): Promise<SystemDiagnostics> {
-  const [database, redis, prometheus] = await Promise.all([
+  const [database, redis, objectStorage, prometheus] = await Promise.all([
     probeDatabaseDiagnostics(),
     probeRedisDiagnostics(),
+    probeObjectStorageDiagnostics(),
     probePrometheusOverview(),
   ]);
 
   const metricsSnapshot = getMetricsSnapshot();
   const memory = process.memoryUsage();
-  const isDegraded = database.status === 'down' || redis.status === 'down';
+  const isDegraded =
+    database.status === 'down' || redis.status === 'down' || objectStorage.status === 'down';
 
   return {
     status: isDegraded ? 'degraded' : 'ok',
@@ -67,6 +76,7 @@ export async function getSystemDiagnostics(): Promise<SystemDiagnostics> {
       authStorageMode: config.DATABASE_URL ? 'postgres' : 'in-memory',
       database,
       redis,
+      objectStorage,
     },
     http: metricsSnapshot.http,
     llmGateway: {

@@ -39,7 +39,7 @@ export function buildDemoBusinessProfileSeed(
     profile: {
       id: DEMO_BUSINESS_PROFILE_ID,
       ownerUserId: DEMO_CUSTOMER_USER_ID,
-      customerTrack: 'test_1',
+      customerTrack: 'knows_problem',
       companyName: 'АО «ЛогистикПром»',
       inn: '7707083893',
       legalEntityType: 'legal_entity',

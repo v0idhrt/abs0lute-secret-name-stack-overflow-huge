@@ -2,8 +2,25 @@ export { resetBusinessProfileRepository } from './business-profile.repository';
 export { businessProfileRoutes } from './business-profile.routes';
 export { seedDemoBusinessProfile } from './business-profile.seed';
 export {
+  type DiagnosticCustomerWorkspace,
+  type DiagnosticInteractionActionType,
+  type DiagnosticProfileDocument,
+  type DiscoveredBusinessSystemInput,
+  type EnsureDiagnosticBusinessRequestInput,
+  ensureDiagnosticBusinessRequest,
+  getCustomerWorkspaceForDiagnostic,
+  listProfileDocumentsForDiagnostic,
+  type SyncDiagnosticOutcomeInput,
+  syncDiagnosticOutcomeToBusinessProfile,
+} from './business-profile.service';
+export {
   assertDeepSearchQuota,
   resetDeepSearchQuotaForTests,
   runAgenticCompanyDeepSearch,
   validateSafePublicUrl,
 } from './deep-search';
+export {
+  type DocumentExtractionResult,
+  extractDocumentText,
+  MAX_EXTRACTED_TEXT_CHARS,
+} from './document-extractor';

@@ -1,31 +1,38 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
-import type {
-  BusinessMember,
-  BusinessProfile,
-  BusinessRequest,
-  BusinessSystem,
-  BusinessWorkspaceResponse,
-  CustomerTrack,
-  DeepSearchSummary,
-  EmployeeRange,
-  InteractionHistoryItem,
-  LegalEntityType,
-  RequestStatus,
-  RequestType,
-  SystemCategory,
-  SystemUsageStatus,
-  TrackedStringField,
-  TrackedStringListField,
+import { resetInMemoryObjectStorageForTests } from '@api/core/storage';
+import {
+  type BusinessDocument,
+  type BusinessDocumentKind,
+  type BusinessMember,
+  type BusinessProfile,
+  type BusinessRequest,
+  type BusinessSystem,
+  type BusinessWorkspaceResponse,
+  type CustomerTrack,
+  type DeepSearchSummary,
+  type DocumentExtractionStatus,
+  type EmployeeRange,
+  type InteractionHistoryItem,
+  type LegalEntityType,
+  normalizeCustomerTrack,
+  type RequestStatus,
+  type RequestType,
+  type SystemCategory,
+  type SystemUsageStatus,
+  type TrackedStringField,
+  type TrackedStringListField,
 } from '@app/shared';
 import { and, desc, eq } from 'drizzle-orm';
 import {
+  type BusinessDocumentRow,
   type BusinessInteractionRow,
   type BusinessMemberRow,
   type BusinessProfileRow,
   type BusinessRequestRow,
   type BusinessSystemRow,
+  businessDocuments,
   businessInteractions,
   businessMembers,
   businessProfiles,
@@ -35,6 +42,27 @@ import {
 import { buildDemoBusinessProfileSeed } from './business-profile.seed';
 
 const MAX_RECENT_INTERACTIONS = 50;
+const DOCUMENT_PREVIEW_CHARS = 400;
+
+export interface StoredBusinessDocument extends BusinessDocument {
+  extractedText: string | null;
+}
+
+export interface CreateBusinessDocumentRecordInput {
+  id?: string;
+  businessProfileId: string;
+  businessRequestId?: string | null;
+  uploadedByUserId: string;
+  kind: BusinessDocumentKind;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageBucket: string;
+  storageKey: string;
+  extractedText: string | null;
+  extractedCharCount: number;
+  extractionStatus: DocumentExtractionStatus;
+}
 
 export interface UpsertProfileInput {
   ownerUserId: string;
@@ -90,6 +118,16 @@ export interface CreateBusinessRequestRecordInput {
   status?: RequestStatus;
 }
 
+export interface UpdateBusinessRequestPatch {
+  status?: RequestStatus;
+  identifiedProblem?: string | null;
+  rootCauses?: string | null;
+  desiredOutcome?: string | null;
+  diagnosticSummary?: string | null;
+  recommendedSolution?: string | null;
+  selectedSolution?: string | null;
+}
+
 export interface CreateInteractionRecordInput {
   businessProfileId: string;
   userId: string;
@@ -111,15 +149,32 @@ export interface BusinessProfileRepository {
   ): Promise<BusinessMember | null>;
   replaceSystems(profileId: string, systems: ReplaceSystemInput[]): Promise<BusinessSystem[]>;
   listRequestsByProfileId(profileId: string): Promise<BusinessRequest[]>;
+  findRequestById(requestId: string): Promise<BusinessRequest | null>;
   createRequest(input: CreateBusinessRequestRecordInput): Promise<BusinessRequest>;
+  updateRequest(
+    requestId: string,
+    patch: UpdateBusinessRequestPatch,
+  ): Promise<BusinessRequest | null>;
+  createDocument(input: CreateBusinessDocumentRecordInput): Promise<BusinessDocument>;
+  listDocumentsByProfileId(
+    profileId: string,
+    businessRequestId?: string,
+  ): Promise<StoredBusinessDocument[]>;
+  findDocumentById(documentId: string): Promise<StoredBusinessDocument | null>;
+  deleteDocument(documentId: string): Promise<boolean>;
   appendInteractions(items: CreateInteractionRecordInput[]): Promise<InteractionHistoryItem[]>;
+}
+
+function toPublicDocument(doc: StoredBusinessDocument): BusinessDocument {
+  const { extractedText: _fullText, ...publicDoc } = doc;
+  return publicDoc;
 }
 
 function mapProfileRow(row: BusinessProfileRow): BusinessProfile {
   return {
     id: row.id,
     ownerUserId: row.ownerUserId,
-    customerTrack: row.customerTrack,
+    customerTrack: normalizeCustomerTrack(row.customerTrack),
     companyName: row.companyName,
     inn: row.inn ?? null,
     legalEntityType: row.legalEntityType ?? null,
@@ -194,6 +249,28 @@ function mapInteractionRow(row: BusinessInteractionRow): InteractionHistoryItem 
   };
 }
 
+function mapDocumentRow(row: BusinessDocumentRow): StoredBusinessDocument {
+  return {
+    id: row.id,
+    businessProfileId: row.businessProfileId,
+    businessRequestId: row.businessRequestId ?? null,
+    uploadedByUserId: row.uploadedByUserId,
+    kind: row.kind,
+    originalName: row.originalName,
+    mimeType: row.mimeType,
+    sizeBytes: row.sizeBytes,
+    storageBucket: row.storageBucket,
+    storageKey: row.storageKey,
+    extractedText: row.extractedText ?? null,
+    extractedTextPreview: row.extractedText
+      ? row.extractedText.slice(0, DOCUMENT_PREVIEW_CHARS)
+      : null,
+    extractedCharCount: row.extractedCharCount,
+    extractionStatus: row.extractionStatus,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 export class DrizzleBusinessProfileRepository implements BusinessProfileRepository {
   async findProfileByOwnerUserId(ownerUserId: string): Promise<BusinessProfile | null> {
     const [row] = await getDb()
@@ -218,12 +295,13 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
         profile: null,
         member: null,
         systems: [],
+        documents: [],
         requests: [],
         recentInteractions: [],
       };
     }
 
-    const [memberRows, systemRows, requestRows, interactionRows] = await Promise.all([
+    const [memberRows, systemRows, documentRows, requestRows, interactionRows] = await Promise.all([
       db
         .select()
         .from(businessMembers)
@@ -235,6 +313,11 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
         )
         .limit(1),
       db.select().from(businessSystems).where(eq(businessSystems.businessProfileId, profileRow.id)),
+      db
+        .select()
+        .from(businessDocuments)
+        .where(eq(businessDocuments.businessProfileId, profileRow.id))
+        .orderBy(desc(businessDocuments.createdAt)),
       db
         .select()
         .from(businessRequests)
@@ -252,6 +335,7 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
       profile: mapProfileRow(profileRow),
       member: memberRows[0] ? mapMemberRow(memberRows[0]) : null,
       systems: systemRows.map(mapSystemRow),
+      documents: documentRows.map((row) => toPublicDocument(mapDocumentRow(row))),
       requests: requestRows.map(mapRequestRow),
       recentInteractions: interactionRows.map(mapInteractionRow),
     };
@@ -403,6 +487,16 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
     return rows.map(mapRequestRow);
   }
 
+  async findRequestById(requestId: string): Promise<BusinessRequest | null> {
+    const [row] = await getDb()
+      .select()
+      .from(businessRequests)
+      .where(eq(businessRequests.id, requestId))
+      .limit(1);
+
+    return row ? mapRequestRow(row) : null;
+  }
+
   async createRequest(input: CreateBusinessRequestRecordInput): Promise<BusinessRequest> {
     const now = new Date();
     const [row] = await getDb()
@@ -424,6 +518,90 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
     }
 
     return mapRequestRow(row);
+  }
+
+  async updateRequest(
+    requestId: string,
+    patch: UpdateBusinessRequestPatch,
+  ): Promise<BusinessRequest | null> {
+    const [row] = await getDb()
+      .update(businessRequests)
+      .set({
+        ...patch,
+        updatedAt: new Date(),
+      })
+      .where(eq(businessRequests.id, requestId))
+      .returning();
+
+    return row ? mapRequestRow(row) : null;
+  }
+
+  async createDocument(input: CreateBusinessDocumentRecordInput): Promise<BusinessDocument> {
+    const now = new Date();
+    const [row] = await getDb()
+      .insert(businessDocuments)
+      .values({
+        ...(input.id ? { id: input.id } : {}),
+        businessProfileId: input.businessProfileId,
+        businessRequestId: input.businessRequestId ?? null,
+        uploadedByUserId: input.uploadedByUserId,
+        kind: input.kind,
+        originalName: input.originalName,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes,
+        storageBucket: input.storageBucket,
+        storageKey: input.storageKey,
+        extractedText: input.extractedText,
+        extractedCharCount: input.extractedCharCount,
+        extractionStatus: input.extractionStatus,
+        createdAt: now,
+      })
+      .returning();
+
+    if (!row) {
+      throw new Error('Failed to create business document');
+    }
+
+    return toPublicDocument(mapDocumentRow(row));
+  }
+
+  async listDocumentsByProfileId(
+    profileId: string,
+    businessRequestId?: string,
+  ): Promise<StoredBusinessDocument[]> {
+    const condition = businessRequestId
+      ? and(
+          eq(businessDocuments.businessProfileId, profileId),
+          eq(businessDocuments.businessRequestId, businessRequestId),
+        )
+      : eq(businessDocuments.businessProfileId, profileId);
+
+    const rows = await getDb()
+      .select()
+      .from(businessDocuments)
+      .where(condition)
+      .orderBy(desc(businessDocuments.createdAt));
+
+    return rows.map(mapDocumentRow);
+  }
+
+  async findDocumentById(documentId: string): Promise<StoredBusinessDocument | null> {
+    const [row] = await getDb()
+      .select()
+      .from(businessDocuments)
+      .where(eq(businessDocuments.id, documentId))
+      .limit(1);
+
+    return row ? mapDocumentRow(row) : null;
+  }
+
+  async deleteDocument(documentId: string): Promise<boolean> {
+    const deleted = await getDb()
+      .delete(businessDocuments)
+      .where(eq(businessDocuments.id, documentId))
+      .returning({ id: businessDocuments.id });
+
+    return deleted.length > 0;
   }
 
   async appendInteractions(
@@ -458,6 +636,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
   private readonly profileIdByOwner = new Map<string, string>();
   private readonly members = new Map<string, BusinessMember>();
   private readonly systemsByProfileId = new Map<string, BusinessSystem[]>();
+  private readonly documentsById = new Map<string, StoredBusinessDocument>();
   private readonly requestsByProfileId = new Map<string, BusinessRequest[]>();
   private readonly interactionsByProfileId = new Map<string, InteractionHistoryItem[]>();
 
@@ -470,6 +649,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
     this.profileIdByOwner.clear();
     this.members.clear();
     this.systemsByProfileId.clear();
+    this.documentsById.clear();
     this.requestsByProfileId.clear();
     this.interactionsByProfileId.clear();
 
@@ -477,7 +657,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
     const profile: BusinessProfile = {
       id: seed.profile.id,
       ownerUserId: seed.profile.ownerUserId,
-      customerTrack: seed.profile.customerTrack,
+      customerTrack: normalizeCustomerTrack(seed.profile.customerTrack),
       companyName: seed.profile.companyName,
       inn: seed.profile.inn ?? null,
       legalEntityType: seed.profile.legalEntityType ?? null,
@@ -573,6 +753,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
         profile: null,
         member: null,
         systems: [],
+        documents: [],
         requests: [],
         recentInteractions: [],
       };
@@ -580,6 +761,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
 
     const member = this.members.get(`${profile.id}:${userId}`) ?? null;
     const systems = this.systemsByProfileId.get(profile.id) ?? [];
+    const documents = (await this.listDocumentsByProfileId(profile.id)).map(toPublicDocument);
     const requests = this.requestsByProfileId.get(profile.id) ?? [];
     const interactions = (this.interactionsByProfileId.get(profile.id) ?? []).slice(
       0,
@@ -590,6 +772,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
       profile,
       member: member ? structuredClone(member) : null,
       systems: structuredClone(systems),
+      documents: structuredClone(documents),
       requests: structuredClone(requests),
       recentInteractions: structuredClone(interactions),
     };
@@ -721,6 +904,16 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
     return structuredClone(this.requestsByProfileId.get(profileId) ?? []);
   }
 
+  async findRequestById(requestId: string): Promise<BusinessRequest | null> {
+    for (const list of this.requestsByProfileId.values()) {
+      const found = list.find((item) => item.id === requestId);
+      if (found) {
+        return structuredClone(found);
+      }
+    }
+    return null;
+  }
+
   async createRequest(input: CreateBusinessRequestRecordInput): Promise<BusinessRequest> {
     const nowIso = new Date().toISOString();
     const req: BusinessRequest = {
@@ -743,6 +936,80 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
     list.unshift(req);
     this.requestsByProfileId.set(input.businessProfileId, list);
     return structuredClone(req);
+  }
+
+  async updateRequest(
+    requestId: string,
+    patch: UpdateBusinessRequestPatch,
+  ): Promise<BusinessRequest | null> {
+    for (const [profileId, list] of this.requestsByProfileId.entries()) {
+      const idx = list.findIndex((item) => item.id === requestId);
+      if (idx !== -1) {
+        const existing = list[idx];
+        if (!existing) {
+          return null;
+        }
+        const updated: BusinessRequest = {
+          ...existing,
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        };
+        list[idx] = updated;
+        this.requestsByProfileId.set(profileId, list);
+        return structuredClone(updated);
+      }
+    }
+    return null;
+  }
+
+  async createDocument(input: CreateBusinessDocumentRecordInput): Promise<BusinessDocument> {
+    const nowIso = new Date().toISOString();
+    const doc: StoredBusinessDocument = {
+      id: input.id ?? randomUUID(),
+      businessProfileId: input.businessProfileId,
+      businessRequestId: input.businessRequestId ?? null,
+      uploadedByUserId: input.uploadedByUserId,
+      kind: input.kind,
+      originalName: input.originalName,
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      storageBucket: input.storageBucket,
+      storageKey: input.storageKey,
+      extractedText: input.extractedText,
+      extractedTextPreview: input.extractedText
+        ? input.extractedText.slice(0, DOCUMENT_PREVIEW_CHARS)
+        : null,
+      extractedCharCount: input.extractedCharCount,
+      extractionStatus: input.extractionStatus,
+      createdAt: nowIso,
+    };
+    this.documentsById.set(doc.id, structuredClone(doc));
+    return structuredClone(toPublicDocument(doc));
+  }
+
+  async listDocumentsByProfileId(
+    profileId: string,
+    businessRequestId?: string,
+  ): Promise<StoredBusinessDocument[]> {
+    const list = Array.from(this.documentsById.values())
+      .reverse()
+      .filter((doc) => {
+        if (doc.businessProfileId !== profileId) return false;
+        if (businessRequestId && doc.businessRequestId !== businessRequestId) return false;
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    return structuredClone(list);
+  }
+
+  async findDocumentById(documentId: string): Promise<StoredBusinessDocument | null> {
+    const doc = this.documentsById.get(documentId);
+    return doc ? structuredClone(doc) : null;
+  }
+
+  async deleteDocument(documentId: string): Promise<boolean> {
+    return this.documentsById.delete(documentId);
   }
 
   async appendInteractions(
@@ -790,4 +1057,5 @@ export function getBusinessProfileRepository(): BusinessProfileRepository {
 
 export function resetBusinessProfileRepository(): void {
   inMemoryBusinessProfileRepository.reset();
+  resetInMemoryObjectStorageForTests();
 }

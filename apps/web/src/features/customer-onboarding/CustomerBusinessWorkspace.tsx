@@ -1,4 +1,6 @@
 import {
+  type BusinessDocument,
+  type BusinessDocumentKind,
   type BusinessProfile,
   type BusinessRequest,
   type BusinessSystem,
@@ -11,6 +13,7 @@ import {
   parseRussianInn,
   type RequestStatus,
   type RequestType,
+  SUPPORTED_DOCUMENT_ACCEPT,
   type SystemCategory,
   type SystemUsageStatus,
   type TrackedStringField,
@@ -18,15 +21,25 @@ import {
   type VerifiableListFieldName,
   type VerifiableScalarFieldName,
 } from '@app/shared';
-import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
-import { getOnboardingDraft } from './onboarding-draft-storage';
+import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from 'react';
+import { DiagnosticWorkspacePanel } from '@/features/diagnostic';
 import {
+  getOnboardingDraft,
+  getPendingOnboardingFile,
+  setPendingOnboardingFile,
+} from './onboarding-draft-storage';
+import {
+  downloadBusinessDocument,
+  formatFileSize,
   useCompleteCustomerOnboarding,
   useCreateBusinessRequest,
+  useDeleteBusinessDocument,
   useEnrichBusinessProfile,
   useMyBusinessWorkspace,
   useUpdateAdaptiveContext,
+  useUploadBusinessDocument,
   useVerifyBusinessProfile,
+  validateBusinessDocumentFile,
 } from './use-business-profile';
 
 export interface CustomerBusinessWorkspaceProps {
@@ -105,11 +118,11 @@ const SYSTEM_USAGE_OPTIONS: ReadonlyArray<{ value: SystemUsageStatus; label: str
   { value: 'planned', label: 'Планируется внедрение' },
 ];
 
-const REQUEST_TYPE_OPTIONS: ReadonlyArray<{ value: RequestType; label: string }> = [
-  { value: 'knows_problem', label: 'Знаю проблему' },
-  { value: 'knows_solution', label: 'Знаю желаемое решение' },
-  { value: 'seeks_growth', label: 'Ищу точки роста' },
-];
+const REQUEST_TYPE_OPTIONS: ReadonlyArray<{ value: RequestType; label: string }> =
+  CUSTOMER_TRACK_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.shortLabel,
+  }));
 
 const REQUEST_TYPE_LABELS: Record<RequestType, string> = {
   knows_problem: 'Знаю проблему',
@@ -124,6 +137,31 @@ const REQUEST_STATUS_LABELS: Record<RequestStatus, string> = {
   in_pilot: 'В пилоте',
   completed: 'Завершено',
 };
+
+const DOCUMENT_KIND_OPTIONS: ReadonlyArray<{ value: BusinessDocumentKind; label: string }> = [
+  { value: 'technical_spec', label: 'Техническое задание (ТЗ)' },
+  { value: 'process_doc', label: 'Описание процесса / регламент' },
+  { value: 'spreadsheet_or_data', label: 'Таблица / выгрузка данных' },
+  { value: 'other', label: 'Другой материал' },
+];
+
+const DOCUMENT_KIND_LABELS: Record<BusinessDocumentKind, string> = {
+  technical_spec: 'Техническое задание (ТЗ)',
+  process_doc: 'Описание процесса / регламент',
+  spreadsheet_or_data: 'Таблица / выгрузка данных',
+  other: 'Другой материал',
+};
+
+function getExtractionBadgeLabel(doc: BusinessDocument): string {
+  switch (doc.extractionStatus) {
+    case 'extracted':
+      return `Текст извлечён (${doc.extractedCharCount} симв.)`;
+    case 'truncated':
+      return `Текст обрезан (${doc.extractedCharCount} симв.)`;
+    case 'binary_only':
+      return 'Бинарный файл в S3';
+  }
+}
 
 function getTrackTitle(track: CustomerTrack): string {
   return CUSTOMER_TRACK_OPTIONS.find((option) => option.id === track)?.title ?? track;
@@ -384,6 +422,7 @@ interface EmptyProfileSetupCardProps {
     companyName: string;
     inn?: string;
     website?: string;
+    requestType?: RequestType;
   }) => Promise<void>;
 }
 
@@ -395,7 +434,7 @@ function EmptyProfileSetupCard({
   onComplete,
 }: EmptyProfileSetupCardProps) {
   const idPrefix = useId();
-  const [customerTrack, setCustomerTrack] = useState<CustomerTrack>('test_1');
+  const [customerTrack, setCustomerTrack] = useState<CustomerTrack>('knows_problem');
   const [inn, setInn] = useState('');
   const [website, setWebsite] = useState(user.customerProfile.companyWebsite ?? '');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -415,6 +454,7 @@ function EmptyProfileSetupCard({
     const trimmedWebsite = website.trim();
     await onComplete({
       customerTrack,
+      requestType: customerTrack,
       companyName: user.customerProfile.companyName,
       ...(parsedInn?.valid ? { inn: parsedInn.normalized } : {}),
       ...(trimmedWebsite.length > 0 ? { website: trimmedWebsite } : {}),
@@ -455,7 +495,7 @@ function EmptyProfileSetupCard({
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <fieldset className="space-y-2">
-          <legend className="text-xs font-medium text-slate-300">Профиль заказчика</legend>
+          <legend className="text-xs font-medium text-slate-300">Сценарий обращения</legend>
           <div className="grid gap-2 sm:grid-cols-3">
             {CUSTOMER_TRACK_OPTIONS.map((option) => (
               <button
@@ -527,7 +567,9 @@ interface WorkspaceProfileViewProps {
   profile: BusinessProfile;
   memberPosition: string | null;
   systems: BusinessSystem[];
+  documents: BusinessDocument[];
   requests: BusinessRequest[];
+  initialDocumentError?: string | null;
   onLogout: () => void;
 }
 
@@ -537,16 +579,26 @@ function WorkspaceProfileView({
   profile,
   memberPosition,
   systems,
+  documents,
   requests,
+  initialDocumentError = null,
   onLogout,
 }: WorkspaceProfileViewProps) {
   const idPrefix = useId();
+  const docFileInputRef = useRef<HTMLInputElement | null>(null);
+  const diagnosticSectionRef = useRef<HTMLDivElement | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [documentError, setDocumentError] = useState<string | null>(initialDocumentError);
+  const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
+  const [selectedDiagnosticRequest, setSelectedDiagnosticRequest] =
+    useState<BusinessRequest | null>(null);
 
   const enrichMutation = useEnrichBusinessProfile(token);
   const verifyMutation = useVerifyBusinessProfile(token);
   const adaptiveContextMutation = useUpdateAdaptiveContext(token);
   const createRequestMutation = useCreateBusinessRequest(token);
+  const uploadDocumentMutation = useUploadBusinessDocument(token);
+  const deleteDocumentMutation = useDeleteBusinessDocument(token);
 
   // Re-enrich form state
   const [enrichInn, setEnrichInn] = useState(profile.inn ?? '');
@@ -563,8 +615,13 @@ function WorkspaceProfileView({
   const [systemUsageStatus, setSystemUsageStatus] = useState<SystemUsageStatus>('active');
 
   // Business request form state
-  const [requestType, setRequestType] = useState<RequestType>('knows_problem');
+  const [requestType, setRequestType] = useState<RequestType>(profile.customerTrack);
   const [rawQuery, setRawQuery] = useState('');
+
+  // Business documents form state
+  const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
+  const [docKind, setDocKind] = useState<BusinessDocumentKind>('technical_spec');
+  const [docRequestId, setDocRequestId] = useState<string>('');
 
   useEffect(() => {
     setEnrichInn(profile.inn ?? '');
@@ -578,6 +635,16 @@ function WorkspaceProfileView({
   useEffect(() => {
     setRepresentativePosition(memberPosition ?? '');
   }, [memberPosition]);
+
+  useEffect(() => {
+    setRequestType(profile.customerTrack);
+  }, [profile.customerTrack]);
+
+  useEffect(() => {
+    if (initialDocumentError) {
+      setDocumentError(initialDocumentError);
+    }
+  }, [initialDocumentError]);
 
   const handleConfirmScalar = async (field: VerifiableScalarFieldName) => {
     setActionError(null);
@@ -715,6 +782,85 @@ function WorkspaceProfileView({
       setRawQuery('');
     } catch (error) {
       setActionError(toErrorMessage(error));
+    }
+  };
+
+  const handleDocumentFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    if (!file) {
+      setSelectedDocFile(null);
+      setDocumentError(null);
+      return;
+    }
+
+    const validationError = validateBusinessDocumentFile(file);
+    if (validationError) {
+      setDocumentError(validationError);
+      setSelectedDocFile(null);
+      event.target.value = '';
+      return;
+    }
+
+    setDocumentError(null);
+    setSelectedDocFile(file);
+  };
+
+  const handleUploadDocumentSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setDocumentError(null);
+
+    if (!selectedDocFile) {
+      setDocumentError('Выберите файл для загрузки в S3');
+      return;
+    }
+
+    const validationError = validateBusinessDocumentFile(selectedDocFile);
+    if (validationError) {
+      setDocumentError(validationError);
+      return;
+    }
+
+    try {
+      await uploadDocumentMutation.mutateAsync({
+        file: selectedDocFile,
+        kind: docKind,
+        ...(docRequestId ? { businessRequestId: docRequestId } : {}),
+      });
+      setSelectedDocFile(null);
+      setDocRequestId('');
+      if (docFileInputRef.current) {
+        docFileInputRef.current.value = '';
+      }
+    } catch (error) {
+      setDocumentError(toErrorMessage(error));
+    }
+  };
+
+  const handleDownloadDocument = async (doc: BusinessDocument) => {
+    setDocumentError(null);
+    setDownloadingDocId(doc.id);
+    try {
+      await downloadBusinessDocument(token, doc.id, doc.originalName);
+    } catch (error) {
+      setDocumentError(toErrorMessage(error));
+    } finally {
+      setDownloadingDocId(null);
+    }
+  };
+
+  const handleDeleteDocument = async (documentId: string) => {
+    setDocumentError(null);
+    try {
+      await deleteDocumentMutation.mutateAsync(documentId);
+    } catch (error) {
+      setDocumentError(toErrorMessage(error));
+    }
+  };
+
+  const handleOpenDiagnosticForRequest = (request: BusinessRequest) => {
+    setSelectedDiagnosticRequest({ ...request });
+    if (typeof diagnosticSectionRef.current?.scrollIntoView === 'function') {
+      diagnosticSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
@@ -1089,15 +1235,26 @@ function WorkspaceProfileView({
               {requests.map((request) => (
                 <li
                   key={request.id}
-                  className="space-y-1.5 rounded-md border border-slate-800 bg-slate-950/50 p-3"
+                  className="space-y-2 rounded-md border border-slate-800 bg-slate-950/50 p-3"
                 >
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
-                      {REQUEST_TYPE_LABELS[request.requestType]}
-                    </span>
-                    <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-slate-200">
-                      {REQUEST_STATUS_LABELS[request.status]}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                        {REQUEST_TYPE_LABELS[request.requestType]}
+                      </span>
+                      <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-slate-200">
+                        {REQUEST_STATUS_LABELS[request.status]}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDiagnosticForRequest(request)}
+                      className="rounded-md border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700"
+                    >
+                      {request.status === 'draft'
+                        ? 'Запустить AI-диагностику'
+                        : 'Открыть диагностику'}
+                    </button>
                   </div>
                   <p className="text-sm text-slate-100">{request.rawQuery}</p>
                 </li>
@@ -1107,6 +1264,179 @@ function WorkspaceProfileView({
             <p className="text-xs text-slate-400">Обращений пока нет.</p>
           )}
         </div>
+      </section>
+
+      {/* Block 3.5: AI Diagnostic Engine Workspace */}
+      <div ref={diagnosticSectionRef}>
+        <DiagnosticWorkspacePanel
+          token={token}
+          profile={profile}
+          requests={requests}
+          documents={documents}
+          selectedRequest={selectedDiagnosticRequest}
+          onClearSelectedRequest={() => setSelectedDiagnosticRequest(null)}
+        />
+      </div>
+
+      {/* Block 4: Business Documents & ТЗ (S3 Storage) */}
+      <section
+        aria-label="Документы и ТЗ (S3-хранилище)"
+        className="space-y-4 rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-slate-200 sm:p-5"
+      >
+        <header className="space-y-1 border-b border-slate-800 pb-3">
+          <h3 className="text-base font-medium text-slate-100">Документы и ТЗ (S3-хранилище)</h3>
+          <p className="text-xs text-slate-400">
+            Загружайте технические задания, описания процессов и выгрузки (до 10 МБ, .txt, .md,
+            .csv, .json, .pdf, .docx).
+          </p>
+        </header>
+
+        {documentError && (
+          <p
+            role="alert"
+            className="rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+          >
+            {documentError}
+          </p>
+        )}
+
+        <form onSubmit={handleUploadDocumentSubmit} className="space-y-3">
+          <div>
+            <label htmlFor={`${idPrefix}-doc-file`} className={LABEL_CLASS}>
+              Файл документа или ТЗ
+            </label>
+            <input
+              ref={docFileInputRef}
+              id={`${idPrefix}-doc-file`}
+              name="documentFile"
+              type="file"
+              accept={SUPPORTED_DOCUMENT_ACCEPT}
+              onChange={handleDocumentFileChange}
+              className="mt-1 block w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 file:mr-3 file:rounded file:border file:border-slate-600 file:bg-slate-800 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-slate-100 hover:file:bg-slate-700"
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor={`${idPrefix}-doc-kind`} className={LABEL_CLASS}>
+                Тип документа
+              </label>
+              <select
+                id={`${idPrefix}-doc-kind`}
+                name="documentKind"
+                value={docKind}
+                onChange={(event) => setDocKind(event.target.value as BusinessDocumentKind)}
+                className={INPUT_CLASS}
+              >
+                {DOCUMENT_KIND_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor={`${idPrefix}-doc-request`} className={LABEL_CLASS}>
+                Привязка к обращению (необязательно)
+              </label>
+              <select
+                id={`${idPrefix}-doc-request`}
+                name="businessRequestId"
+                value={docRequestId}
+                onChange={(event) => setDocRequestId(event.target.value)}
+                className={INPUT_CLASS}
+              >
+                <option value="">Без привязки к обращению</option>
+                {requests.map((request) => (
+                  <option key={request.id} value={request.id}>
+                    {REQUEST_TYPE_LABELS[request.requestType]}: {request.rawQuery.slice(0, 60)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={uploadDocumentMutation.isPending}
+            className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {uploadDocumentMutation.isPending ? 'Загрузка в S3...' : 'Загрузить в S3'}
+          </button>
+        </form>
+
+        {documents.length > 0 ? (
+          <ul className="space-y-2 pt-2">
+            {documents.map((doc) => {
+              const linkedRequest = doc.businessRequestId
+                ? (requests.find((item) => item.id === doc.businessRequestId) ?? null)
+                : null;
+              return (
+                <li
+                  key={doc.id}
+                  className="space-y-2 rounded-md border border-slate-800 bg-slate-950/50 p-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-slate-100">{doc.originalName}</p>
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                          {DOCUMENT_KIND_LABELS[doc.kind]}
+                        </span>
+                        <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-slate-300">
+                          {formatFileSize(doc.sizeBytes)}
+                        </span>
+                        <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-slate-200">
+                          {getExtractionBadgeLabel(doc)}
+                        </span>
+                        {doc.businessRequestId && (
+                          <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                            {linkedRequest
+                              ? `Обращение: ${linkedRequest.rawQuery.slice(0, 50)}`
+                              : 'Привязан к обращению'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={downloadingDocId === doc.id}
+                        onClick={() => void handleDownloadDocument(doc)}
+                        className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {downloadingDocId === doc.id ? 'Скачивание...' : 'Скачать'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deleteDocumentMutation.isPending}
+                        onClick={() => void handleDeleteDocument(doc.id)}
+                        className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+
+                  {doc.extractedTextPreview && doc.extractedTextPreview.trim().length > 0 && (
+                    <details className="rounded border border-slate-800 bg-slate-900/50 p-2 text-xs">
+                      <summary className="cursor-pointer font-medium text-slate-300 hover:text-slate-100">
+                        Предпросмотр извлечённого текста
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-slate-300">
+                        {doc.extractedTextPreview}
+                      </pre>
+                    </details>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-xs text-slate-400">Документы пока не загружены.</p>
+        )}
       </section>
     </div>
   );
@@ -1119,9 +1449,12 @@ export function CustomerBusinessWorkspace({
 }: CustomerBusinessWorkspaceProps) {
   const workspaceQuery = useMyBusinessWorkspace(token);
   const completeOnboardingMutation = useCompleteCustomerOnboarding(token);
+  const uploadDocumentMutation = useUploadBusinessDocument(token);
   const hasClaimedDraftRef = useRef(false);
+  const [autoUploadError, setAutoUploadError] = useState<string | null>(null);
 
   const { mutate: completeOnboardingMutate } = completeOnboardingMutation;
+  const { mutate: uploadDocumentMutate } = uploadDocumentMutation;
 
   useEffect(() => {
     if (!workspaceQuery.isSuccess || hasClaimedDraftRef.current) {
@@ -1134,22 +1467,55 @@ export function CustomerBusinessWorkspace({
     }
 
     hasClaimedDraftRef.current = true;
+    const pendingFile = getPendingOnboardingFile();
     const trimmedCompanyName = draft.companyName.trim();
     const trimmedInn = draft.inn.trim();
     const parsedInn = trimmedInn.length > 0 ? parseRussianInn(trimmedInn) : null;
     const trimmedWebsite = draft.website.trim();
     const trimmedInitialQuery = draft.initialQuery.trim();
 
-    completeOnboardingMutate({
-      customerTrack: draft.customerTrack,
-      companyName:
-        trimmedCompanyName.length >= 2 ? trimmedCompanyName : user.customerProfile.companyName,
-      ...(parsedInn?.valid ? { inn: parsedInn.normalized } : {}),
-      ...(trimmedWebsite.length > 0 ? { website: trimmedWebsite } : {}),
-      ...(trimmedInitialQuery.length > 0 ? { initialQuery: trimmedInitialQuery } : {}),
-      requestType: draft.requestType,
-    });
-  }, [workspaceQuery.isSuccess, completeOnboardingMutate, user.customerProfile.companyName]);
+    completeOnboardingMutate(
+      {
+        customerTrack: draft.customerTrack,
+        companyName:
+          trimmedCompanyName.length >= 2 ? trimmedCompanyName : user.customerProfile.companyName,
+        ...(parsedInn?.valid ? { inn: parsedInn.normalized } : {}),
+        ...(trimmedWebsite.length > 0 ? { website: trimmedWebsite } : {}),
+        ...(trimmedInitialQuery.length > 0 ? { initialQuery: trimmedInitialQuery } : {}),
+        requestType: draft.requestType,
+      },
+      {
+        onSuccess: (completedWorkspace) => {
+          if (!pendingFile) {
+            return;
+          }
+
+          setPendingOnboardingFile(null);
+          setAutoUploadError(null);
+          const firstRequestId = completedWorkspace.requests[0]?.id;
+          uploadDocumentMutate(
+            {
+              file: pendingFile,
+              kind: 'technical_spec',
+              ...(firstRequestId ? { businessRequestId: firstRequestId } : {}),
+            },
+            {
+              onError: (error) => {
+                setAutoUploadError(
+                  `Не удалось автоматически загрузить файл ТЗ в S3: ${toErrorMessage(error)}`,
+                );
+              },
+            },
+          );
+        },
+      },
+    );
+  }, [
+    workspaceQuery.isSuccess,
+    completeOnboardingMutate,
+    uploadDocumentMutate,
+    user.customerProfile.companyName,
+  ]);
 
   const hasPendingDraft = !hasClaimedDraftRef.current && getOnboardingDraft() !== null;
 
@@ -1230,7 +1596,9 @@ export function CustomerBusinessWorkspace({
       profile={workspace.profile}
       memberPosition={workspace.member?.position ?? null}
       systems={workspace.systems}
+      documents={workspace.documents ?? []}
       requests={workspace.requests}
+      initialDocumentError={autoUploadError}
       onLogout={onLogout}
     />
   );

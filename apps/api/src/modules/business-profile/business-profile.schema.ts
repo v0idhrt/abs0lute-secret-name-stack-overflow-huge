@@ -1,6 +1,8 @@
 import type {
+  BusinessDocumentKind,
   CustomerTrack,
   DeepSearchSummary,
+  DocumentExtractionStatus,
   EmployeeRange,
   InteractionHistoryItem,
   LegalEntityType,
@@ -111,6 +113,31 @@ export const businessInteractions = pgTable(
   (table) => [index('business_interactions_profile_idx').on(table.businessProfileId)],
 );
 
+export const businessDocuments = pgTable(
+  'business_documents',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    businessProfileId: uuid('business_profile_id')
+      .notNull()
+      .references(() => businessProfiles.id, { onDelete: 'cascade' }),
+    businessRequestId: uuid('business_request_id').references(() => businessRequests.id, {
+      onDelete: 'set null',
+    }),
+    uploadedByUserId: uuid('uploaded_by_user_id').notNull(),
+    kind: text('kind').$type<BusinessDocumentKind>().notNull().default('other'),
+    originalName: text('original_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    storageBucket: text('storage_bucket').notNull(),
+    storageKey: text('storage_key').notNull(),
+    extractedText: text('extracted_text'),
+    extractedCharCount: integer('extracted_char_count').notNull().default(0),
+    extractionStatus: text('extraction_status').$type<DocumentExtractionStatus>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('business_documents_profile_idx').on(table.businessProfileId)],
+);
+
 export type BusinessProfileRow = typeof businessProfiles.$inferSelect;
 export type NewBusinessProfileRow = typeof businessProfiles.$inferInsert;
 export type BusinessMemberRow = typeof businessMembers.$inferSelect;
@@ -121,3 +148,5 @@ export type BusinessRequestRow = typeof businessRequests.$inferSelect;
 export type NewBusinessRequestRow = typeof businessRequests.$inferInsert;
 export type BusinessInteractionRow = typeof businessInteractions.$inferSelect;
 export type NewBusinessInteractionRow = typeof businessInteractions.$inferInsert;
+export type BusinessDocumentRow = typeof businessDocuments.$inferSelect;
+export type NewBusinessDocumentRow = typeof businessDocuments.$inferInsert;

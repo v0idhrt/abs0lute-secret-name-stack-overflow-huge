@@ -42,6 +42,8 @@ describe('system module', () => {
     if (parsed.success) {
       expect(parsed.data.service).toBe('@app/api');
       expect(parsed.data.dependencies.redis).toBeDefined();
+      expect(parsed.data.dependencies.objectStorage).toBeDefined();
+      expect(parsed.data.status).toBe('ok');
     }
   });
 
@@ -117,6 +119,8 @@ describe('system module', () => {
       `{"secret":"my-api-secret"}`,
       `postgresql://app_user:db_pass@localhost:5432/platform`,
       `redis://default:redis_pass@localhost:6379/0`,
+      `S3_SECRET_KEY=my_s3_secret_999`,
+      `https://s3.local/bucket/file?X-Amz-Credential=admin%2F20261211%2Fru-central-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef1234567890abcdef`,
     ].join(' | ');
 
     const scrubbed = redactSensitiveText(raw);
@@ -126,10 +130,16 @@ describe('system module', () => {
     expect(scrubbed).not.toContain('my-api-secret');
     expect(scrubbed).not.toContain('db_pass');
     expect(scrubbed).not.toContain('redis_pass');
+    expect(scrubbed).not.toContain('my_s3_secret_999');
+    expect(scrubbed).not.toContain('deadbeef1234567890abcdef');
+    expect(scrubbed).not.toContain('admin%2F20261211');
     expect(scrubbed).toContain('Bearer [REDACTED]');
     expect(scrubbed).toContain('[REDACTED_JWT]');
     expect(scrubbed).toContain('postgresql://***:***@localhost:5432/platform');
     expect(scrubbed).toContain('redis://***:***@localhost:6379/0');
+    expect(scrubbed).toContain('S3_SECRET_KEY=[REDACTED]');
+    expect(scrubbed).toContain('X-Amz-Credential=[REDACTED]');
+    expect(scrubbed).toContain('X-Amz-Signature=[REDACTED]');
   });
 
   it('returns valid diagnostics capturing validation errors, auth events, LLM calls, and redacted secrets', async () => {
@@ -182,6 +192,8 @@ describe('system module', () => {
 
     const diag = parsed.data;
     expect(diag.storage.authStorageMode).toBe(config.DATABASE_URL ? 'postgres' : 'in-memory');
+    expect(diag.storage.objectStorage.mode).toBe(config.S3_ENDPOINT ? 's3' : 'in-memory');
+    expect(diag.storage.objectStorage.bucket).toBe(config.S3_BUCKET);
 
     const validationErr = diag.recentErrors.find((event) => event.code === 'VALIDATION_ERROR');
     expect(validationErr).toBeDefined();

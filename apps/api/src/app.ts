@@ -7,6 +7,7 @@ import { handleError, handleNotFound } from './core/errors';
 import { metricsMiddleware, renderPrometheusMetrics } from './core/metrics';
 import { authRoutes } from './modules/auth';
 import { businessProfileRoutes } from './modules/business-profile';
+import { diagnosticRoutes } from './modules/diagnostic';
 import { systemRoutes } from './modules/system';
 
 export function createApp() {
@@ -30,7 +31,8 @@ export function createApp() {
   const routes = base
     .route('/api/v1/system', systemRoutes)
     .route('/api/v1/auth', authRoutes)
-    .route('/api/v1/business-profile', businessProfileRoutes);
+    .route('/api/v1/business-profile', businessProfileRoutes)
+    .route('/api/v1/diagnostic', diagnosticRoutes);
 
   base.get('/api/metrics', (c) => {
     return c.body(renderPrometheusMetrics(), 200, {

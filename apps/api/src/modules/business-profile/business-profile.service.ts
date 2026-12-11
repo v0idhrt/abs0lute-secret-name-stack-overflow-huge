@@ -1,14 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
+import { objectStorage } from '@api/core/storage';
 import { getCurrentUserFromHeader } from '@api/modules/auth';
 import {
   type AuthUser,
+  type BusinessDocument,
+  type BusinessDocumentKind,
+  BusinessDocumentKindSchema,
+  type BusinessProfile,
   type BusinessRequest,
   type BusinessWorkspaceResponse,
   type CompleteCustomerOnboardingRequest,
   type CreateBusinessRequestInput,
+  type DeleteBusinessDocumentResponse,
+  type EmployeeRange,
   type EnrichBusinessProfileRequest,
+  type InteractionHistoryItem,
+  MAX_BUSINESS_DOCUMENT_BYTES,
   parseRussianInn,
+  type RequestType,
+  SUPPORTED_DOCUMENT_EXTENSIONS,
+  type SystemCategory,
+  type SystemUsageStatus,
   type TrackedStringField,
   type TrackedStringListField,
   type UpsertAdaptiveContextRequest,
@@ -19,6 +33,9 @@ import {
 import {
   type CreateInteractionRecordInput,
   getBusinessProfileRepository,
+  type ReplaceSystemInput,
+  type StoredBusinessDocument,
+  type UpdateBusinessRequestPatch,
   type UpdateProfilePatch,
 } from './business-profile.repository';
 import {
@@ -27,6 +44,7 @@ import {
   runAgenticCompanyDeepSearch,
   validateSafePublicUrl,
 } from './deep-search';
+import { extractDocumentText } from './document-extractor';
 
 type CustomerAuthUser = Extract<AuthUser, { role: 'customer' }>;
 
@@ -215,7 +233,7 @@ export async function completeCustomerOnboarding(
       businessProfileId: profile.id,
       createdByUserId: user.id,
       rawQuery: normalizedInitialQuery,
-      requestType: input.requestType ?? 'knows_problem',
+      requestType: input.requestType ?? input.customerTrack,
       desiredOutcome: null,
       status: 'draft',
     });
@@ -552,4 +570,513 @@ export async function createMyBusinessRequest(
 
   recordDomainEvent('business_profile', 'create_request', 'ok');
   return created;
+}
+
+const DEFAULT_MIME_BY_EXTENSION: Record<(typeof SUPPORTED_DOCUMENT_EXTENSIONS)[number], string> = {
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeOriginalFilename(rawName: string): string {
+  const base = rawName.split(/[/\\]/).pop() ?? rawName;
+  let withoutControl = '';
+  for (let i = 0; i < base.length; i++) {
+    const code = base.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) {
+      withoutControl += base[i];
+    }
+  }
+  const cleaned = withoutControl.trim().slice(0, 255);
+  return cleaned || 'document.txt';
+}
+
+function getSupportedExtension(
+  filename: string,
+): (typeof SUPPORTED_DOCUMENT_EXTENSIONS)[number] | null {
+  const dotIdx = filename.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === filename.length - 1) {
+    return null;
+  }
+  const ext = filename.slice(dotIdx).toLowerCase();
+  return (SUPPORTED_DOCUMENT_EXTENSIONS as readonly string[]).includes(ext)
+    ? (ext as (typeof SUPPORTED_DOCUMENT_EXTENSIONS)[number])
+    : null;
+}
+
+export interface UploadBusinessDocumentInput {
+  file: File;
+  kind?: string;
+  businessRequestId?: string;
+}
+
+export interface DownloadedBusinessDocument {
+  document: StoredBusinessDocument;
+  body: Uint8Array;
+  contentType: string;
+}
+
+export async function uploadMyBusinessDocument(
+  authHeader: string | undefined,
+  input: UploadBusinessDocumentInput,
+): Promise<BusinessDocument> {
+  const user = await requireCustomer(authHeader);
+  const repository = getBusinessProfileRepository();
+  const profile = await repository.findProfileByOwnerUserId(user.id);
+
+  if (!profile) {
+    recordDomainEvent('business_profile', 'upload_document', 'not_found');
+    throw profileNotFoundError();
+  }
+
+  const originalName = sanitizeOriginalFilename(input.file.name || 'document');
+  const extension = getSupportedExtension(originalName);
+  if (!extension) {
+    recordDomainEvent('business_profile', 'upload_document', 'unsupported_type');
+    throw new AppError(
+      'UNSUPPORTED_DOCUMENT_TYPE',
+      `Неподдерживаемый тип документа. Разрешены: ${SUPPORTED_DOCUMENT_EXTENSIONS.join(', ')}`,
+      400,
+    );
+  }
+
+  if (input.file.size > MAX_BUSINESS_DOCUMENT_BYTES) {
+    recordDomainEvent('business_profile', 'upload_document', 'too_large');
+    throw new AppError(
+      'DOCUMENT_TOO_LARGE',
+      'Размер документа превышает максимально допустимые 10 МБ',
+      400,
+    );
+  }
+
+  let kind: BusinessDocumentKind = 'other';
+  if (input.kind && input.kind.trim().length > 0) {
+    const parsedKind = BusinessDocumentKindSchema.safeParse(input.kind.trim());
+    if (!parsedKind.success) {
+      throw new AppError('VALIDATION_ERROR', 'Некорректный тип документа (kind)', 400);
+    }
+    kind = parsedKind.data;
+  }
+
+  let resolvedRequestId: string | null = null;
+  if (input.businessRequestId && input.businessRequestId.trim().length > 0) {
+    const candidateId = input.businessRequestId.trim();
+    if (!UUID_RE.test(candidateId)) {
+      throw new AppError('VALIDATION_ERROR', 'Некорректный идентификатор обращения', 400);
+    }
+    const targetRequest = await repository.findRequestById(candidateId);
+    if (!targetRequest || targetRequest.businessProfileId !== profile.id) {
+      throw new AppError('BUSINESS_REQUEST_NOT_FOUND', 'Указанное обращение не найдено', 404);
+    }
+    resolvedRequestId = targetRequest.id;
+  }
+
+  const bytes = new Uint8Array(await input.file.arrayBuffer());
+  if (bytes.byteLength === 0) {
+    throw new AppError('EMPTY_DOCUMENT', 'Файл не содержит данных', 400);
+  }
+  if (bytes.byteLength > MAX_BUSINESS_DOCUMENT_BYTES) {
+    recordDomainEvent('business_profile', 'upload_document', 'too_large');
+    throw new AppError(
+      'DOCUMENT_TOO_LARGE',
+      'Размер документа превышает максимально допустимые 10 МБ',
+      400,
+    );
+  }
+
+  const mimeType =
+    input.file.type && input.file.type.trim().length > 0
+      ? input.file.type.trim()
+      : DEFAULT_MIME_BY_EXTENSION[extension];
+
+  const extraction = extractDocumentText(originalName, mimeType, bytes);
+  const documentId = randomUUID();
+  const storageKey = `business-profiles/${profile.id}/documents/${documentId}${extension}`;
+
+  const putResult = await objectStorage.putObject({
+    key: storageKey,
+    body: bytes,
+    contentType: mimeType,
+  });
+
+  let created: BusinessDocument;
+  try {
+    created = await repository.createDocument({
+      id: documentId,
+      businessProfileId: profile.id,
+      businessRequestId: resolvedRequestId,
+      uploadedByUserId: user.id,
+      kind,
+      originalName,
+      mimeType,
+      sizeBytes: putResult.sizeBytes,
+      storageBucket: putResult.bucket,
+      storageKey: putResult.key,
+      extractedText: extraction.text,
+      extractedCharCount: extraction.charCount,
+      extractionStatus: extraction.status,
+    });
+  } catch (err) {
+    await objectStorage.deleteObject(storageKey).catch(() => undefined);
+    throw err;
+  }
+
+  await repository.appendInteractions([
+    {
+      businessProfileId: profile.id,
+      userId: user.id,
+      businessRequestId: resolvedRequestId,
+      actionType: 'document_uploaded',
+      summary: `Загружен документ «${created.originalName}» (${created.kind})`,
+      payload: {
+        documentId: created.id,
+        originalName: created.originalName,
+        kind: created.kind,
+        sizeBytes: created.sizeBytes,
+        extractionStatus: created.extractionStatus,
+        extractedCharCount: created.extractedCharCount,
+      },
+    },
+  ]);
+
+  recordDomainEvent('business_profile', 'upload_document', 'ok');
+  return created;
+}
+
+export async function downloadMyBusinessDocument(
+  authHeader: string | undefined,
+  documentId: string,
+): Promise<DownloadedBusinessDocument> {
+  const user = await requireCustomer(authHeader);
+  const repository = getBusinessProfileRepository();
+  const profile = await repository.findProfileByOwnerUserId(user.id);
+
+  if (!profile) {
+    recordDomainEvent('business_profile', 'download_document', 'not_found');
+    throw profileNotFoundError();
+  }
+
+  const doc = await repository.findDocumentById(documentId);
+  if (!doc || doc.businessProfileId !== profile.id) {
+    recordDomainEvent('business_profile', 'download_document', 'not_found');
+    throw new AppError('DOCUMENT_NOT_FOUND', 'Документ не найден', 404);
+  }
+
+  const stored = await objectStorage.getObject(doc.storageKey);
+  if (!stored) {
+    recordDomainEvent('business_profile', 'download_document', 'missing_object');
+    throw new AppError(
+      'DOCUMENT_CONTENT_MISSING',
+      'Файл документа не найден в объектном хранилище',
+      404,
+    );
+  }
+
+  recordDomainEvent('business_profile', 'download_document', 'ok');
+  return {
+    document: doc,
+    body: stored.body,
+    contentType: doc.mimeType || stored.contentType,
+  };
+}
+
+export async function deleteMyBusinessDocument(
+  authHeader: string | undefined,
+  documentId: string,
+): Promise<DeleteBusinessDocumentResponse> {
+  const user = await requireCustomer(authHeader);
+  const repository = getBusinessProfileRepository();
+  const profile = await repository.findProfileByOwnerUserId(user.id);
+
+  if (!profile) {
+    recordDomainEvent('business_profile', 'delete_document', 'not_found');
+    throw profileNotFoundError();
+  }
+
+  const doc = await repository.findDocumentById(documentId);
+  if (!doc || doc.businessProfileId !== profile.id) {
+    recordDomainEvent('business_profile', 'delete_document', 'not_found');
+    throw new AppError('DOCUMENT_NOT_FOUND', 'Документ не найден', 404);
+  }
+
+  await objectStorage.deleteObject(doc.storageKey);
+  await repository.deleteDocument(doc.id);
+
+  await repository.appendInteractions([
+    {
+      businessProfileId: profile.id,
+      userId: user.id,
+      businessRequestId: doc.businessRequestId,
+      actionType: 'document_deleted',
+      summary: `Удалён документ «${doc.originalName}»`,
+      payload: {
+        documentId: doc.id,
+        originalName: doc.originalName,
+        kind: doc.kind,
+      },
+    },
+  ]);
+
+  recordDomainEvent('business_profile', 'delete_document', 'ok');
+  return { deletedId: doc.id };
+}
+
+export interface DiagnosticProfileDocument {
+  id: string;
+  businessProfileId: string;
+  businessRequestId: string | null;
+  kind: BusinessDocumentKind;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  extractedText: string | null;
+  extractedCharCount: number;
+  extractionStatus: BusinessDocument['extractionStatus'];
+  createdAt: string;
+}
+
+/**
+ * Public facade for the upcoming diagnostic module to consume uploaded customer ТЗ &
+ * process documents across module boundaries without deep-importing internals.
+ */
+export async function listProfileDocumentsForDiagnostic(
+  userId: string,
+  businessRequestId?: string,
+): Promise<DiagnosticProfileDocument[]> {
+  const repository = getBusinessProfileRepository();
+  const profile = await repository.findProfileByOwnerUserId(userId);
+  if (!profile) {
+    return [];
+  }
+
+  const docs = await repository.listDocumentsByProfileId(profile.id, businessRequestId);
+  return docs.map((doc) => ({
+    id: doc.id,
+    businessProfileId: doc.businessProfileId,
+    businessRequestId: doc.businessRequestId,
+    kind: doc.kind,
+    originalName: doc.originalName,
+    mimeType: doc.mimeType,
+    sizeBytes: doc.sizeBytes,
+    extractedText: doc.extractedText,
+    extractedCharCount: doc.extractedCharCount,
+    extractionStatus: doc.extractionStatus,
+    createdAt: doc.createdAt,
+  }));
+}
+
+export interface DiagnosticCustomerWorkspace {
+  user: CustomerAuthUser;
+  workspace: Omit<BusinessWorkspaceResponse, 'profile'> & { profile: BusinessProfile };
+}
+
+export async function getCustomerWorkspaceForDiagnostic(
+  authHeader: string | undefined,
+): Promise<DiagnosticCustomerWorkspace> {
+  const user = await requireCustomer(authHeader);
+  const workspace = await getBusinessProfileRepository().getWorkspaceByUserId(user.id);
+  if (!workspace.profile) {
+    throw profileNotFoundError();
+  }
+  return {
+    user,
+    workspace: {
+      ...workspace,
+      profile: workspace.profile,
+    },
+  };
+}
+
+export interface EnsureDiagnosticBusinessRequestInput {
+  userId: string;
+  profileId: string;
+  businessRequestId?: string;
+  requestType: RequestType;
+  rawQuery: string;
+}
+
+export async function ensureDiagnosticBusinessRequest(
+  input: EnsureDiagnosticBusinessRequestInput,
+): Promise<BusinessRequest> {
+  const repository = getBusinessProfileRepository();
+
+  if (input.businessRequestId) {
+    const existing = await repository.findRequestById(input.businessRequestId);
+    if (!existing || existing.businessProfileId !== input.profileId) {
+      throw new AppError('BUSINESS_REQUEST_NOT_FOUND', 'Указанное обращение не найдено', 404);
+    }
+    const updated = await repository.updateRequest(existing.id, { status: 'diagnosing' });
+    return updated ?? { ...existing, status: 'diagnosing' };
+  }
+
+  const created = await repository.createRequest({
+    businessProfileId: input.profileId,
+    createdByUserId: input.userId,
+    rawQuery: input.rawQuery,
+    requestType: input.requestType,
+    desiredOutcome: null,
+    status: 'diagnosing',
+  });
+
+  await repository.appendInteractions([
+    {
+      businessProfileId: input.profileId,
+      userId: input.userId,
+      businessRequestId: created.id,
+      actionType: 'request_created',
+      summary: `Создано обращение для диагностики (${created.requestType})`,
+      payload: {
+        requestType: created.requestType,
+        source: 'diagnostic',
+      },
+    },
+  ]);
+
+  return created;
+}
+
+export interface DiscoveredBusinessSystemInput {
+  name: string;
+  category: SystemCategory;
+  usageStatus?: SystemUsageStatus;
+  purpose?: string | null;
+}
+
+export type DiagnosticInteractionActionType = Extract<
+  InteractionHistoryItem['actionType'],
+  | 'diagnostic_started'
+  | 'diagnostic_answer_recorded'
+  | 'diagnostic_problem_confirmed'
+  | 'diagnostic_problem_corrected'
+  | 'diagnostic_completed'
+>;
+
+export interface SyncDiagnosticOutcomeInput {
+  userId: string;
+  profileId: string;
+  businessRequestId: string;
+  actionType: DiagnosticInteractionActionType;
+  summary: string;
+  payload: Record<string, unknown>;
+  requestPatch?: UpdateBusinessRequestPatch;
+  discoveredEmployeeRange?: EmployeeRange | null;
+  discoveredIndustry?: string | null;
+  discoveredSystems?: DiscoveredBusinessSystemInput[];
+  extraInteractions?: Array<{
+    actionType: DiagnosticInteractionActionType;
+    summary: string;
+    payload: Record<string, unknown>;
+  }>;
+}
+
+export async function syncDiagnosticOutcomeToBusinessProfile(
+  input: SyncDiagnosticOutcomeInput,
+): Promise<void> {
+  const repository = getBusinessProfileRepository();
+  const nowIso = new Date().toISOString();
+
+  if (input.discoveredEmployeeRange || input.discoveredIndustry) {
+    const profile = await repository.findProfileByOwnerUserId(input.userId);
+    if (profile && profile.id === input.profileId) {
+      const profilePatch: UpdateProfilePatch = {};
+
+      if (input.discoveredEmployeeRange && !profile.employeeRange) {
+        profilePatch.employeeRange = input.discoveredEmployeeRange;
+      }
+
+      if (input.discoveredIndustry && input.discoveredIndustry.trim().length > 0) {
+        const currentIndustry = profile.industry;
+        const canUpdateIndustry =
+          !currentIndustry.value ||
+          currentIndustry.value.trim().length === 0 ||
+          currentIndustry.status === 'unconfirmed';
+        if (canUpdateIndustry && currentIndustry.value !== input.discoveredIndustry.trim()) {
+          profilePatch.industry = {
+            value: input.discoveredIndustry.trim(),
+            source: 'diagnostic',
+            status: 'unconfirmed',
+            updatedAt: nowIso,
+          };
+        }
+      }
+
+      if (Object.keys(profilePatch).length > 0) {
+        await repository.updateProfile(profile.id, profilePatch);
+      }
+    }
+  }
+
+  if (input.discoveredSystems && input.discoveredSystems.length > 0) {
+    const workspace = await repository.getWorkspaceByUserId(input.userId);
+    if (workspace.profile && workspace.profile.id === input.profileId) {
+      const existingByName = new Map(
+        workspace.systems.map((sys) => [sys.name.trim().toLowerCase(), sys]),
+      );
+      const merged: ReplaceSystemInput[] = workspace.systems.map((sys) => ({
+        name: sys.name,
+        category: sys.category,
+        usageStatus: sys.usageStatus,
+        purpose: sys.purpose,
+      }));
+
+      let hasNewSystems = false;
+      for (const candidate of input.discoveredSystems) {
+        const normalizedName = candidate.name.trim();
+        if (!normalizedName) continue;
+        const key = normalizedName.toLowerCase();
+        if (!existingByName.has(key) && merged.length < 30) {
+          existingByName.set(key, {
+            id: '',
+            businessProfileId: input.profileId,
+            name: normalizedName,
+            category: candidate.category,
+            usageStatus: candidate.usageStatus ?? 'active',
+            purpose: candidate.purpose ?? null,
+            updatedAt: nowIso,
+          });
+          merged.push({
+            name: normalizedName,
+            category: candidate.category,
+            usageStatus: candidate.usageStatus ?? 'active',
+            purpose: candidate.purpose ?? 'Выявлено в ходе диагностики',
+          });
+          hasNewSystems = true;
+        }
+      }
+
+      if (hasNewSystems) {
+        await repository.replaceSystems(input.profileId, merged);
+      }
+    }
+  }
+
+  if (input.requestPatch && Object.keys(input.requestPatch).length > 0) {
+    await repository.updateRequest(input.businessRequestId, input.requestPatch);
+  }
+
+  const interactions: CreateInteractionRecordInput[] = [
+    {
+      businessProfileId: input.profileId,
+      userId: input.userId,
+      businessRequestId: input.businessRequestId,
+      actionType: input.actionType,
+      summary: input.summary,
+      payload: input.payload,
+    },
+    ...(input.extraInteractions ?? []).map((extra) => ({
+      businessProfileId: input.profileId,
+      userId: input.userId,
+      businessRequestId: input.businessRequestId,
+      actionType: extra.actionType,
+      summary: extra.summary,
+      payload: extra.payload,
+    })),
+  ];
+
+  await repository.appendInteractions(interactions);
 }

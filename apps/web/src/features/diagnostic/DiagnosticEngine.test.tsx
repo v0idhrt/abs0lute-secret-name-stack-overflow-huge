@@ -1,0 +1,1017 @@
+import type {
+  BusinessDocument,
+  BusinessProfile,
+  BusinessRequest,
+  BusinessWorkspaceResponse,
+  ConfirmDiagnosticProblemRequest,
+  CustomerUser,
+  DiagnosticFinalResult,
+  DiagnosticQuestion,
+  DiagnosticSession,
+  DiagnosticSessionSummary,
+  StartDiagnosticSessionRequest,
+  SubmitDiagnosticAnswerRequest,
+} from '@app/shared';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '@/core/query-client';
+import { CustomerBusinessWorkspace } from '@/features/customer-onboarding';
+import { DiagnosticResultCard } from './DiagnosticResultCard';
+import { DiagnosticWorkspacePanel } from './DiagnosticWorkspacePanel';
+
+const NOW_ISO = '2026-12-11T12:00:00.000Z';
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const PROFILE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const REQUEST_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const EXISTING_DOC_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const UPLOADED_DOC_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const SESSION_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+const TOKEN = 'diagnostic-test-jwt-token';
+
+const customerUser: CustomerUser = {
+  id: USER_ID,
+  email: 'director@logistik.ru',
+  fullName: 'Иван Петров',
+  isDemo: false,
+  createdAt: NOW_ISO,
+  role: 'customer',
+  customerProfile: {
+    companyName: 'ООО «ЛогистикПро»',
+    companyWebsite: 'https://logistik.ru',
+    businessDescription: null,
+    position: 'Операционный директор',
+    industry: 'Логистика и цепочки поставок',
+    businessGoal: null,
+  },
+};
+
+const businessProfile: BusinessProfile = {
+  id: PROFILE_ID,
+  ownerUserId: USER_ID,
+  customerTrack: 'knows_problem',
+  companyName: 'ООО «ЛогистикПро»',
+  inn: '7707083893',
+  legalEntityType: 'legal_entity',
+  website: 'https://logistik.ru',
+  industry: {
+    value: 'Логистика и цепочки поставок',
+    source: 'website',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  businessDescription: {
+    value: 'B2B-перевозки и складская обработка грузов по РФ',
+    source: 'website',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  businessModel: {
+    value: 'B2B',
+    source: 'website',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  activities: {
+    value: ['Складская логистика', 'Магистральные перевозки'],
+    source: 'website',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  productsAndServices: {
+    value: ['Доставка сборных грузов', 'Ответственное хранение'],
+    source: 'website',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  clientCategories: {
+    value: ['Производители', 'Дистрибьюторы'],
+    source: 'website',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  geography: {
+    value: 'Москва',
+    source: 'inn',
+    status: 'confirmed',
+    updatedAt: NOW_ISO,
+  },
+  employeeRange: '51-200',
+  locationsCount: 3,
+  lastDeepSearch: null,
+  createdAt: NOW_ISO,
+  updatedAt: NOW_ISO,
+};
+
+const businessRequest: BusinessRequest = {
+  id: REQUEST_ID,
+  businessProfileId: PROFILE_ID,
+  createdByUserId: USER_ID,
+  rawQuery:
+    'Менеджеры вручную переносят заявки из Telegram и почты в Bitrix24, клиенты ждут часами',
+  requestType: 'knows_problem',
+  identifiedProblem: null,
+  rootCauses: null,
+  desiredOutcome: null,
+  diagnosticSummary: null,
+  recommendedSolution: null,
+  selectedSolution: null,
+  status: 'draft',
+  createdAt: NOW_ISO,
+  updatedAt: NOW_ISO,
+};
+
+const existingDoc: BusinessDocument = {
+  id: EXISTING_DOC_ID,
+  businessProfileId: PROFILE_ID,
+  businessRequestId: REQUEST_ID,
+  uploadedByUserId: USER_ID,
+  kind: 'technical_spec',
+  originalName: 'crm-intake-spec.md',
+  mimeType: 'text/markdown',
+  sizeBytes: 3072,
+  storageBucket: 'platform-docs',
+  storageKey: 'business-documents/crm-intake-spec.md',
+  extractedTextPreview:
+    'Входящие заявки приходят в Telegram и на почту, затем переносятся в Bitrix24',
+  extractedCharCount: 77,
+  extractionStatus: 'extracted',
+  createdAt: NOW_ISO,
+};
+
+const uploadedQuestionDoc: BusinessDocument = {
+  id: UPLOADED_DOC_ID,
+  businessProfileId: PROFILE_ID,
+  businessRequestId: REQUEST_ID,
+  uploadedByUserId: USER_ID,
+  kind: 'process_doc',
+  originalName: 'sla-report.csv',
+  mimeType: 'text/csv',
+  sizeBytes: 1536,
+  storageBucket: 'platform-docs',
+  storageKey: 'business-documents/sla-report.csv',
+  extractedTextPreview: 'channel,avg_response_min\ntelegram,195\nemail,240',
+  extractedCharCount: 48,
+  extractionStatus: 'extracted',
+  createdAt: NOW_ISO,
+};
+
+const Q_SINGLE_CHOICE: DiagnosticQuestion = {
+  id: 'q-channel-structure',
+  slotKey: 'input_structure',
+  scenarioId: 'lead_intake_and_crm_sync',
+  moduleId: null,
+  title: 'В каком виде приходят входящие заявки от клиентов?',
+  rationale: 'Понять, требуется ли семантический разбор (ИИ) или достаточно интеграции по API.',
+  answerFormat: 'single_choice',
+  options: [
+    {
+      id: 'structured_forms',
+      label: 'По шаблону / веб-форме с фиксированными полями',
+      description: 'Есть чёткая структура без свободного текста',
+    },
+    {
+      id: 'unstructured_free_text',
+      label: 'Свободный текст, голосовые и сканы в мессенджерах',
+    },
+  ],
+  numberConfig: null,
+  allowSkip: false,
+};
+
+const Q_NUMBER_RANGE: DiagnosticQuestion = {
+  id: 'q-daily-volume',
+  slotKey: 'daily_volume',
+  scenarioId: 'lead_intake_and_crm_sync',
+  moduleId: 'module_scale_and_volume',
+  title: 'Сколько входящих заявок поступает в день?',
+  rationale: 'Оценить масштаб процесса и окупаемость автоматизации.',
+  answerFormat: 'number_or_range',
+  options: [],
+  numberConfig: {
+    unit: 'заявок/день',
+    min: 1,
+    max: 10000,
+    placeholder: 'Например: 120',
+    allowRange: true,
+  },
+  allowSkip: true,
+};
+
+const Q_YES_NO: DiagnosticQuestion = {
+  id: 'q-api-available',
+  slotKey: 'crm_api_access',
+  scenarioId: 'lead_intake_and_crm_sync',
+  moduleId: 'module_it_landscape',
+  title: 'Есть ли у вашей CRM (Bitrix24) открытый API или вебхуки для автосоздания сделок?',
+  rationale: 'Проверить возможность прямой интеграции без ИИ.',
+  answerFormat: 'yes_no_unknown',
+  options: [],
+  numberConfig: null,
+  allowSkip: false,
+};
+
+const Q_FILE_UPLOAD: DiagnosticQuestion = {
+  id: 'q-sla-export',
+  slotKey: 'sla_evidence',
+  scenarioId: 'lead_intake_and_crm_sync',
+  moduleId: 'module_constraints_and_kpi',
+  title: 'Прикрепите выгрузку по времени ответа или регламент обработки заявок',
+  rationale: 'Зафиксировать текущие метрики SLA и подтвердить потери времени.',
+  answerFormat: 'file_upload',
+  options: [],
+  numberConfig: null,
+  allowSkip: true,
+};
+
+function makeBaseSession(overrides?: Partial<DiagnosticSession>): DiagnosticSession {
+  return {
+    id: SESSION_ID,
+    businessProfileId: PROFILE_ID,
+    businessRequestId: REQUEST_ID,
+    createdByUserId: USER_ID,
+    kbVersion: 'v1',
+    requestType: 'knows_problem',
+    rawQuery: businessRequest.rawQuery,
+    websiteUrl: 'https://logistik.ru',
+    attachedDocumentIds: [EXISTING_DOC_ID],
+    status: 'questioning',
+    sufficiencyScore: 0.35,
+    prepopulatedSlotKeys: ['industry', 'employee_range', 'it_systems'],
+    classification: {
+      industry: 'Логистика и цепочки поставок',
+      businessFunctionL0: 'sales_and_marketing',
+      processFamilyL1: 'Обработка входящих лидов',
+      specificProcessL2: 'Приём и квалификация заявок из мессенджеров/почты в CRM',
+      workType: 'data_entry_and_sync',
+      businessObject: 'Входящая заявка / лид',
+      symptomSummary: ['Клиент ждёт ответа более 3 часов'],
+      assumedGoal: 'Убрать ручной перенос заявок и сократить время первого ответа до 15 минут',
+      confidence: 0.86,
+    },
+    activeScenarios: [
+      {
+        id: 'lead_intake_and_crm_sync',
+        title: 'Потеря и медленная обработка входящих заявок',
+        score: 0.92,
+        matchedReason: 'Упомянуты ручной перенос заявок из Telegram/почты в CRM и задержки ответа',
+      },
+    ],
+    symptoms: [
+      {
+        id: 'sym-1',
+        description: 'Клиенты ждут первичного ответа менеджера более 3 часов',
+        source: 'initial_query',
+      },
+    ],
+    facts: [
+      {
+        key: 'employee_range',
+        label: 'Масштаб компании',
+        value: '51-200 сотрудников',
+        source: 'business_profile',
+        confirmedByUser: true,
+      },
+      {
+        key: 'crm_system',
+        label: 'Используемая CRM',
+        value: 'Bitrix24',
+        source: 'document',
+        confirmedByUser: false,
+      },
+    ],
+    hypotheses: [
+      {
+        id: 'hyp-no-integration',
+        scenarioId: 'lead_intake_and_crm_sync',
+        title: 'Отсутствует автоматическая интеграция каналов с CRM',
+        description: 'Заявки дублируются руками из-за отсутствия вебхуков и коннекторов.',
+        confidence: 'high',
+        supportingFacts: ['crm_system'],
+        missingVerification: 'Проверить структурированность заявок и доступность API Bitrix24',
+      },
+    ],
+    turns: [],
+    currentQuestion: Q_SINGLE_CHOICE,
+    problemProposal: null,
+    result: null,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    ...overrides,
+  };
+}
+
+function makeNonAiResult(): DiagnosticFinalResult {
+  return {
+    completedAt: NOW_ISO,
+    taskCard: {
+      originalUserQuery: businessRequest.rawQuery,
+      confirmedProblem:
+        'Отсутствие автоматической передачи структурированных заявок из Telegram и почты в Bitrix24 создаёт ручное узкое место на этапе регистрации лидов.',
+      affectedProcesses: [
+        'Продажи и маркетинг → Обработка входящих лидов → Приём заявок из мессенджеров/почты в CRM',
+      ],
+      symptoms: ['Клиенты ждут первичного ответа менеджера более 3 часов'],
+      identifiedFacts: [
+        { label: 'Масштаб компании', value: '51-200 сотрудников', source: 'business_profile' },
+        { label: 'Объём потока', value: '80–150 заявок/день', source: 'answer' },
+        { label: 'Выгрузка SLA', value: 'sla-report.csv (195–240 мин)', source: 'document' },
+      ],
+      rootCauses: [
+        {
+          cause: 'Отсутствует интеграция Telegram/почты с Bitrix24 по вебхукам и API',
+          confirmationLevel: 'confirmed',
+          evidence:
+            'Заявки приходят по шаблону, API Bitrix24 доступен, перенос выполняется вручную.',
+        },
+      ],
+      businessConsequences: [
+        'Потеря конверсии горячих B2B-клиентов из-за задержки ответа > 3 часов',
+        'Загрузка менеджеров рутинным копированием вместо переговоров',
+      ],
+      desiredOutcome:
+        'Автоматическая регистрация 100% заявок в Bitrix24 и время первого ответа < 15 минут',
+      knownConstraints: ['Сохранить текущий контур Bitrix24 без смены CRM'],
+      missingInformation: ['Список ответственных менеджеров по регионам для правил маршрутизации'],
+    },
+    aiAssessment: {
+      recommendedApproach: 'system_integration',
+      secondaryApproaches: ['existing_software_config', 'algorithmic_automation'],
+      isAiNeeded: false,
+      aiSuitabilityVerdict: 'not_needed',
+      rationale:
+        'Входящие заявки приходят по структурированному шаблону, а у Bitrix24 есть готовый REST API и коннекторы открытых линий. Внедрение ИИ здесь избыточно и дороже в поддержке.',
+      simplerAlternative:
+        'Подключить штатные открытые линии Bitrix24 для Telegram/Email и настроить вебхук-автораспределение сделок.',
+      estimatedComplexity: 'low',
+      suggestedNextStep:
+        'Настроить интеграцию Telegram + почты с Bitrix24 и замерить сокращение SLA на 2-недельном пилоте.',
+    },
+  };
+}
+
+function makeAiCombinedResult(): DiagnosticFinalResult {
+  return {
+    completedAt: NOW_ISO,
+    taskCard: {
+      originalUserQuery: 'Сверка разноформатных PDF-накладных и сканов ТТН с 1С',
+      confirmedProblem:
+        'Ручной разбор неструктурированных сканов ТТН и договоров с разными шаблонами контрагентов тормозит закрытие рейсов в 1С.',
+      affectedProcesses: ['Финансы и документооборот → Сверка первичных документов и ТТН'],
+      symptoms: ['Закрытие рейсов задерживается на 3–5 дней'],
+      identifiedFacts: [
+        { label: 'Объём документов', value: '450 комплектов ТТН в день', source: 'answer' },
+      ],
+      rootCauses: [
+        {
+          cause: 'Неструктурированные сканы и вариативные форматы от 120+ перевозчиков',
+          confirmationLevel: 'confirmed',
+          evidence: 'Шаблоны не фиксированы, регулярные выражения ломаются на новых бланках.',
+        },
+      ],
+      businessConsequences: ['Кассовые разрывы и штрафы за задержку первички'],
+      desiredOutcome: 'Сократить время сверки комплекта ТТН с 12 минут до 1 минуты',
+      knownConstraints: ['Обработка персональных данных в контуре РФ (152-ФЗ)'],
+      missingInformation: ['Доля рукописных правок на отгрузочных документах'],
+    },
+    aiAssessment: {
+      recommendedApproach: 'combined_solution',
+      secondaryApproaches: ['system_integration', 'ai_solution'],
+      isAiNeeded: true,
+      aiSuitabilityVerdict: 'recommended',
+      rationale:
+        'Требуется OCR + LLM-извлечение реквизитов из неструктурированных сканов в связке с детерминированной сверкой сумм и номенклатуры в 1С по API.',
+      simplerAlternative:
+        'Перевести ключевых контрагентов на ЭДО (Диадок/СБИС) для снижения доли сканов, а OCR+ИИ применять только для остатка бумажных ТТН.',
+      estimatedComplexity: 'medium',
+      suggestedNextStep:
+        'Собрать выборку из 50 реальных сканов ТТН для пилотной оценки точности распознавания.',
+    },
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function getRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') {
+    return input;
+  }
+  if (input instanceof URL) {
+    return input.toString();
+  }
+  return input.url;
+}
+
+function renderWithQueryClient(ui: React.ReactElement) {
+  const client = createQueryClient(false);
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
+describe('DiagnosticEngine UI', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('starts diagnostic from a BusinessRequest with S3 documents, renders L0/L1/L2 + tri-split knowledge, answers 4 formats including S3 upload, enforces confirmation gate with correction, and renders 10-block non-AI task card', async () => {
+    const workspace: BusinessWorkspaceResponse = {
+      profile: businessProfile,
+      member: {
+        id: '12121212-1212-4121-8121-121212121212',
+        businessProfileId: PROFILE_ID,
+        userId: USER_ID,
+        memberRole: 'owner',
+        position: 'Операционный директор',
+        createdAt: NOW_ISO,
+      },
+      systems: [],
+      documents: [existingDoc],
+      requests: [businessRequest],
+      recentInteractions: [],
+    };
+
+    let currentSession: DiagnosticSession | null = null;
+    let capturedStartPayload: StartDiagnosticSessionRequest | null = null;
+    const capturedAnswers: SubmitDiagnosticAnswerRequest[] = [];
+    const capturedConfirmPayloads: ConfirmDiagnosticProblemRequest[] = [];
+    const capturedUpload: { formData: FormData | null } = { formData: null };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/business-profile/me') && method === 'GET') {
+        return jsonResponse(workspace, 200);
+      }
+
+      if (
+        url.includes('/api/v1/diagnostic/sessions') &&
+        !url.includes(SESSION_ID) &&
+        method === 'GET'
+      ) {
+        const summaries: DiagnosticSessionSummary[] = currentSession
+          ? [
+              {
+                id: currentSession.id,
+                businessRequestId: currentSession.businessRequestId,
+                requestType: currentSession.requestType,
+                rawQuery: currentSession.rawQuery,
+                status: currentSession.status,
+                sufficiencyScore: currentSession.sufficiencyScore,
+                turnsCount: currentSession.turns.length,
+                businessFunctionL0: currentSession.classification.businessFunctionL0,
+                processFamilyL1: currentSession.classification.processFamilyL1,
+                confirmedProblem: currentSession.result?.taskCard.confirmedProblem ?? null,
+                recommendedApproach:
+                  currentSession.result?.aiAssessment.recommendedApproach ?? null,
+                isAiNeeded: currentSession.result?.aiAssessment.isAiNeeded ?? null,
+                createdAt: currentSession.createdAt,
+                updatedAt: currentSession.updatedAt,
+              },
+            ]
+          : [];
+        return jsonResponse({ sessions: summaries }, 200);
+      }
+
+      if (url.endsWith('/api/v1/diagnostic/sessions') && method === 'POST') {
+        capturedStartPayload = JSON.parse(String(init?.body)) as StartDiagnosticSessionRequest;
+        currentSession = makeBaseSession();
+        return jsonResponse(currentSession, 201);
+      }
+
+      if (url.endsWith(`/api/v1/diagnostic/sessions/${SESSION_ID}`) && method === 'GET') {
+        return jsonResponse(currentSession, 200);
+      }
+
+      if (url.endsWith('/api/v1/business-profile/documents') && method === 'POST') {
+        capturedUpload.formData = init?.body instanceof FormData ? init.body : null;
+        workspace.documents = [uploadedQuestionDoc, ...workspace.documents];
+        return jsonResponse(uploadedQuestionDoc, 201);
+      }
+
+      if (url.endsWith(`/api/v1/diagnostic/sessions/${SESSION_ID}/answers`) && method === 'POST') {
+        const payload = JSON.parse(String(init?.body)) as SubmitDiagnosticAnswerRequest;
+        capturedAnswers.push(payload);
+
+        if (payload.questionId === Q_SINGLE_CHOICE.id) {
+          currentSession = makeBaseSession({
+            sufficiencyScore: 0.55,
+            currentQuestion: Q_NUMBER_RANGE,
+            turns: [
+              {
+                id: '00000001-0000-4000-8000-000000000001',
+                stepNumber: 1,
+                question: Q_SINGLE_CHOICE,
+                answerDisplay: 'По шаблону / веб-форме с фиксированными полями',
+                answeredFormat: 'single_choice',
+                skipped: false,
+                attachedDocumentIds: [],
+                createdAt: NOW_ISO,
+              },
+            ],
+          });
+          return jsonResponse(currentSession, 200);
+        }
+
+        if (payload.questionId === Q_NUMBER_RANGE.id) {
+          currentSession = makeBaseSession({
+            sufficiencyScore: 0.72,
+            currentQuestion: Q_YES_NO,
+            turns: [
+              ...(currentSession?.turns ?? []),
+              {
+                id: '00000002-0000-4000-8000-000000000002',
+                stepNumber: 2,
+                question: Q_NUMBER_RANGE,
+                answerDisplay: '80–150 заявок/день',
+                answeredFormat: 'number_or_range',
+                skipped: false,
+                attachedDocumentIds: [],
+                createdAt: NOW_ISO,
+              },
+            ],
+          });
+          return jsonResponse(currentSession, 200);
+        }
+
+        if (payload.questionId === Q_YES_NO.id) {
+          currentSession = makeBaseSession({
+            sufficiencyScore: 0.88,
+            currentQuestion: Q_FILE_UPLOAD,
+            turns: [
+              ...(currentSession?.turns ?? []),
+              {
+                id: '00000003-0000-4000-8000-000000000003',
+                stepNumber: 3,
+                question: Q_YES_NO,
+                answerDisplay: 'Да',
+                answeredFormat: 'yes_no_unknown',
+                skipped: false,
+                attachedDocumentIds: [],
+                createdAt: NOW_ISO,
+              },
+            ],
+          });
+          return jsonResponse(currentSession, 200);
+        }
+
+        if (payload.questionId === Q_FILE_UPLOAD.id) {
+          currentSession = makeBaseSession({
+            status: 'awaiting_confirmation',
+            sufficiencyScore: 0.96,
+            currentQuestion: null,
+            result: null,
+            problemProposal: {
+              revision: 1,
+              problemTitle: 'Ручной перенос структурированных заявок в Bitrix24',
+              problemStatement:
+                'Отсутствие автоматического переноса шаблонных заявок из Telegram и почты в Bitrix24.',
+              affectedProcesses: ['Приём и квалификация заявок из мессенджеров/почты в CRM'],
+              separatedSymptoms: ['Клиенты ждут первичного ответа менеджера более 3 часов'],
+              verifiedFacts: ['80–150 заявок/день', 'Bitrix24 имеет открытый API'],
+              primaryCauses: [
+                {
+                  title: 'Нет интеграции каналов с Bitrix24',
+                  confidence: 'confirmed',
+                  evidence: 'Заявки структурированы, но копируются менеджерами вручную.',
+                },
+              ],
+              businessConsequences: ['Потеря горячих B2B-лидов'],
+              expectedOutcome: 'Автоматическая регистрация заявок и ответ < 15 минут',
+              correctionFeedbackHistory: [],
+            },
+            turns: [
+              ...(currentSession?.turns ?? []),
+              {
+                id: '00000004-0000-4000-8000-000000000004',
+                stepNumber: 4,
+                question: Q_FILE_UPLOAD,
+                answerDisplay: 'Загружен файл sla-report.csv',
+                answeredFormat: 'file_upload',
+                skipped: false,
+                attachedDocumentIds: payload.documentIds ?? [],
+                createdAt: NOW_ISO,
+              },
+            ],
+          });
+          return jsonResponse(currentSession, 200);
+        }
+      }
+
+      if (url.endsWith(`/api/v1/diagnostic/sessions/${SESSION_ID}/confirm`) && method === 'POST') {
+        const payload = JSON.parse(String(init?.body)) as ConfirmDiagnosticProblemRequest;
+        capturedConfirmPayloads.push(payload);
+
+        if (payload.decision === 'correct') {
+          currentSession = makeBaseSession({
+            status: 'awaiting_confirmation',
+            sufficiencyScore: 0.98,
+            currentQuestion: null,
+            result: null,
+            problemProposal: {
+              revision: 2,
+              problemTitle: 'Ручной перенос заявок и отсутствие автомаршрутизации в Bitrix24',
+              problemStatement:
+                'Отсутствие интеграции Telegram/почты с Bitrix24 и правил распределения лидов по менеджерам.',
+              affectedProcesses: ['Приём и квалификация заявок из мессенджеров/почты в CRM'],
+              separatedSymptoms: ['Клиенты ждут первичного ответа менеджера более 3 часов'],
+              verifiedFacts: ['80–150 заявок/день', 'Bitrix24 имеет открытый API'],
+              primaryCauses: [
+                {
+                  title: 'Нет интеграции каналов и автомаршрутизации в Bitrix24',
+                  confidence: 'confirmed',
+                  evidence: 'Подтверждено корректировкой заказчика и выгрузкой sla-report.csv.',
+                },
+              ],
+              businessConsequences: ['Потеря горячих B2B-лидов'],
+              expectedOutcome: 'Автоматическая регистрация и распределение заявок < 15 минут',
+              correctionFeedbackHistory: [payload.correctionNote ?? ''],
+            },
+          });
+          return jsonResponse(currentSession, 200);
+        }
+
+        currentSession = makeBaseSession({
+          status: 'completed',
+          sufficiencyScore: 1,
+          currentQuestion: null,
+          problemProposal: currentSession?.problemProposal ?? null,
+          result: makeNonAiResult(),
+        });
+        return jsonResponse(currentSession, 200);
+      }
+
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    renderWithQueryClient(
+      <CustomerBusinessWorkspace user={customerUser} token={TOKEN} onLogout={vi.fn()} />,
+    );
+
+    // 1. Trigger diagnostic directly from the BusinessRequest card
+    const requestText = await screen.findByText(businessRequest.rawQuery);
+    const requestItem = requestText.closest('li');
+    expect(requestItem).not.toBeNull();
+    fireEvent.click(
+      within(requestItem as HTMLElement).getByRole('button', {
+        name: 'Запустить AI-диагностику',
+      }),
+    );
+
+    const diagSection = screen.getByRole('region', { name: 'AI-диагностика бизнес-задачи' });
+    const diagScope = within(diagSection);
+
+    // Pre-filled query and linked S3 document checkbox
+    expect(diagScope.getByLabelText('Запрос для AI-диагностики')).toHaveValue(
+      businessRequest.rawQuery,
+    );
+    const docCheckbox = diagScope.getByLabelText(/crm-intake-spec\.md/);
+    expect(docCheckbox).toBeChecked();
+
+    fireEvent.click(diagScope.getByRole('button', { name: 'Запустить AI-диагностику' }));
+
+    // 2. Verify pre-population banner, L0/L1/L2 classification, and tri-split knowledge
+    expect(
+      await diagScope.findByText(
+        /Учтены данные из профиля компании и документов \(3\) — известные факты повторно не запрашиваются/,
+      ),
+    ).toBeInTheDocument();
+
+    const classificationRegion = diagScope.getByRole('region', {
+      name: 'Текущая классификация задачи L0/L1/L2',
+    });
+    expect(within(classificationRegion).getByText('Продажи и маркетинг')).toBeInTheDocument();
+    expect(within(classificationRegion).getByText('Обработка входящих лидов')).toBeInTheDocument();
+    expect(
+      within(classificationRegion).getByText(
+        'Приём и квалификация заявок из мессенджеров/почты в CRM',
+      ),
+    ).toBeInTheDocument();
+
+    expect(
+      within(diagScope.getByRole('region', { name: 'Симптомы' })).getByText(
+        'Клиенты ждут первичного ответа менеджера более 3 часов',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(diagScope.getByRole('region', { name: 'Выявленные факты' })).getByText(
+        /51-200 сотрудников/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(diagScope.getByRole('region', { name: 'Гипотезы причин' })).getByText(
+        'Отсутствует автоматическая интеграция каналов с CRM',
+      ),
+    ).toBeInTheDocument();
+
+    expect(capturedStartPayload).toEqual({
+      businessRequestId: REQUEST_ID,
+      requestType: 'knows_problem',
+      rawQuery: businessRequest.rawQuery,
+      websiteUrl: 'https://logistik.ru',
+      documentIds: [EXISTING_DOC_ID],
+    });
+
+    // 3. Answer Format 1: single_choice
+    fireEvent.click(diagScope.getByLabelText(/По шаблону \/ веб-форме с фиксированными полями/));
+    fireEvent.change(diagScope.getByLabelText('Уточняющий комментарий (необязательно)'), {
+      target: { value: 'Обязательные поля заполнены ботом' },
+    });
+    fireEvent.click(diagScope.getByRole('button', { name: 'Отправить ответ' }));
+
+    // 4. Answer Format 2: number_or_range (range mode)
+    expect(await diagScope.findByText(Q_NUMBER_RANGE.title)).toBeInTheDocument();
+    fireEvent.click(diagScope.getByRole('button', { name: 'Диапазон (От — До)' }));
+    fireEvent.change(diagScope.getByLabelText('От (заявок/день)'), { target: { value: '80' } });
+    fireEvent.change(diagScope.getByLabelText('До (заявок/день)'), { target: { value: '150' } });
+    fireEvent.click(diagScope.getByRole('button', { name: 'Отправить ответ' }));
+
+    // 5. Answer Format 3: yes_no_unknown
+    expect(await diagScope.findByText(Q_YES_NO.title)).toBeInTheDocument();
+    fireEvent.click(diagScope.getByRole('button', { name: 'Да' }));
+    fireEvent.click(diagScope.getByRole('button', { name: 'Отправить ответ' }));
+
+    // 6. Answer Format 4: file_upload -> uploads to S3 then submits /answers
+    expect(await diagScope.findByText(Q_FILE_UPLOAD.title)).toBeInTheDocument();
+    const slaFile = new File(['channel,avg_response_min\ntelegram,195'], 'sla-report.csv', {
+      type: 'text/csv',
+    });
+    fireEvent.change(
+      diagScope.getByLabelText(
+        'Загрузить файл в S3 (.txt, .md, .csv, .json, .pdf, .docx, до 10 МБ)',
+      ),
+      { target: { files: [slaFile] } },
+    );
+    fireEvent.change(
+      diagScope.getByLabelText('Текстовый комментарий к материалам (необязательно)'),
+      {
+        target: { value: 'Выгрузка SLA за ноябрь' },
+      },
+    );
+    fireEvent.click(diagScope.getByRole('button', { name: 'Отправить ответ' }));
+
+    // 7. Strict Problem Confirmation Gate — NO solution recommendations yet!
+    expect(
+      await diagScope.findByText(
+        /Этап подтверждения проблемы: Ручной перенос структурированных заявок/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      diagScope.getByText(
+        /Проверьте, правильно ли система отделила симптомы от реальной проблемы\. До вашего подтверждения итоговые рекомендации не формируются\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      diagScope.queryByRole('region', {
+        name: 'Оценка необходимости ИИ и рекомендуемый класс решения',
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      diagScope.queryByRole('region', { name: 'Структурированная карточка бизнес-задачи' }),
+    ).not.toBeInTheDocument();
+
+    // Verify all 4 captured answer payloads + S3 upload
+    expect(capturedUpload.formData?.get('businessRequestId')).toBe(REQUEST_ID);
+    expect(capturedAnswers).toEqual([
+      {
+        questionId: Q_SINGLE_CHOICE.id,
+        answerFormat: 'single_choice',
+        selectedOptionIds: ['structured_forms'],
+        textValue: 'Обязательные поля заполнены ботом',
+      },
+      {
+        questionId: Q_NUMBER_RANGE.id,
+        answerFormat: 'number_or_range',
+        rangeMin: 80,
+        rangeMax: 150,
+      },
+      {
+        questionId: Q_YES_NO.id,
+        answerFormat: 'yes_no_unknown',
+        yesNoValue: 'yes',
+      },
+      {
+        questionId: Q_FILE_UPLOAD.id,
+        answerFormat: 'file_upload',
+        documentIds: [UPLOADED_DOC_ID],
+        textValue: 'Выгрузка SLA за ноябрь',
+      },
+    ]);
+
+    // 8. Submit problem correction first (decision: 'correct')
+    fireEvent.click(
+      diagScope.getByRole('button', { name: 'Система поняла неточно — скорректировать' }),
+    );
+    fireEvent.change(diagScope.getByLabelText('Уточнение или корректировка проблемы'), {
+      target: { value: 'Нужно также учесть отсутствие автомаршрутизации заявок по менеджерам' },
+    });
+    fireEvent.click(diagScope.getByRole('button', { name: 'Отправить корректировку' }));
+
+    expect(await diagScope.findByText('Редакция #2')).toBeInTheDocument();
+    expect(
+      diagScope.getByText('Нужно также учесть отсутствие автомаршрутизации заявок по менеджерам'),
+    ).toBeInTheDocument();
+
+    // 9. Confirm problem (decision: 'confirm') -> reveals 10-block task card & honest non-AI verdict
+    fireEvent.click(
+      diagScope.getByRole('button', {
+        name: 'Подтвердить проблему и сформировать карточку задачи',
+      }),
+    );
+
+    const verdictSection = await diagScope.findByRole('region', {
+      name: 'Оценка необходимости ИИ и рекомендуемый класс решения',
+    });
+    expect(
+      within(verdictSection).getByText('ИИ не требуется (решается проще и надёжнее)'),
+    ).toBeInTheDocument();
+    expect(
+      within(verdictSection).getByText(/Интеграция систем по API \/ вебхукам/),
+    ).toBeInTheDocument();
+    expect(
+      within(verdictSection).getByText(
+        /Подключить штатные открытые линии Bitrix24 для Telegram\/Email/,
+      ),
+    ).toBeInTheDocument();
+
+    const taskCardSection = diagScope.getByRole('region', {
+      name: 'Структурированная карточка бизнес-задачи',
+    });
+    const taskCardScope = within(taskCardSection);
+    expect(taskCardScope.getByText('1. Первоначальный запрос пользователя')).toBeInTheDocument();
+    expect(taskCardScope.getByText('2. Подтверждённая проблема')).toBeInTheDocument();
+    expect(taskCardScope.getByText('3. Затронутые бизнес-процессы')).toBeInTheDocument();
+    expect(taskCardScope.getByText('4. Симптомы')).toBeInTheDocument();
+    expect(taskCardScope.getByText('5. Выявленные факты')).toBeInTheDocument();
+    expect(
+      taskCardScope.getByText('6. Возможные причины и степень их подтверждения'),
+    ).toBeInTheDocument();
+    expect(taskCardScope.getByText('7. Последствия для бизнеса')).toBeInTheDocument();
+    expect(taskCardScope.getByText('8. Желаемый результат')).toBeInTheDocument();
+    expect(taskCardScope.getByText('9. Известные ограничения')).toBeInTheDocument();
+    expect(taskCardScope.getByText('10. Недостающая информация')).toBeInTheDocument();
+
+    expect(capturedConfirmPayloads).toEqual([
+      {
+        decision: 'correct',
+        correctionNote: 'Нужно также учесть отсутствие автомаршрутизации заявок по менеджерам',
+      },
+      {
+        decision: 'confirm',
+      },
+    ]);
+  });
+
+  it('supports free_text, multi_choice, and skipping optional questions inside DiagnosticWorkspacePanel', async () => {
+    const qFreeText: DiagnosticQuestion = {
+      id: 'q-free',
+      slotKey: 'pain_detail',
+      scenarioId: 'growth_and_bottleneck_audit',
+      moduleId: null,
+      title: 'Опишите этап, где теряется больше всего времени',
+      rationale: 'Уточнить конкретный участок процесса.',
+      answerFormat: 'free_text',
+      options: [],
+      numberConfig: null,
+      allowSkip: false,
+    };
+
+    const qMulti: DiagnosticQuestion = {
+      id: 'q-multi',
+      slotKey: 'channels',
+      scenarioId: 'growth_and_bottleneck_audit',
+      moduleId: null,
+      title: 'Какие каналы коммуникации задействованы?',
+      rationale: 'Учесть все точки входа.',
+      answerFormat: 'multi_choice',
+      options: [
+        { id: 'telegram', label: 'Telegram' },
+        { id: 'email', label: 'Электронная почта' },
+        { id: 'phone', label: 'Телефония' },
+      ],
+      numberConfig: null,
+      allowSkip: true,
+    };
+
+    const capturedAnswers: SubmitDiagnosticAnswerRequest[] = [];
+    let activeSession = makeBaseSession({ currentQuestion: qFreeText });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      const method = init?.method ?? 'GET';
+
+      if (url.endsWith('/api/v1/diagnostic/sessions') && method === 'GET') {
+        return jsonResponse(
+          {
+            sessions: [
+              {
+                id: SESSION_ID,
+                businessRequestId: REQUEST_ID,
+                requestType: 'seeks_growth',
+                rawQuery: 'Поиск узких мест на складе',
+                status: 'questioning',
+                sufficiencyScore: 0.4,
+                turnsCount: 0,
+                businessFunctionL0: 'operations_and_logistics',
+                processFamilyL1: 'Складские операции',
+                confirmedProblem: null,
+                recommendedApproach: null,
+                isAiNeeded: null,
+                createdAt: NOW_ISO,
+                updatedAt: NOW_ISO,
+              },
+            ],
+          },
+          200,
+        );
+      }
+
+      if (url.endsWith(`/api/v1/diagnostic/sessions/${SESSION_ID}`) && method === 'GET') {
+        return jsonResponse(activeSession, 200);
+      }
+
+      if (url.endsWith(`/api/v1/diagnostic/sessions/${SESSION_ID}/answers`) && method === 'POST') {
+        const payload = JSON.parse(String(init?.body)) as SubmitDiagnosticAnswerRequest;
+        capturedAnswers.push(payload);
+        activeSession = makeBaseSession({
+          currentQuestion: payload.questionId === qFreeText.id ? qMulti : Q_NUMBER_RANGE,
+        });
+        return jsonResponse(activeSession, 200);
+      }
+
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    renderWithQueryClient(
+      <DiagnosticWorkspacePanel
+        token={TOKEN}
+        profile={businessProfile}
+        requests={[businessRequest]}
+        documents={[existingDoc]}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть сессию' }));
+
+    // free_text answer
+    expect(await screen.findByText(qFreeText.title)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Ваш ответ'), {
+      target: { value: 'Ручная сверка заказов перед отгрузкой занимает 2 часа в день' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить ответ' }));
+
+    // multi_choice answer
+    expect(await screen.findByText(qMulti.title)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Telegram'));
+    fireEvent.click(screen.getByLabelText('Электронная почта'));
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить ответ' }));
+
+    // skip optional number_or_range question
+    expect(await screen.findByText(Q_NUMBER_RANGE.title)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Пропустить вопрос' }));
+
+    await waitFor(() => {
+      expect(capturedAnswers).toHaveLength(3);
+    });
+
+    expect(capturedAnswers).toEqual([
+      {
+        questionId: 'q-free',
+        answerFormat: 'free_text',
+        textValue: 'Ручная сверка заказов перед отгрузкой занимает 2 часа в день',
+      },
+      {
+        questionId: 'q-multi',
+        answerFormat: 'multi_choice',
+        selectedOptionIds: ['telegram', 'email'],
+      },
+      {
+        questionId: Q_NUMBER_RANGE.id,
+        answerFormat: 'number_or_range',
+        skipped: true,
+      },
+    ]);
+  });
+
+  it('renders honest AI-needed combined_solution verdict with all 10 task card sections', () => {
+    render(<DiagnosticResultCard result={makeAiCombinedResult()} />);
+
+    expect(screen.getByText('ИИ нужен')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Комбинированное решение \(интеграция \/ правила \+ точечный ИИ\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Средняя сложность')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Обработка персональных данных в контуре РФ \(152-ФЗ\)/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Доля рукописных правок на отгрузочных документах/),
+    ).toBeInTheDocument();
+  });
+});

@@ -1,11 +1,8 @@
-import {
-  type CustomerTrack,
-  CustomerTrackSchema,
-  type RequestType,
-  RequestTypeSchema,
-} from '@app/shared';
+import { type CustomerTrack, normalizeCustomerTrack, type RequestType } from '@app/shared';
 
 const ONBOARDING_DRAFT_STORAGE_KEY = 'platform.customer_onboarding.draft';
+
+let pendingOnboardingFile: File | null = null;
 
 export interface CustomerOnboardingDraft {
   customerTrack: CustomerTrack;
@@ -14,6 +11,14 @@ export interface CustomerOnboardingDraft {
   website: string;
   initialQuery: string;
   requestType: RequestType;
+}
+
+export function setPendingOnboardingFile(file: File | null): void {
+  pendingOnboardingFile = file;
+}
+
+export function getPendingOnboardingFile(): File | null {
+  return pendingOnboardingFile;
 }
 
 function getSessionStorage(): Storage | null {
@@ -55,20 +60,23 @@ export function getOnboardingDraft(): CustomerOnboardingDraft | null {
     }
 
     const candidate = parsed as Record<string, unknown>;
-    const trackResult = CustomerTrackSchema.safeParse(candidate.customerTrack);
-    const requestTypeResult = RequestTypeSchema.safeParse(candidate.requestType);
-
-    if (!trackResult.success || !requestTypeResult.success) {
+    if (typeof candidate.customerTrack !== 'string') {
       return null;
     }
 
+    const normalizedTrack = normalizeCustomerTrack(candidate.customerTrack);
+    const normalizedRequestType = normalizeCustomerTrack(
+      candidate.requestType ?? candidate.customerTrack,
+      normalizedTrack,
+    );
+
     return {
-      customerTrack: trackResult.data,
+      customerTrack: normalizedTrack,
       companyName: typeof candidate.companyName === 'string' ? candidate.companyName : '',
       inn: typeof candidate.inn === 'string' ? candidate.inn : '',
       website: typeof candidate.website === 'string' ? candidate.website : '',
       initialQuery: typeof candidate.initialQuery === 'string' ? candidate.initialQuery : '',
-      requestType: requestTypeResult.data,
+      requestType: normalizedRequestType,
     };
   } catch {
     return null;
@@ -89,6 +97,8 @@ export function saveOnboardingDraft(draft: CustomerOnboardingDraft): void {
 }
 
 export function clearOnboardingDraft(): void {
+  pendingOnboardingFile = null;
+
   const storage = getSessionStorage();
   if (!storage) {
     return;

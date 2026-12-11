@@ -205,6 +205,12 @@ jobs:
             if ! grep -q '^JWT_SECRET=' .env; then
               echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
             fi
+            if ! grep -q '^S3_ACCESS_KEY=' .env; then
+              echo "S3_ACCESS_KEY=s3_$(openssl rand -hex 12)" >> .env
+            fi
+            if ! grep -q '^S3_SECRET_KEY=' .env; then
+              echo "S3_SECRET_KEY=$(openssl rand -hex 32)" >> .env
+            fi
 
             sed -i '/^PUBLIC_DOMAIN=/d; /^GHCR_REPO=/d; /^IMAGE_TAG=/d' .env
             {
@@ -272,7 +278,7 @@ jobs:
             done
 
             $SUDO docker compose -f docker-compose.prod.yml ps
-            $SUDO docker compose -f docker-compose.prod.yml logs --tail=25 api caddy migrator
+            $SUDO docker compose -f docker-compose.prod.yml logs --tail=25 api s3 caddy migrator
             exit 1
           EOF
           ) >"$DEPLOY_LOG" 2>&1

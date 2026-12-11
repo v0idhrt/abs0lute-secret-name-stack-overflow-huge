@@ -67,6 +67,7 @@ const LOCAL_PORTS: ReadonlyArray<{ service: string; host: string; port: number }
   { service: 'Web', host: '127.0.0.1', port: 5173 },
   { service: 'PostgreSQL', host: '127.0.0.1', port: 5432 },
   { service: 'Redis', host: '127.0.0.1', port: 6379 },
+  { service: 'SeaweedFS S3', host: '127.0.0.1', port: 8333 },
   { service: 'Prometheus', host: '127.0.0.1', port: 9090 },
 ];
 
@@ -495,6 +496,9 @@ function printSummaryReport(diag: SystemDiagnostics, apiBase: string): void {
   );
   lines.push(
     `  redis           : ${diag.storage.redis.status} (latency=${formatMs(diag.storage.redis.latencyMs)})`,
+  );
+  lines.push(
+    `  objectStorage   : ${diag.storage.objectStorage.status} (mode=${diag.storage.objectStorage.mode}, bucket=${diag.storage.objectStorage.bucket}, endpoint=${diag.storage.objectStorage.endpoint ?? 'in-memory'}, latency=${formatMs(diag.storage.objectStorage.latencyMs)})`,
   );
   lines.push(
     `  prometheus      : ${diag.prometheus.status} (url=${diag.prometheus.url ?? 'none'}, targets=${diag.prometheus.activeTargets} active / ${diag.prometheus.unhealthyTargets} unhealthy, rps1m=${formatNullableNum(diag.prometheus.instantMetrics.rps1m)}, err1m=${formatNullableNum(diag.prometheus.instantMetrics.errorRate1m)}, p95_1m=${formatMs(diag.prometheus.instantMetrics.p95LatencyMs1m)})`,

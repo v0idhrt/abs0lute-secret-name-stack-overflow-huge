@@ -119,12 +119,14 @@ export function redactSensitiveText(text: string): string {
     .replace(/(postgres(?:ql)?|rediss?):\/\/([^:@/\s]*):([^@/\s]+)@/gi, '$1://***:***@')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_JWT]')
+    .replace(/\b(X-Amz-Signature)=([0-9a-fA-F]+)/gi, '$1=[REDACTED]')
+    .replace(/\b(X-Amz-Credential)=([^&\s]+)/gi, '$1=[REDACTED]')
     .replace(
-      /(["'][a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|token)["']\s*:\s*["'])([^"']*)(["'])/gi,
+      /(["'][a-z0-9_-]*(?:password|passwd|pwd|secret(?:[-_]?key)?|api[-_]?key|token)["']\s*:\s*["'])([^"']*)(["'])/gi,
       '$1[REDACTED]$3',
     )
     .replace(
-      /\b([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|token))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s&,;}\]]+)/gi,
+      /\b([a-z0-9_-]*(?:password|passwd|pwd|secret(?:[-_]?key)?|api[-_]?key|token))\s*=\s*(?:"[^"]*"|'[^']*'|[^\s&,;}\]]+)/gi,
       '$1=[REDACTED]',
     );
 }

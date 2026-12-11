@@ -1,27 +1,74 @@
 import { z } from 'zod';
 
-export const CustomerTrackSchema = z.enum(['test_1', 'test_2', 'test_3']);
+export const RequestTypeSchema = z.enum(['knows_problem', 'knows_solution', 'seeks_growth']);
+export type RequestType = z.infer<typeof RequestTypeSchema>;
+
+export const CustomerTrackSchema = RequestTypeSchema;
 export type CustomerTrack = z.infer<typeof CustomerTrackSchema>;
 
-export const CUSTOMER_TRACK_OPTIONS: ReadonlyArray<{
+export const LegacyCustomerTrackSchema = z.enum(['test_1', 'test_2', 'test_3']);
+export type LegacyCustomerTrack = z.infer<typeof LegacyCustomerTrackSchema>;
+
+const LEGACY_CUSTOMER_TRACK_MAP: Record<LegacyCustomerTrack, CustomerTrack> = {
+  test_1: 'knows_problem',
+  test_2: 'knows_solution',
+  test_3: 'seeks_growth',
+};
+
+export function normalizeCustomerTrack(
+  raw: unknown,
+  fallback: CustomerTrack = 'knows_problem',
+): CustomerTrack {
+  const direct = CustomerTrackSchema.safeParse(raw);
+  if (direct.success) {
+    return direct.data;
+  }
+  const legacy = LegacyCustomerTrackSchema.safeParse(raw);
+  if (legacy.success) {
+    return LEGACY_CUSTOMER_TRACK_MAP[legacy.data];
+  }
+  return fallback;
+}
+
+export interface CustomerTrackOption {
   id: CustomerTrack;
   title: string;
+  shortLabel: string;
   description: string;
-}> = [
+  queryLabel: string;
+  queryPlaceholder: string;
+}
+
+export const CUSTOMER_TRACK_OPTIONS: ReadonlyArray<CustomerTrackOption> = [
   {
-    id: 'test_1',
-    title: 'Тест 1',
-    description: 'Временный профиль заказчика №1 (переименовывается в одном справочнике).',
+    id: 'knows_problem',
+    title: 'Есть конкретная проблема',
+    shortLabel: 'Знаю проблему',
+    description:
+      'Понимаю узкое место или симптом в процессе и хочу найти оптимальный способ его устранить.',
+    queryLabel: 'Опишите проблему или симптом в бизнесе (необязательно)',
+    queryPlaceholder:
+      'Например: менеджеры вручную переносят заявки из мессенджеров и сверяют накладные, из-за чего клиенты ждут ответа часами',
   },
   {
-    id: 'test_2',
-    title: 'Тест 2',
-    description: 'Временный профиль заказчика №2 (переименовывается в одном справочнике).',
+    id: 'knows_solution',
+    title: 'Знаю желаемое решение',
+    shortLabel: 'Знаю желаемое решение',
+    description:
+      'Есть идея внедрить конкретный инструмент, интеграцию или ИИ — нужно проверить целесообразность и собрать ТЗ.',
+    queryLabel: 'Какое решение хотите внедрить и для какого процесса (необязательно)',
+    queryPlaceholder:
+      'Например: хотим внедрить ИИ-ассистента для первой линии поддержки и ответов по базе знаний',
   },
   {
-    id: 'test_3',
-    title: 'Тест 3',
-    description: 'Временный профиль заказчика №3 (переименовывается в одном справочнике).',
+    id: 'seeks_growth',
+    title: 'Ищу точки роста',
+    shortLabel: 'Ищу точки роста',
+    description:
+      'Хочу провести диагностику процессов бизнеса и найти зоны оптимизации с измеримым экономическим эффектом.',
+    queryLabel: 'Какие направления или процессы хотите продиагностировать (необязательно)',
+    queryPlaceholder:
+      'Например: отдел B2B-продаж и складская логистика — хотим снизить рутину и ускорить обработку заказов',
   },
 ];
 
@@ -244,9 +291,6 @@ export type SystemCategory = z.infer<typeof SystemCategorySchema>;
 export const SystemUsageStatusSchema = z.enum(['active', 'partial', 'planned']);
 export type SystemUsageStatus = z.infer<typeof SystemUsageStatusSchema>;
 
-export const RequestTypeSchema = z.enum(['knows_problem', 'knows_solution', 'seeks_growth']);
-export type RequestType = z.infer<typeof RequestTypeSchema>;
-
 export const RequestStatusSchema = z.enum([
   'draft',
   'diagnosing',
@@ -328,6 +372,54 @@ export const BusinessRequestSchema = z.object({
 });
 export type BusinessRequest = z.infer<typeof BusinessRequestSchema>;
 
+export const MAX_BUSINESS_DOCUMENT_BYTES = 10 * 1024 * 1024;
+
+export const SUPPORTED_DOCUMENT_EXTENSIONS = [
+  '.txt',
+  '.md',
+  '.csv',
+  '.json',
+  '.pdf',
+  '.docx',
+] as const;
+
+export const SUPPORTED_DOCUMENT_ACCEPT =
+  '.txt,.md,.csv,.json,.pdf,.docx,text/plain,text/markdown,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+export const BusinessDocumentKindSchema = z.enum([
+  'technical_spec',
+  'process_doc',
+  'spreadsheet_or_data',
+  'other',
+]);
+export type BusinessDocumentKind = z.infer<typeof BusinessDocumentKindSchema>;
+
+export const DocumentExtractionStatusSchema = z.enum(['extracted', 'truncated', 'binary_only']);
+export type DocumentExtractionStatus = z.infer<typeof DocumentExtractionStatusSchema>;
+
+export const BusinessDocumentSchema = z.object({
+  id: z.string().uuid(),
+  businessProfileId: z.string().uuid(),
+  businessRequestId: z.string().uuid().nullable(),
+  uploadedByUserId: z.string().uuid(),
+  kind: BusinessDocumentKindSchema,
+  originalName: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  storageBucket: z.string(),
+  storageKey: z.string(),
+  extractedTextPreview: z.string().nullable(),
+  extractedCharCount: z.number().int().nonnegative(),
+  extractionStatus: DocumentExtractionStatusSchema,
+  createdAt: z.string(),
+});
+export type BusinessDocument = z.infer<typeof BusinessDocumentSchema>;
+
+export const DeleteBusinessDocumentResponseSchema = z.object({
+  deletedId: z.string().uuid(),
+});
+export type DeleteBusinessDocumentResponse = z.infer<typeof DeleteBusinessDocumentResponseSchema>;
+
 export const InteractionHistoryItemSchema = z.object({
   id: z.string().uuid(),
   businessProfileId: z.string().uuid(),
@@ -340,6 +432,13 @@ export const InteractionHistoryItemSchema = z.object({
     'field_corrected',
     'adaptive_context_saved',
     'request_created',
+    'document_uploaded',
+    'document_deleted',
+    'diagnostic_started',
+    'diagnostic_answer_recorded',
+    'diagnostic_problem_confirmed',
+    'diagnostic_problem_corrected',
+    'diagnostic_completed',
   ]),
   summary: z.string(),
   payload: z.record(z.string(), z.unknown()),
@@ -351,6 +450,7 @@ export const BusinessWorkspaceResponseSchema = z.object({
   profile: BusinessProfileSchema.nullable(),
   member: BusinessMemberSchema.nullable(),
   systems: z.array(BusinessSystemSchema),
+  documents: z.array(BusinessDocumentSchema),
   requests: z.array(BusinessRequestSchema),
   recentInteractions: z.array(InteractionHistoryItemSchema),
 });
