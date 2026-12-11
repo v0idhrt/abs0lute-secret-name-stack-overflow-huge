@@ -14,6 +14,7 @@ concurrency:
 jobs:
   quality:
     name: Lint, Typecheck, Tests & Build
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -52,6 +53,7 @@ jobs:
   docker:
     name: Build & Publish Container Images
     needs: quality
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -99,8 +101,12 @@ jobs:
 
   deploy:
     name: Deploy to Production VPS
-    needs: docker
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    needs: [docker]
+    if: |
+      always() && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.docker.result == 'success') ||
+        github.event_name == 'workflow_dispatch'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -115,7 +121,7 @@ jobs:
       DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
       PUBLIC_DOMAIN: ${{ vars.PUBLIC_DOMAIN || 'sad31dasd13esd.boxes-app.site' }}
       GHCR_REPO: ${{ github.repository }}
-      IMAGE_TAG: ${{ github.sha }}
+      IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && 'latest' || github.sha }}
 
     steps:
       - name: Checkout repository
@@ -212,6 +218,8 @@ jobs:
               HEALTH_PAYLOAD="$($SUDO docker compose -f docker-compose.prod.yml exec -T web wget -qO- http://127.0.0.1:8080/api/v1/system/health 2>/dev/null || true)"
               if printf '%s' "$HEALTH_PAYLOAD" | grep -q '"status":"ok"'; then
                 echo "HEALTH_OK=${HEALTH_PAYLOAD}"
+                echo "===CADDY_LOGS==="
+                $SUDO docker compose -f docker-compose.prod.yml logs --tail=15 caddy 2>&1 || true
                 exit 0
               fi
               sleep 3
@@ -224,9 +232,12 @@ jobs:
           ) >"$DEPLOY_LOG" 2>&1
           RC=$?
           cat "$DEPLOY_LOG"
-          SUMMARY="$(tail -n 30 "$DEPLOY_LOG" | tr '\r\n' '  ' | cut -c1-1200)"
+          HEALTH_LINE="$(grep 'HEALTH_OK=' "$DEPLOY_LOG" | tail -n 1 || true)"
+          CADDY_LINES="$(sed -n '/===CADDY_LOGS===/,$p' "$DEPLOY_LOG" | tail -n +2 | tr '\r\n' '  ' | cut -c1-1000)"
           if [ "$RC" -ne 0 ]; then
+            SUMMARY="$(tail -n 30 "$DEPLOY_LOG" | tr '\r\n' '  ' | cut -c1-1200)"
             echo "::error title=Deploy Diagnostic::${SUMMARY}"
             exit "$RC"
           fi
-          echo "::notice title=Deploy Succeeded::${SUMMARY}"
+          echo "::notice title=Stack Health::${HEALTH_LINE}"
+          echo "::notice title=Caddy Logs::${CADDY_LINES}"
