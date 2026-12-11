@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["bun"],
+    "paths": {
+      "@api/*": ["./src/*"]
+    }
+  },
+  "include": ["src", "drizzle.config.ts", "vitest.config.ts"]
+}

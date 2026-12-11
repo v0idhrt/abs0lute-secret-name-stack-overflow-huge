@@ -1,0 +1,42 @@
+{
+  "name": "platform-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "browserslist": [
+    "> 0.1%",
+    "last 2 versions",
+    "not dead"
+  ],
+  "scripts": {
+    "dev": "bun --filter '@app/*' dev",
+    "dev:api": "bun --filter @app/api dev",
+    "dev:web": "bun --filter @app/web dev",
+    "build": "bun --filter '@app/*' build",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "check:fix": "biome check --write .",
+    "check:arch": "bun run scripts/check-boundaries.ts",
+    "typecheck": "bun --filter '*' typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "bun run format:check && bun run lint && bun run check:arch && bun run typecheck && bun run test",
+    "db:generate": "bun --filter @app/api db:generate",
+    "db:migrate": "bun --filter @app/api db:migrate",
+    "db:push": "bun --filter @app/api db:push",
+    "prepare": "lefthook install 2>/dev/null || true"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.12",
+    "lefthook": "^2.3.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
