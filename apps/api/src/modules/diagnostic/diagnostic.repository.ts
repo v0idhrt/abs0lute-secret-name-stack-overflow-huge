@@ -14,17 +14,29 @@ import type {
   DiagnosticSymptom,
   DiagnosticTurnRecord,
   ProblemConfirmationProposal,
+  RagCaseMatch,
   RequestType,
   RootCauseHypothesis,
 } from '@app/shared';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, cosineDistance, desc, eq } from 'drizzle-orm';
 import type { DiagnosticEngineInternalState } from './diagnostic.engine';
 import {
   type DiagnosticSessionRow,
   type DiagnosticTurnRow,
+  diagnosticRagCases,
   diagnosticSessions,
   diagnosticTurns,
 } from './diagnostic.schema';
+import {
+  computeDeterministicRagEmbedding,
+  RAG_SEED_CASES,
+  type RagCase,
+  rankRagCases,
+} from './knowledge-base/rag-cases';
+
+export async function seedDiagnosticRagCases(db: ReturnType<typeof getDb>): Promise<void> {
+  await db.insert(diagnosticRagCases).values(RAG_SEED_CASES).onConflictDoNothing();
+}
 
 export interface StoredDiagnosticSession extends DiagnosticSession {
   engineState: DiagnosticEngineInternalState;
@@ -54,6 +66,7 @@ export interface CreateDiagnosticSessionRecordInput {
 }
 
 export interface UpdateDiagnosticSessionRecordPatch {
+  prepopulatedSlotKeys?: string[];
   attachedDocumentIds?: string[];
   status?: DiagnosticSessionStatus;
   sufficiencyScore?: number;
@@ -80,6 +93,8 @@ export interface CreateDiagnosticTurnRecordInput {
 }
 
 export interface DiagnosticRepository {
+  searchRagCases(query: string): Promise<RagCaseMatch[]>;
+  insertRagCase(item: RagCase): Promise<void>;
   listSessionsByProfileId(
     profileId: string,
     businessRequestId?: string,
@@ -93,10 +108,21 @@ export interface DiagnosticRepository {
   appendTurn(input: CreateDiagnosticTurnRecordInput): Promise<DiagnosticTurnRecord>;
 }
 
+function projectEngineState(state: DiagnosticEngineInternalState) {
+  return {
+    detectedPains: state.detectedPains ?? [],
+    focusedPainId: state.focusedPainId ?? null,
+    deferredRequestIds: state.deferredRequestIds ?? [],
+    ragRetrieval: state.ragRetrieval,
+    expertReview: state.expertReview ?? null,
+  };
+}
+
 export function toPublicDiagnosticSession(session: StoredDiagnosticSession): DiagnosticSession {
-  const { engineState: _internal, ...publicSession } = session;
+  const { engineState, ...publicSession } = session;
   return {
     ...publicSession,
+    ...projectEngineState(engineState),
     // Enforce strict confirmation gate invariant on serialization as well
     result: publicSession.status === 'completed' ? publicSession.result : null,
   };
@@ -142,6 +168,7 @@ function mapSessionRow(
     problemProposal: row.problemProposal ?? null,
     result: row.status === 'completed' ? (row.result ?? null) : null,
     engineState: row.engineState,
+    ...projectEngineState(row.engineState),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -156,6 +183,7 @@ function toSummary(
     | 'rawQuery'
     | 'status'
     | 'sufficiencyScore'
+    | 'engineState'
     | 'classification'
     | 'result'
     | 'createdAt'
@@ -172,6 +200,8 @@ function toSummary(
     status: session.status,
     sufficiencyScore: session.sufficiencyScore,
     turnsCount,
+    ragCoverage: session.engineState.ragRetrieval?.coverage,
+    expertReviewStatus: session.engineState.expertReview?.status ?? null,
     businessFunctionL0: session.classification.businessFunctionL0,
     processFamilyL1: session.classification.processFamilyL1,
     confirmedProblem: completedResult?.taskCard.confirmedProblem ?? null,
@@ -183,6 +213,21 @@ function toSummary(
 }
 
 export class DrizzleDiagnosticRepository implements DiagnosticRepository {
+  async searchRagCases(query: string): Promise<RagCaseMatch[]> {
+    const embedding = computeDeterministicRagEmbedding(query);
+    const rows = await getDb()
+      .select()
+      .from(diagnosticRagCases)
+      .orderBy(cosineDistance(diagnosticRagCases.embedding, embedding), diagnosticRagCases.id)
+      .limit(24);
+    if (!rows.length) await seedDiagnosticRagCases(getDb());
+    return rankRagCases(query, rows.length ? rows : RAG_SEED_CASES, embedding);
+  }
+
+  async insertRagCase(item: RagCase): Promise<void> {
+    await getDb().insert(diagnosticRagCases).values(item).onConflictDoNothing();
+  }
+
   async listSessionsByProfileId(
     profileId: string,
     businessRequestId?: string,
@@ -325,7 +370,22 @@ export class DrizzleDiagnosticRepository implements DiagnosticRepository {
 export class InMemoryDiagnosticRepository implements DiagnosticRepository {
   private readonly sessionsById = new Map<string, StoredDiagnosticSession>();
 
+  private ragCases = new Map(RAG_SEED_CASES.map((item) => [item.id, item]));
+
+  async searchRagCases(query: string): Promise<RagCaseMatch[]> {
+    return rankRagCases(
+      query,
+      [...this.ragCases.values()],
+      computeDeterministicRagEmbedding(query),
+    );
+  }
+
+  async insertRagCase(item: RagCase): Promise<void> {
+    this.ragCases.set(item.id, item);
+  }
+
   reset(): void {
+    this.ragCases = new Map(RAG_SEED_CASES.map((item) => [item.id, item]));
     this.sessionsById.clear();
   }
 

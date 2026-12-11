@@ -445,6 +445,14 @@ export function CustomerGuestFlow({
       aria-label="Онбординг заказчика"
       className="space-y-5 rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-slate-200 sm:p-5"
     >
+      <ol aria-label="Этапы обращения" className="flex flex-wrap gap-2 text-xs text-slate-300">
+        <li aria-current={stage === 'step1' ? 'step' : undefined}>1. Запрос</li>
+        <li aria-current={stage !== 'step1' ? 'step' : undefined}>
+          → 2. Регистрация (параллельно сбор контекста)
+        </li>
+        <li>→ 3. Общение</li>
+        <li>→ 4. Утверждение ТЗ / 4.1 Тех. эксперт</li>
+      </ol>
       {stage === 'step1' ? (
         <form onSubmit={handleStep1Submit} className="space-y-4">
           <header className="space-y-1 border-b border-slate-800 pb-3">

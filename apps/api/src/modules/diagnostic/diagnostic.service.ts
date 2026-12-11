@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
 import {
+  createDeferredDiagnosticRequest,
   type DiagnosticProfileDocument,
   ensureDiagnosticBusinessRequest,
   getCustomerWorkspaceForDiagnostic,
@@ -11,12 +13,18 @@ import {
 import type {
   ConfirmDiagnosticProblemRequest,
   DiagnosticSession,
+  FocusMixedPainRequest,
   ListDiagnosticSessionsResponse,
+  RequestExpertReviewInput,
+  ResolveExpertReviewInput,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
+  UpdateDiagnosticCustomerNoteRequest,
 } from '@app/shared';
+import { SOLUTION_APPROACH_LABELS } from '@app/shared';
 import {
   buildDiagnosticRequestSyncSummary,
+  type DiagnosticEngineInternalState,
   initializeDiagnosticSession,
   processDiagnosticAnswer,
   processDiagnosticConfirmation,
@@ -26,6 +34,30 @@ import {
   type StoredDiagnosticSession,
   toPublicDiagnosticSession,
 } from './diagnostic.repository';
+import { approachNeedsAi, approvedRagCase, describeRetrieval } from './knowledge-base/rag-cases';
+
+function focusedQuery(session: StoredDiagnosticSession): string {
+  const state = session.engineState;
+  return (
+    state.detectedPains?.find((pain) => pain.id === state.focusedPainId)?.fragment ??
+    session.rawQuery
+  );
+}
+
+async function retrieveCases(query: string, state?: DiagnosticEngineInternalState) {
+  const slots = state?.slotValues;
+  // Use diagnostic evidence, never generated question labels or customer notes.
+  const format = slots?.document_format_type;
+  const hints = [
+    format === 'unstructured_scans_pdf' ? 'сканы PDF' : '',
+    format === 'structured_xml_excel' ? 'XML ЭДО' : '',
+    slots?.qa_checklist_exists === 'no' ? 'без регламента и чек-листа' : '',
+    slots?.growth_bottleneck_description,
+  ].filter(Boolean);
+  return describeRetrieval(
+    await getDiagnosticRepository().searchRagCases([query, ...hints].join(' ')),
+  );
+}
 
 function sessionNotFoundError(): AppError {
   return new AppError('DIAGNOSTIC_SESSION_NOT_FOUND', 'Сессия диагностики не найдена', 404);
@@ -108,6 +140,7 @@ export async function startMyDiagnosticSession(
   });
 
   const snapshot = await initializeDiagnosticSession({
+    ragRetrieval: await retrieveCases(input.rawQuery),
     profile: workspace.profile,
     systems: workspace.systems,
     documents: attachedDocuments,
@@ -184,29 +217,19 @@ export async function submitMyDiagnosticAnswer(
   const newlyAttachedDocuments = await resolveSelectedProfileDocuments(user.id, input.documentIds);
 
   const processed = await processDiagnosticAnswer({
-    current: {
-      kbVersion: session.kbVersion,
-      status: session.status,
-      sufficiencyScore: session.sufficiencyScore,
-      prepopulatedSlotKeys: session.prepopulatedSlotKeys,
-      classification: session.classification,
-      activeScenarios: session.activeScenarios,
-      symptoms: session.symptoms,
-      facts: session.facts,
-      hypotheses: session.hypotheses,
-      currentQuestion: session.currentQuestion,
-      problemProposal: session.problemProposal,
-      result: session.result,
-      engineState: session.engineState,
-    },
+    current: session,
     requestType: session.requestType,
-    rawQuery: session.rawQuery,
+    rawQuery: focusedQuery(session),
     profile: workspace.profile,
     answer: input,
     newlyAttachedDocuments,
-    turnsCount: session.turns.length,
+    turnsCount: session.turns.length - (session.engineState.focusTurnOffset ?? 0),
   });
 
+  processed.snapshot.engineState.ragRetrieval = await retrieveCases(
+    focusedQuery(session),
+    processed.snapshot.engineState,
+  );
   const repository = getDiagnosticRepository();
   const activeQuestion = session.currentQuestion;
   if (!activeQuestion) {
@@ -276,42 +299,21 @@ export async function confirmMyDiagnosticProblem(
   const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
 
   const nextSnapshot = await processDiagnosticConfirmation({
-    current: {
-      kbVersion: session.kbVersion,
-      status: session.status,
-      sufficiencyScore: session.sufficiencyScore,
-      prepopulatedSlotKeys: session.prepopulatedSlotKeys,
-      classification: session.classification,
-      activeScenarios: session.activeScenarios,
-      symptoms: session.symptoms,
-      facts: session.facts,
-      hypotheses: session.hypotheses,
-      currentQuestion: session.currentQuestion,
-      problemProposal: session.problemProposal,
-      result: session.result,
-      engineState: session.engineState,
-    },
+    current: session,
     requestType: session.requestType,
-    rawQuery: session.rawQuery,
+    rawQuery: focusedQuery(session),
     profile: workspace.profile,
     decision: input.decision,
     correctionNote: input.correctionNote,
-    turnsCount: session.turns.length,
+    customerNote: input.customerNote,
+    turnsCount: session.turns.length - (session.engineState.focusTurnOffset ?? 0),
   });
 
-  const updated = await getDiagnosticRepository().updateSession(session.id, {
-    status: nextSnapshot.status,
-    sufficiencyScore: nextSnapshot.sufficiencyScore,
-    classification: nextSnapshot.classification,
-    activeScenarios: nextSnapshot.activeScenarios,
-    symptoms: nextSnapshot.symptoms,
-    facts: nextSnapshot.facts,
-    hypotheses: nextSnapshot.hypotheses,
-    currentQuestion: nextSnapshot.currentQuestion,
-    problemProposal: nextSnapshot.problemProposal,
-    result: nextSnapshot.status === 'completed' ? nextSnapshot.result : null,
-    engineState: nextSnapshot.engineState,
-  });
+  nextSnapshot.engineState.ragRetrieval = await retrieveCases(
+    focusedQuery(session),
+    nextSnapshot.engineState,
+  );
+  const updated = await getDiagnosticRepository().updateSession(session.id, nextSnapshot);
 
   if (input.decision === 'correct') {
     await syncDiagnosticOutcomeToBusinessProfile({
@@ -370,5 +372,201 @@ export async function confirmMyDiagnosticProblem(
   });
 
   recordDomainEvent('diagnostic', 'confirm_problem', 'confirmed');
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function focusMyDiagnosticPain(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: FocusMixedPainRequest,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const state = session.engineState;
+  const pain = state.detectedPains?.find((item) => item.id === input.primaryPainId);
+  if (!pain) throw new AppError('VALIDATION_ERROR', 'Выберите одну из выявленных проблем', 400);
+  if (session.status === 'completed') {
+    throw new AppError('INVALID_SESSION_STATE', 'Диагностика уже завершена', 409);
+  }
+
+  const snapshot =
+    state.focusedPainId === pain.id
+      ? null
+      : await initializeDiagnosticSession({
+          profile: workspace.profile,
+          systems: workspace.systems,
+          documents: await resolveSelectedProfileDocuments(user.id, session.attachedDocumentIds),
+          requestType: session.requestType,
+          rawQuery: pain.fragment,
+          websiteUrl: session.websiteUrl,
+          focus: pain,
+          ragRetrieval: await retrieveCases(pain.fragment),
+        });
+  const next = snapshot?.engineState ?? state;
+  if (snapshot) {
+    next.detectedPains = state.detectedPains;
+    next.deferredRequestIds = state.deferredRequestIds;
+    next.customerNote = state.customerNote;
+    next.focusTurnOffset = session.turns.length;
+  }
+  if (input.saveOthersAsDraftRequests && !next.deferredRequestIds.length) {
+    for (const other of state.detectedPains) {
+      if (other.id === pain.id) continue;
+      const draft = await createDeferredDiagnosticRequest({
+        userId: user.id,
+        profileId: workspace.profile.id,
+        requestType: session.requestType,
+        rawQuery: other.fragment,
+      });
+      next.deferredRequestIds.push(draft.id);
+    }
+  }
+  const updated = await getDiagnosticRepository().updateSession(
+    session.id,
+    snapshot ?? { engineState: next },
+  );
+  recordDomainEvent('diagnostic', 'focus_pain', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function updateMyDiagnosticNote(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: UpdateDiagnosticCustomerNoteRequest,
+): Promise<DiagnosticSession> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const customerNote = input.customerNote.trim() || null;
+  const updated = await getDiagnosticRepository().updateSession(session.id, {
+    engineState: { ...session.engineState, customerNote },
+    result: session.result ? { ...session.result, customerNote } : null,
+  });
+  recordDomainEvent('diagnostic', 'update_note', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function requestMyExpertReview(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: RequestExpertReviewInput,
+): Promise<DiagnosticSession> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  if (session.status === 'questioning') {
+    throw new AppError('INVALID_SESSION_STATE', 'Сначала завершите диагностику проблемы', 409);
+  }
+  const state = session.engineState;
+  state.ragRetrieval ??= await retrieveCases(focusedQuery(session), state);
+  const triggerReason =
+    input.triggerReason ??
+    (state.ragRetrieval.coverage === 'none'
+      ? 'out_of_rag'
+      : state.proposalRevision >= 3
+        ? 'multiple_corrections'
+        : session.result?.aiAssessment.estimatedComplexity === 'high'
+          ? 'high_complexity'
+          : 'manual');
+  state.expertReview = {
+    status: 'pending',
+    triggerReason,
+    depositModel: 'refundable_escrow_credit',
+    depositAmountRub: 5000,
+    customerComment: input.customerComment?.trim() || null,
+    expertName: null,
+    expertConclusion: null,
+    recommendedApproachOverride: null,
+    addedToRagCaseId: null,
+    requestedAt: new Date().toISOString(),
+    resolvedAt: null,
+  };
+  const updated = await getDiagnosticRepository().updateSession(session.id, { engineState: state });
+  recordDomainEvent('diagnostic', 'request_expert_review', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function resolveMyExpertReview(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: ResolveExpertReviewInput,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const review = session.engineState.expertReview;
+  if (!review || session.status === 'questioning') {
+    throw new AppError('INVALID_SESSION_STATE', 'Проверка экспертом не запрошена', 409);
+  }
+  if (review.status === 'approved_by_expert') return toPublicDiagnosticSession(session);
+
+  const query = focusedQuery(session);
+  const snapshot =
+    session.status === 'awaiting_confirmation'
+      ? await processDiagnosticConfirmation({
+          current: session,
+          requestType: session.requestType,
+          rawQuery: query,
+          profile: workspace.profile,
+          decision: 'confirm',
+          turnsCount: session.turns.length - (session.engineState.focusTurnOffset ?? 0),
+        })
+      : null;
+  const result = snapshot?.result ?? session.result;
+  if (!result) throw new AppError('INVALID_SESSION_STATE', 'Не сформировано ТЗ', 409);
+  const state = snapshot?.engineState ?? session.engineState;
+  if (input.customerNote !== undefined) {
+    state.customerNote = input.customerNote.trim() || null;
+    result.customerNote = state.customerNote;
+  }
+  const assessment = result.aiAssessment;
+  const approach = input.recommendedApproachOverride ?? assessment.recommendedApproach;
+  const conclusion =
+    input.expertConclusion?.trim() ||
+    `Проверено ТЗ по процессу «${result.taskCard.affectedProcesses[1] ?? result.taskCard.confirmedProblem}». Рекомендуется: ${SOLUTION_APPROACH_LABELS[approach]}. До масштабирования согласовать метрики пилота, права доступа и порядок обработки исключений.`;
+  if (input.recommendedApproachOverride) {
+    assessment.recommendedApproach = approach;
+    assessment.isAiNeeded = approachNeedsAi(approach);
+    assessment.aiSuitabilityVerdict = assessment.isAiNeeded ? 'recommended' : 'not_needed';
+    assessment.secondaryApproaches = assessment.secondaryApproaches.filter(
+      (other) => other !== approach,
+    );
+    assessment.rationale = conclusion;
+    assessment.suggestedNextStep =
+      'Проверить согласованный с экспертом подход на пилотном участке.';
+  }
+  state.expertReview = {
+    ...review,
+    status: 'approved_by_expert',
+    expertName: input.expertName ?? 'Дежурный тех. архитектор платформы',
+    expertConclusion: conclusion,
+    recommendedApproachOverride: input.recommendedApproachOverride ?? null,
+    resolvedAt: new Date().toISOString(),
+  };
+  const repository = getDiagnosticRepository();
+  state.ragRetrieval = await retrieveCases(query, state);
+  if (state.ragRetrieval.coverage === 'none') {
+    const item = approvedRagCase(`expert-${randomUUID()}`, result);
+    await repository.insertRagCase(item);
+    state.expertReview.addedToRagCaseId = item.id;
+    state.ragRetrieval = await retrieveCases(query, state);
+  }
+  const updated = await repository.updateSession(session.id, {
+    ...snapshot,
+    engineState: state,
+    result,
+  });
+  await syncDiagnosticOutcomeToBusinessProfile({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    businessRequestId: session.businessRequestId,
+    actionType: 'diagnostic_completed',
+    summary: `Технический эксперт согласовал ТЗ. Подход: ${SOLUTION_APPROACH_LABELS[approach]}`,
+    payload: {
+      sessionId,
+      expertReviewStatus: state.expertReview.status,
+      recommendedApproach: approach,
+      addedToRagCaseId: state.expertReview.addedToRagCaseId,
+    },
+    requestPatch: { status: 'solution_matched', ...buildDiagnosticRequestSyncSummary(result) },
+  });
+  recordDomainEvent('diagnostic', 'resolve_expert_review', 'ok');
   return toPublicDiagnosticSession(updated);
 }

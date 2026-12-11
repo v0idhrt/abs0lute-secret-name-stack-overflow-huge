@@ -24,18 +24,12 @@ import {
 import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { DiagnosticWorkspacePanel } from '@/features/diagnostic';
 import {
-  getOnboardingDraft,
-  getPendingOnboardingFile,
-  setPendingOnboardingFile,
-} from './onboarding-draft-storage';
-import {
   downloadBusinessDocument,
   formatFileSize,
-  useCompleteCustomerOnboarding,
   useCreateBusinessRequest,
+  useCustomerPipeline,
   useDeleteBusinessDocument,
   useEnrichBusinessProfile,
-  useMyBusinessWorkspace,
   useUpdateAdaptiveContext,
   useUploadBusinessDocument,
   useVerifyBusinessProfile,
@@ -569,6 +563,7 @@ interface WorkspaceProfileViewProps {
   systems: BusinessSystem[];
   documents: BusinessDocument[];
   requests: BusinessRequest[];
+  pipeline: ReturnType<typeof useCustomerPipeline>['pipeline'];
   initialDocumentError?: string | null;
   onLogout: () => void;
 }
@@ -581,6 +576,7 @@ function WorkspaceProfileView({
   systems,
   documents,
   requests,
+  pipeline,
   initialDocumentError = null,
   onLogout,
 }: WorkspaceProfileViewProps) {
@@ -864,8 +860,86 @@ function WorkspaceProfileView({
     }
   };
 
+  const { isFocusedPipelineMode, togglePipelineMode } = pipeline;
+  const pipelineControls = (
+    <div className="flex flex-wrap items-center gap-2">
+      <strong>
+        {isFocusedPipelineMode
+          ? 'Фокус на диагностике и ТЗ'
+          : 'Полный профиль компании и документы (S3)'}
+      </strong>
+      <button
+        type="button"
+        onClick={togglePipelineMode}
+        className="rounded border border-slate-600 px-3 py-1.5 hover:bg-slate-800"
+      >
+        {isFocusedPipelineMode
+          ? 'Открыть полный профиль компании и документы (S3)'
+          : 'Сфокусироваться только на воронке диагностики'}
+      </button>
+      {isFocusedPipelineMode && (
+        <button type="button" onClick={onLogout} className="ml-auto underline">
+          Выйти
+        </button>
+      )}
+    </div>
+  );
+  const diagnosticPipeline = (
+    <div className="space-y-3">
+      <header className="space-y-3 text-xs text-slate-300">
+        <ol aria-label="Этапы обращения" className="flex flex-wrap gap-2">
+          <li>1. Запрос</li>
+          <li>2. Регистрация + параллельный Deep-Search</li>
+          <li>3. Общение</li>
+          <li>4. Утв. ТЗ / 4.1 Тех. эксперт</li>
+          <li className="text-slate-400">5. Подбор исполнителей (скоро)</li>
+        </ol>
+        {!isFocusedPipelineMode && pipelineControls}
+      </header>
+      {isFocusedPipelineMode && (
+        <section
+          aria-label="Параллельно собранный контекст компании (Deep-Search)"
+          className="space-y-2 rounded border border-slate-700 p-3 text-xs text-slate-300"
+        >
+          <h2 className="font-medium text-slate-100">
+            Параллельно собранный контекст компании (Deep-Search)
+          </h2>
+          <div className="flex flex-wrap items-center gap-3 wrap-anywhere">
+            <strong>{profile.companyName}</strong>
+            <span>{profile.industry.value}</span>
+            <span>{profile.geography.value}</span>
+            <span>{profile.website}</span>
+            {documents.map((doc) => (
+              <span key={doc.id} className="rounded border border-slate-600 px-2 py-1">
+                {doc.originalName}
+              </span>
+            ))}
+          </div>
+          {pipelineControls}
+          {documentError && <p role="alert">{documentError}</p>}
+        </section>
+      )}
+      <div ref={diagnosticSectionRef}>
+        <DiagnosticWorkspacePanel
+          token={token}
+          initialActiveSessionId={pipeline.initialActiveSessionId}
+          profile={profile}
+          requests={requests}
+          documents={documents}
+          selectedRequest={selectedDiagnosticRequest}
+          onClearSelectedRequest={() => setSelectedDiagnosticRequest(null)}
+        />
+      </div>
+    </div>
+  );
+
+  if (isFocusedPipelineMode) {
+    return <div className="space-y-5">{diagnosticPipeline}</div>;
+  }
+
   return (
     <div className="space-y-5">
+      {diagnosticPipeline}
       {actionError && (
         <p
           role="alert"
@@ -1266,18 +1340,6 @@ function WorkspaceProfileView({
         </div>
       </section>
 
-      {/* Block 3.5: AI Diagnostic Engine Workspace */}
-      <div ref={diagnosticSectionRef}>
-        <DiagnosticWorkspacePanel
-          token={token}
-          profile={profile}
-          requests={requests}
-          documents={documents}
-          selectedRequest={selectedDiagnosticRequest}
-          onClearSelectedRequest={() => setSelectedDiagnosticRequest(null)}
-        />
-      </div>
-
       {/* Block 4: Business Documents & ТЗ (S3 Storage) */}
       <section
         aria-label="Документы и ТЗ (S3-хранилище)"
@@ -1447,77 +1509,13 @@ export function CustomerBusinessWorkspace({
   token,
   onLogout,
 }: CustomerBusinessWorkspaceProps) {
-  const workspaceQuery = useMyBusinessWorkspace(token);
-  const completeOnboardingMutation = useCompleteCustomerOnboarding(token);
-  const uploadDocumentMutation = useUploadBusinessDocument(token);
-  const hasClaimedDraftRef = useRef(false);
-  const [autoUploadError, setAutoUploadError] = useState<string | null>(null);
-
-  const { mutate: completeOnboardingMutate } = completeOnboardingMutation;
-  const { mutate: uploadDocumentMutate } = uploadDocumentMutation;
-
-  useEffect(() => {
-    if (!workspaceQuery.isSuccess || hasClaimedDraftRef.current) {
-      return;
-    }
-
-    const draft = getOnboardingDraft();
-    if (!draft) {
-      return;
-    }
-
-    hasClaimedDraftRef.current = true;
-    const pendingFile = getPendingOnboardingFile();
-    const trimmedCompanyName = draft.companyName.trim();
-    const trimmedInn = draft.inn.trim();
-    const parsedInn = trimmedInn.length > 0 ? parseRussianInn(trimmedInn) : null;
-    const trimmedWebsite = draft.website.trim();
-    const trimmedInitialQuery = draft.initialQuery.trim();
-
-    completeOnboardingMutate(
-      {
-        customerTrack: draft.customerTrack,
-        companyName:
-          trimmedCompanyName.length >= 2 ? trimmedCompanyName : user.customerProfile.companyName,
-        ...(parsedInn?.valid ? { inn: parsedInn.normalized } : {}),
-        ...(trimmedWebsite.length > 0 ? { website: trimmedWebsite } : {}),
-        ...(trimmedInitialQuery.length > 0 ? { initialQuery: trimmedInitialQuery } : {}),
-        requestType: draft.requestType,
-      },
-      {
-        onSuccess: (completedWorkspace) => {
-          if (!pendingFile) {
-            return;
-          }
-
-          setPendingOnboardingFile(null);
-          setAutoUploadError(null);
-          const firstRequestId = completedWorkspace.requests[0]?.id;
-          uploadDocumentMutate(
-            {
-              file: pendingFile,
-              kind: 'technical_spec',
-              ...(firstRequestId ? { businessRequestId: firstRequestId } : {}),
-            },
-            {
-              onError: (error) => {
-                setAutoUploadError(
-                  `Не удалось автоматически загрузить файл ТЗ в S3: ${toErrorMessage(error)}`,
-                );
-              },
-            },
-          );
-        },
-      },
-    );
-  }, [
-    workspaceQuery.isSuccess,
-    completeOnboardingMutate,
-    uploadDocumentMutate,
-    user.customerProfile.companyName,
-  ]);
-
-  const hasPendingDraft = !hasClaimedDraftRef.current && getOnboardingDraft() !== null;
+  const {
+    workspaceQuery,
+    completeOnboardingMutation,
+    isProcessingDraft,
+    autoUploadError,
+    pipeline,
+  } = useCustomerPipeline(token, user.customerProfile.companyName);
 
   if (workspaceQuery.isLoading) {
     return (
@@ -1559,13 +1557,13 @@ export function CustomerBusinessWorkspace({
     );
   }
 
-  if (completeOnboardingMutation.isPending || hasPendingDraft) {
+  if (completeOnboardingMutation.isPending || isProcessingDraft) {
     return (
       <section
         aria-busy="true"
         className="rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-sm text-slate-300"
       >
-        Выполняется автосбор профиля компании (Deep-Search)...
+        Собираем контекст компании (Deep-Search) и готовим диагностику…
       </section>
     );
   }
@@ -1598,6 +1596,7 @@ export function CustomerBusinessWorkspace({
       systems={workspace.systems}
       documents={workspace.documents ?? []}
       requests={workspace.requests}
+      pipeline={pipeline}
       initialDocumentError={autoUploadError}
       onLogout={onLogout}
     />

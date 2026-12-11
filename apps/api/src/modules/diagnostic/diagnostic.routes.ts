@@ -3,17 +3,25 @@ import {
   ApiErrorSchema,
   ConfirmDiagnosticProblemRequestSchema,
   DiagnosticSessionSchema,
+  FocusMixedPainRequestSchema,
   ListDiagnosticSessionsResponseSchema,
+  RequestExpertReviewInputSchema,
+  ResolveExpertReviewInputSchema,
   StartDiagnosticSessionRequestSchema,
   SubmitDiagnosticAnswerRequestSchema,
+  UpdateDiagnosticCustomerNoteRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
   confirmMyDiagnosticProblem,
+  focusMyDiagnosticPain,
   getMyDiagnosticSession,
   listMyDiagnosticSessions,
+  requestMyExpertReview,
+  resolveMyExpertReview,
   startMyDiagnosticSession,
   submitMyDiagnosticAnswer,
+  updateMyDiagnosticNote,
 } from './diagnostic.service';
 
 const SessionIdParamSchema = z.object({
@@ -215,7 +223,7 @@ const confirmProblemRoute = createRoute({
       },
     },
     400: {
-      description: 'Invalid confirmation payload or missing correctionNote',
+      description: 'Invalid session request payload',
       content: { 'application/json': { schema: ApiErrorSchema } },
     },
     401: {
@@ -223,7 +231,7 @@ const confirmProblemRoute = createRoute({
       content: { 'application/json': { schema: ApiErrorSchema } },
     },
     403: {
-      description: 'Only customer accounts may confirm diagnostic problems',
+      description: 'Only customer accounts may change diagnostic sessions',
       content: { 'application/json': { schema: ApiErrorSchema } },
     },
     404: {
@@ -236,6 +244,21 @@ const confirmProblemRoute = createRoute({
     },
   },
 });
+
+const sessionResponses = {
+  200: {
+    description: 'Updated diagnostic session',
+    content: { 'application/json': { schema: DiagnosticSessionSchema } },
+  },
+  400: confirmProblemRoute.responses[400],
+  401: confirmProblemRoute.responses[401],
+  403: confirmProblemRoute.responses[403],
+  404: confirmProblemRoute.responses[404],
+  409: {
+    description: 'Invalid session state',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+};
 
 export const diagnosticRoutes = new OpenAPIHono({
   defaultHook: (result, c) => {
@@ -307,4 +330,100 @@ export const diagnosticRoutes = new OpenAPIHono({
       c.req.valid('json'),
     );
     return c.json(updated, 200);
-  });
+  })
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/focus-pain',
+      tags: ['Diagnostic'],
+      summary: 'Choose the primary problem and defer other requests',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          content: { 'application/json': { schema: FocusMixedPainRequestSchema } },
+          required: true,
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) => {
+      const updated = await focusMyDiagnosticPain(
+        c.req.header('authorization'),
+        c.req.valid('param').sessionId,
+        c.req.valid('json'),
+      );
+      return c.json(updated, 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'patch',
+      path: '/sessions/{sessionId}/note',
+      tags: ['Diagnostic'],
+      summary: 'Update or clear the customer note',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          content: { 'application/json': { schema: UpdateDiagnosticCustomerNoteRequestSchema } },
+          required: true,
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) => {
+      const updated = await updateMyDiagnosticNote(
+        c.req.header('authorization'),
+        c.req.valid('param').sessionId,
+        c.req.valid('json'),
+      );
+      return c.json(updated, 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/expert-review',
+      tags: ['Diagnostic'],
+      summary: 'Request technical review of the proposal or task card',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          content: { 'application/json': { schema: RequestExpertReviewInputSchema } },
+          required: true,
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) => {
+      const updated = await requestMyExpertReview(
+        c.req.header('authorization'),
+        c.req.valid('param').sessionId,
+        c.req.valid('json'),
+      );
+      return c.json(updated, 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/expert-review/resolve',
+      tags: ['Diagnostic'],
+      summary: 'Approve the task card after technical review',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          content: { 'application/json': { schema: ResolveExpertReviewInputSchema } },
+          required: true,
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) => {
+      const updated = await resolveMyExpertReview(
+        c.req.header('authorization'),
+        c.req.valid('param').sessionId,
+        c.req.valid('json'),
+      );
+      return c.json(updated, 200);
+    },
+  );

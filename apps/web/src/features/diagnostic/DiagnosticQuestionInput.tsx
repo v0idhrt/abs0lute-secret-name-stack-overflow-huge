@@ -1,5 +1,6 @@
 import {
   type BusinessDocument,
+  DIAGNOSTIC_QUESTION_PHASE_LABELS,
   type DiagnosticAnswerFormat,
   type DiagnosticQuestion,
   SUPPORTED_DOCUMENT_ACCEPT,
@@ -318,6 +319,11 @@ export function DiagnosticQuestionInput({
           <span className="rounded border border-slate-600 bg-slate-800 px-2 py-0.5 font-mono text-slate-200">
             Вопрос #{stepNumber}
           </span>
+          {question.phase && (
+            <span className="rounded border border-slate-600 px-2 py-0.5 text-slate-200">
+              {DIAGNOSTIC_QUESTION_PHASE_LABELS[question.phase]}
+            </span>
+          )}
           <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
             {ANSWER_FORMAT_LABELS[question.answerFormat]}
           </span>

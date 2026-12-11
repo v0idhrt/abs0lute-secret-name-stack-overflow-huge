@@ -9,13 +9,20 @@ import {
   type DeleteBusinessDocumentResponse,
   type EnrichBusinessProfileRequest,
   MAX_BUSINESS_DOCUMENT_BYTES,
+  parseRussianInn,
   SUPPORTED_DOCUMENT_EXTENSIONS,
   type UpsertAdaptiveContextRequest,
   type VerifyBusinessProfileFieldsRequest,
 } from '@app/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/core/api-client';
-import { clearOnboardingDraft } from './onboarding-draft-storage';
+import { useStartDiagnosticSession } from '@/features/diagnostic';
+import {
+  clearOnboardingDraft,
+  getOnboardingDraft,
+  getPendingOnboardingFile,
+} from './onboarding-draft-storage';
 
 export interface UploadBusinessDocumentInput {
   file: File;
@@ -358,4 +365,80 @@ export async function downloadBusinessDocument(
   }
 
   return { blob, filename };
+}
+
+export function useCustomerPipeline(token: string, fallbackCompanyName: string) {
+  const workspaceQuery = useMyBusinessWorkspace(token);
+  const completeOnboardingMutation = useCompleteCustomerOnboarding(token);
+  const { mutate: complete } = completeOnboardingMutation;
+  const { mutateAsync: upload } = useUploadBusinessDocument(token);
+  const { mutateAsync: start } = useStartDiagnosticSession(token);
+  const [draft] = useState(getOnboardingDraft);
+  const claimed = useRef(false);
+  const [isProcessingDraft, setProcessingDraft] = useState(Boolean(draft));
+  const [isFocusedPipelineMode, setFocused] = useState(Boolean(draft));
+  const [initialActiveSessionId, setInitialActiveSessionId] = useState<string | null>(null);
+  const [autoUploadError, setAutoUploadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!workspaceQuery.isSuccess || !draft || claimed.current) return;
+    claimed.current = true;
+    const pendingFile = getPendingOnboardingFile();
+    const companyName = draft.companyName.trim();
+    const inn = draft.inn.trim() ? parseRussianInn(draft.inn.trim()) : null;
+    const website = draft.website.trim();
+    const rawQuery = draft.initialQuery.trim();
+    complete(
+      {
+        customerTrack: draft.customerTrack,
+        companyName: companyName.length >= 2 ? companyName : fallbackCompanyName,
+        ...(inn?.valid ? { inn: inn.normalized } : {}),
+        ...(website ? { website } : {}),
+        ...(rawQuery ? { initialQuery: rawQuery } : {}),
+        requestType: draft.requestType,
+      },
+      {
+        onError: () => setProcessingDraft(false),
+        onSuccess: async (workspace) => {
+          const firstRequestId = workspace.requests[0]?.id;
+          const request = firstRequestId ? { businessRequestId: firstRequestId } : {};
+          let uploadedDoc: BusinessDocument | undefined;
+          if (pendingFile) {
+            try {
+              uploadedDoc = await upload({ file: pendingFile, kind: 'technical_spec', ...request });
+            } catch (error) {
+              setAutoUploadError(
+                `Не удалось автоматически загрузить файл ТЗ в S3: ${error instanceof Error ? error.message : 'Ошибка загрузки'}`,
+              );
+            }
+          }
+
+          if (rawQuery.length >= 5) {
+            // A failed automatic start leaves the regular start form available.
+            const session = await start({
+              ...request,
+              requestType: draft.requestType,
+              rawQuery,
+              ...(website ? { websiteUrl: website } : {}),
+              ...(uploadedDoc ? { documentIds: [uploadedDoc.id] } : {}),
+            }).catch(() => null);
+            setInitialActiveSessionId(session?.id ?? null);
+          }
+          setProcessingDraft(false);
+        },
+      },
+    );
+  }, [workspaceQuery.isSuccess, draft, fallbackCompanyName, complete, upload, start]);
+
+  return {
+    workspaceQuery,
+    completeOnboardingMutation,
+    isProcessingDraft,
+    autoUploadError,
+    pipeline: {
+      initialActiveSessionId,
+      isFocusedPipelineMode,
+      togglePipelineMode: () => setFocused((value) => !value),
+    },
+  };
 }

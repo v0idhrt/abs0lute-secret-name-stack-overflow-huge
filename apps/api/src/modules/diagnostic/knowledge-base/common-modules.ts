@@ -29,6 +29,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_scale_employees',
         slotKey: 'scale_employee_range',
+        phase: 'enrichment',
         moduleId: 'module_scale_and_volume',
         title: 'Какой текущий масштаб компании по числу сотрудников?',
         rationale:
@@ -51,6 +52,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_process_volume',
         slotKey: 'process_volume',
+        phase: 'knockout',
         moduleId: 'module_scale_and_volume',
         title:
           'Сколько операций (заявок, тикетов, документов или заказов) проходит через процесс в неделю?',
@@ -81,6 +83,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_it_systems',
         slotKey: 'current_it_systems',
+        phase: 'enrichment',
         moduleId: 'module_it_landscape',
         title: 'Какие ИТ-системы и каналы уже участвуют в этом процессе?',
         rationale:
@@ -105,6 +108,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_integration_gap',
         slotKey: 'system_integration_gap',
+        phase: 'knockout',
         moduleId: 'module_it_landscape',
         title:
           'Приходится ли сотрудникам вручную переносить данные между системами (копировать из чатов/почты/файлов в CRM, 1С или таблицы)?',
@@ -129,6 +133,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_target_kpi',
         slotKey: 'target_kpi_goal',
+        phase: 'enrichment',
         moduleId: 'module_constraints_and_kpi',
         title: 'Какой главный измеримый результат важнее всего получить в первую очередь?',
         rationale:
@@ -164,6 +169,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_constraints',
         slotKey: 'implementation_constraints',
+        phase: 'enrichment',
         moduleId: 'module_constraints_and_kpi',
         title: 'Какие ограничения важно учесть при выборе решения?',
         rationale:
@@ -188,6 +194,7 @@ export const COMMON_DIAGNOSTIC_MODULES: ReadonlyArray<DiagnosticCommonModule> = 
       {
         id: 'q_mod_spec_upload',
         slotKey: 'supporting_spec_upload',
+        phase: 'enrichment',
         moduleId: 'module_constraints_and_kpi',
         title:
           'Если у вас есть ТЗ, регламент, шаблон документа или выгрузка — прикрепите файл для уточнения контекста (можно пропустить)',

@@ -451,6 +451,9 @@ describe('CustomerOnboarding', () => {
 
     expect(await screen.findByText('Логистика и складской учёт')).toBeInTheDocument();
     expect(await screen.findByText('tz-logistics.txt')).toBeInTheDocument();
+    // The diagnostic endpoint returns 404 here. Manual start remains available.
+    expect(screen.getByRole('button', { name: 'Запустить AI-диагностику' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     expect(capturedAuthHeader).toBe('Bearer customer-onboarding-jwt-token');
     expect(capturedOnboardingPayload).toEqual({

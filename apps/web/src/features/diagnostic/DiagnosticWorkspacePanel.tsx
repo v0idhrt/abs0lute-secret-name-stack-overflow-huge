@@ -2,6 +2,7 @@ import {
   type BusinessDocument,
   type BusinessProfile,
   type BusinessRequest,
+  type ConfirmDiagnosticProblemRequest,
   CUSTOMER_TRACK_OPTIONS,
   DIAGNOSTIC_FUNCTION_L0_LABELS,
   DIAGNOSTIC_HYPOTHESIS_CONFIDENCE_LABELS,
@@ -16,10 +17,17 @@ import {
 } from '@app/shared';
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { formatFileSize } from '@/features/customer-onboarding';
+import {
+  CustomerNoteEditor,
+  ExpertReviewSection,
+  MixedPains,
+  RagPrecedents,
+} from './DiagnosticPipeline';
 import { DiagnosticQuestionInput } from './DiagnosticQuestionInput';
 import { DiagnosticResultCard } from './DiagnosticResultCard';
 import {
   useConfirmDiagnosticProblem,
+  useDiagnosticApproval,
   useDiagnosticSession,
   useDiagnosticSessions,
   useStartDiagnosticSession,
@@ -31,6 +39,7 @@ export interface DiagnosticWorkspacePanelProps {
   profile: BusinessProfile;
   requests: BusinessRequest[];
   documents: BusinessDocument[];
+  initialActiveSessionId?: string | null;
   selectedRequest?: BusinessRequest | null;
   onClearSelectedRequest?: () => void;
 }
@@ -67,7 +76,7 @@ interface ActiveSessionViewProps {
   isSubmittingAnswer: boolean;
   isConfirming: boolean;
   onSubmitAnswer: (input: SubmitDiagnosticAnswerRequest) => Promise<void>;
-  onConfirmProblem: (decision: 'confirm' | 'correct', correctionNote?: string) => Promise<void>;
+  onConfirmProblem: (input: ConfirmDiagnosticProblemRequest) => Promise<void>;
 }
 
 function ActiveSessionView({
@@ -80,6 +89,7 @@ function ActiveSessionView({
   onConfirmProblem,
 }: ActiveSessionViewProps) {
   const idPrefix = useId();
+  const approval = useDiagnosticApproval(token, session);
   const [showCorrectionForm, setShowCorrectionForm] = useState(false);
   const [correctionNote, setCorrectionNote] = useState('');
   const [confirmationError, setConfirmationError] = useState<string | null>(null);
@@ -102,7 +112,7 @@ function ActiveSessionView({
 
   const handleConfirmClick = async () => {
     setConfirmationError(null);
-    await onConfirmProblem('confirm');
+    await onConfirmProblem(approval.confirmInput);
   };
 
   const handleCorrectionSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -113,7 +123,7 @@ function ActiveSessionView({
       setConfirmationError('Укажите, что именно понято неточно и как скорректировать проблему');
       return;
     }
-    await onConfirmProblem('correct', trimmed);
+    await onConfirmProblem({ decision: 'correct', correctionNote: trimmed });
   };
 
   return (
@@ -325,6 +335,18 @@ function ActiveSessionView({
         </section>
       </div>
 
+      {session.detectedPains && session.detectedPains.length >= 2 && !session.focusedPainId && (
+        <MixedPains token={token} sessionId={session.id} pains={session.detectedPains} />
+      )}
+      {session.focusedPainId &&
+        session.deferredRequestIds &&
+        session.deferredRequestIds.length > 0 && (
+          <p role="status" className="text-xs text-slate-300">
+            Выбрана приоритетная задача для пилота; остальные задачи сохранены в черновики обращений
+            ({session.deferredRequestIds.length})
+          </p>
+        )}
+
       {/* Stage A: Adaptive Questioning */}
       {session.status === 'questioning' && session.currentQuestion && (
         <DiagnosticQuestionInput
@@ -339,7 +361,9 @@ function ActiveSessionView({
         />
       )}
 
-      {/* Stage B: Strict Problem Confirmation Gate (no solution recommendations yet) */}
+      {session.ragRetrieval && <RagPrecedents retrieval={session.ragRetrieval} />}
+
+      {/* Stage B: Problem confirmation */}
       {session.status === 'awaiting_confirmation' && session.problemProposal && (
         <section
           aria-label="Подтверждение сформулированной проблемы"
@@ -445,6 +469,17 @@ function ActiveSessionView({
             )}
           </div>
 
+          <label className={LABEL_CLASS}>
+            Примечание заказчика к ТЗ (необязательно)
+            <textarea
+              rows={2}
+              maxLength={2000}
+              className={INPUT_CLASS}
+              value={approval.customerNote}
+              onChange={(event) => approval.setNoteDraft(event.target.value)}
+              disabled={isConfirming || approval.isPending}
+            />
+          </label>
           {confirmationError && (
             <p
               role="alert"
@@ -457,7 +492,7 @@ function ActiveSessionView({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
-              disabled={isConfirming}
+              disabled={isConfirming || approval.isPending}
               onClick={() => void handleConfirmClick()}
               className="rounded-md border border-slate-500 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -468,7 +503,7 @@ function ActiveSessionView({
 
             <button
               type="button"
-              disabled={isConfirming}
+              disabled={isConfirming || approval.isPending}
               onClick={() => setShowCorrectionForm((prev) => !prev)}
               className="rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -496,7 +531,7 @@ function ActiveSessionView({
               </div>
               <button
                 type="submit"
-                disabled={isConfirming}
+                disabled={isConfirming || approval.isPending}
                 className="rounded-md border border-slate-600 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isConfirming ? 'Обновление модели...' : 'Отправить корректировку'}
@@ -506,9 +541,21 @@ function ActiveSessionView({
         </section>
       )}
 
+      {(session.status === 'awaiting_confirmation' || session.status === 'completed') && (
+        <ExpertReviewSection
+          review={session.expertReview}
+          approval={approval}
+          isConfirming={isConfirming}
+        />
+      )}
+
       {/* Stage C: Completed Diagnostic Result Card + Honest AI Verdict */}
       {session.status === 'completed' && session.result !== null && (
-        <DiagnosticResultCard result={session.result} />
+        <DiagnosticResultCard
+          result={session.result}
+          reviewStatus={session.expertReview?.status}
+          noteEditor={<CustomerNoteEditor approval={approval} />}
+        />
       )}
 
       {/* Collapsible Turn History */}
@@ -543,12 +590,13 @@ export function DiagnosticWorkspacePanel({
   profile,
   requests,
   documents,
+  initialActiveSessionId = null,
   selectedRequest = null,
   onClearSelectedRequest,
 }: DiagnosticWorkspacePanelProps) {
   const idPrefix = useId();
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [showStartForm, setShowStartForm] = useState(true);
+  const [activeSessionId, setActiveSessionId] = useState(initialActiveSessionId);
+  const [showStartForm, setShowStartForm] = useState(!initialActiveSessionId);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [requestType, setRequestType] = useState<RequestType>(profile.customerTrack);
@@ -598,6 +646,13 @@ export function DiagnosticWorkspacePanel({
     );
     setActionError(null);
   }, [selectedRequest, sessions, documents, profile.website]);
+
+  useEffect(() => {
+    if (!initialActiveSessionId) return;
+    setActiveSessionId(initialActiveSessionId);
+    setShowStartForm(false);
+    setActionError(null);
+  }, [initialActiveSessionId]);
 
   const toggleDocumentSelection = (docId: string) => {
     setSelectedDocumentIds((prev) =>
@@ -653,13 +708,10 @@ export function DiagnosticWorkspacePanel({
     }
   };
 
-  const handleConfirmProblem = async (decision: 'confirm' | 'correct', correctionNote?: string) => {
+  const handleConfirmProblem = async (input: ConfirmDiagnosticProblemRequest) => {
     setActionError(null);
     try {
-      await confirmMutation.mutateAsync({
-        decision,
-        ...(correctionNote ? { correctionNote } : {}),
-      });
+      await confirmMutation.mutateAsync(input);
     } catch (error) {
       setActionError(toErrorMessage(error));
     }
@@ -894,6 +946,7 @@ export function DiagnosticWorkspacePanel({
 
       {!showStartForm && sessionQuery.data && (
         <ActiveSessionView
+          key={`${sessionQuery.data.id}:${sessionQuery.data.status}`}
           token={token}
           session={sessionQuery.data}
           documents={documents}

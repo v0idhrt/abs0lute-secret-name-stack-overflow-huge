@@ -1,4 +1,4 @@
-export { resetDiagnosticRepository } from './diagnostic.repository';
+export { resetDiagnosticRepository, seedDiagnosticRagCases } from './diagnostic.repository';
 export { diagnosticRoutes } from './diagnostic.routes';
 export {
   confirmMyDiagnosticProblem,

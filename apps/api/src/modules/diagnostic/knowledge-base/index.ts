@@ -78,6 +78,7 @@ export function getQuestionCatalogForScenario(
       question: {
         id: q.id,
         slotKey: q.slotKey,
+        phase: q.phase,
         scenarioId: scenario.id,
         moduleId: q.moduleId,
         title: q.title,
@@ -105,6 +106,7 @@ export function getQuestionCatalogForScenario(
         question: {
           id: q.id,
           slotKey: q.slotKey,
+          phase: q.phase,
           scenarioId: scenario.id,
           moduleId: mod.id,
           title: q.title,

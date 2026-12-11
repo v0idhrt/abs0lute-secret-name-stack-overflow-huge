@@ -9,6 +9,7 @@ import type {
   DiagnosticQuestion,
   DiagnosticSession,
   DiagnosticSessionSummary,
+  ExpertReviewRecord,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
 } from '@app/shared';
@@ -16,7 +17,12 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from '@/core/query-client';
-import { CustomerBusinessWorkspace } from '@/features/customer-onboarding';
+import {
+  CustomerBusinessWorkspace,
+  clearOnboardingDraft,
+  saveOnboardingDraft,
+  setPendingOnboardingFile,
+} from '@/features/customer-onboarding';
 import { DiagnosticResultCard } from './DiagnosticResultCard';
 import { DiagnosticWorkspacePanel } from './DiagnosticWorkspacePanel';
 
@@ -416,7 +422,325 @@ function renderWithQueryClient(ui: React.ReactElement) {
 describe('DiagnosticEngine UI', () => {
   afterEach(() => {
     cleanup();
+    clearOnboardingDraft();
     vi.restoreAllMocks();
+  });
+
+  it('opens the draft session directly after profile collection and S3 upload, keeping the answer across profile toggles', async () => {
+    saveOnboardingDraft({
+      customerTrack: 'knows_problem',
+      requestType: 'knows_problem',
+      companyName: businessProfile.companyName,
+      inn: '',
+      website: 'https://logistik.ru',
+      initialQuery: `  ${businessRequest.rawQuery}  `,
+    });
+    setPendingOnboardingFile(
+      new File(['ТЗ'], existingDoc.originalName, { type: existingDoc.mimeType }),
+    );
+    let workspace: BusinessWorkspaceResponse = {
+      profile: null,
+      member: null,
+      systems: [],
+      documents: [],
+      requests: [],
+      recentInteractions: [],
+    };
+    const writes: string[] = [];
+    const starts: StartDiagnosticSessionRequest[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/business-profile/me')) return jsonResponse(workspace);
+      if (url.endsWith('/business-profile/onboarding/complete')) {
+        writes.push('complete');
+        workspace = { ...workspace, profile: businessProfile, requests: [businessRequest] };
+        return jsonResponse(workspace);
+      }
+      if (url.endsWith('/business-profile/documents')) {
+        writes.push('upload');
+        workspace = { ...workspace, documents: [existingDoc] };
+        return jsonResponse(existingDoc, 201);
+      }
+      if (url.endsWith('/diagnostic/sessions') && init?.method === 'POST') {
+        writes.push('start');
+        starts.push(JSON.parse(String(init.body)));
+        return jsonResponse(makeBaseSession(), 201);
+      }
+      if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
+      return jsonResponse({}, 404);
+    });
+    renderWithQueryClient(
+      <CustomerBusinessWorkspace user={customerUser} token={TOKEN} onLogout={vi.fn()} />,
+    );
+    expect(await screen.findByText(Q_SINGLE_CHOICE.title)).toBeInTheDocument();
+    expect(writes).toEqual(['complete', 'upload', 'start']);
+    expect(starts).toEqual([
+      {
+        businessRequestId: REQUEST_ID,
+        requestType: 'knows_problem',
+        rawQuery: businessRequest.rawQuery,
+        websiteUrl: 'https://logistik.ru',
+        documentIds: [EXISTING_DOC_ID],
+      },
+    ]);
+    const context = screen.getByRole('region', {
+      name: 'Параллельно собранный контекст компании (Deep-Search)',
+    });
+    for (const text of [
+      businessProfile.companyName,
+      'Логистика и цепочки поставок',
+      'Москва',
+      'https://logistik.ru',
+      existingDoc.originalName,
+    ]) {
+      expect(context).toHaveTextContent(text);
+    }
+    expect(screen.queryByRole('region', { name: 'Обзор профиля бизнеса' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Запустить AI-диагностику' }),
+    ).not.toBeInTheDocument();
+    const choice = screen.getByRole('radio', { name: /По шаблону/ });
+    fireEvent.click(choice);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Открыть полный профиль компании и документы (S3)' }),
+    );
+    expect(
+      screen.getByRole('region', { name: 'Документы и ТЗ (S3-хранилище)' }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Сфокусироваться только на воронке диагностики' }),
+    );
+    expect(screen.getByRole('radio', { name: /По шаблону/ })).toBeChecked();
+  });
+
+  it('focuses a mixed request, saves deferred drafts and shows phase changes and RAG coverage', async () => {
+    const session = makeBaseSession({
+      currentQuestion: { ...Q_SINGLE_CHOICE, phase: 'knockout' },
+      detectedPains: [
+        {
+          id: 'leads',
+          title: 'Потеря лидов',
+          fragment: 'Пропускаем заявки',
+          scenarioId: 'crm',
+          businessFunctionL0: 'sales_and_marketing',
+          confidence: 0.9,
+        },
+        {
+          id: 'sync',
+          title: 'Двойной ввод',
+          fragment: 'Копируем вручную',
+          scenarioId: 'sync',
+          businessFunctionL0: 'sales_and_marketing',
+          confidence: 0.8,
+        },
+      ],
+      ragRetrieval: {
+        coverage: 'none',
+        matches: [],
+        expertReviewRecommended: true,
+        outOfRagFallbackReason: 'Нет близкого сценария в базе.',
+      },
+    });
+    const payloads: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
+      if (url.endsWith(`/diagnostic/sessions/${SESSION_ID}`)) return jsonResponse(session);
+      if (url.endsWith(`/${SESSION_ID}/focus-pain`) && init?.method === 'POST') {
+        payloads.push(JSON.parse(String(init.body)));
+        return jsonResponse(
+          makeBaseSession({
+            focusedPainId: 'sync',
+            deferredRequestIds: [REQUEST_ID],
+            currentQuestion: { ...Q_NUMBER_RANGE, phase: 'enrichment' },
+            ragRetrieval: {
+              coverage: 'strong',
+              expertReviewRecommended: false,
+              outOfRagFallbackReason: null,
+              matches: [
+                {
+                  id: 'crm',
+                  clusterTitle: 'Синхронизация CRM',
+                  industry: 'Логистика',
+                  similarity: 0.873,
+                  problemSummary: 'Повторный ввод',
+                  rootCauseSummary: 'Нет связи',
+                  solutionBlueprint: 'Связать системы',
+                  recommendedApproach: 'system_integration',
+                  isAiNeeded: false,
+                  expectedPilotKpi: 'Минус 30 минут в день',
+                },
+              ],
+            },
+          }),
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+    const client = createQueryClient(false);
+    client.setQueryData(['business-profile', 'me', TOKEN], {});
+    const panel = (id: string | null) => (
+      <QueryClientProvider client={client}>
+        <DiagnosticWorkspacePanel
+          token={TOKEN}
+          profile={businessProfile}
+          documents={[]}
+          requests={[]}
+          initialActiveSessionId={id}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(panel(null));
+    view.rerender(panel(SESSION_ID));
+    const focus = within(await screen.findByRole('region', { name: 'Декомпозиция смеси болей' }));
+    expect(focus.getByRole('radio', { name: /Потеря лидов/ })).toBeChecked();
+    expect(
+      focus.getByRole('checkbox', { name: 'Сохранить остальные боли в черновики обращений' }),
+    ).toBeChecked();
+    expect(screen.getByText(/Фаза 1: Вопрос на отсев/)).toBeInTheDocument();
+    expect(screen.getByText(/Проблемы нет в RAG.*4.1/)).toBeInTheDocument();
+    expect(screen.getByText('Нет близкого сценария в базе.')).toBeInTheDocument();
+    fireEvent.click(focus.getByRole('radio', { name: /Двойной ввод/ }));
+    fireEvent.click(focus.getByRole('button', { name: 'Сфокусироваться на выбранной задаче' }));
+    expect(
+      await screen.findByText(/остальные задачи сохранены в черновики обращений \(1\)/),
+    ).toBeInTheDocument();
+    expect(payloads).toEqual([{ primaryPainId: 'sync', saveOthersAsDraftRequests: true }]);
+    expect(client.getQueryState(['business-profile', 'me', TOKEN])?.isInvalidated).toBe(true);
+    expect(screen.getByText(/Фаза 2: Детализация признаков ТЗ/)).toBeInTheDocument();
+    const rag = screen.getByRole('region', { name: 'База прецедентов RAG (проблема → решение)' });
+    for (const text of [
+      'Найдены прямые прецеденты',
+      'Синхронизация CRM',
+      '87%',
+      'Без ИИ',
+      'Повторный ввод → Связать системы',
+      'Интеграция систем',
+      'Минус 30 минут в день',
+    ])
+      expect(rag).toHaveTextContent(text);
+  });
+
+  it('saves and edits the customer note, then verifies the task with an expert and records a RAG case', async () => {
+    const proposal = makeBaseSession({
+      status: 'awaiting_confirmation',
+      currentQuestion: null,
+      problemProposal: {
+        revision: 3,
+        problemTitle: 'Перенос заявок',
+        problemStatement: 'Нужна связь с CRM',
+        affectedProcesses: [],
+        separatedSymptoms: [],
+        verifiedFacts: [],
+        primaryCauses: [],
+        businessConsequences: [],
+        expectedOutcome: 'Сократить ручной труд',
+        correctionFeedbackHistory: [],
+      },
+    });
+    const result = makeNonAiResult();
+    const review: ExpertReviewRecord = {
+      status: 'pending',
+      triggerReason: 'multiple_corrections',
+      depositModel: 'refundable_escrow_credit',
+      depositAmountRub: 5000,
+      customerComment: 'Проверьте интеграцию',
+      expertName: null,
+      expertConclusion: null,
+      recommendedApproachOverride: null,
+      addedToRagCaseId: null,
+      requestedAt: NOW_ISO,
+      resolvedAt: null,
+    };
+    const calls: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
+      if (url.endsWith(`/diagnostic/sessions/${SESSION_ID}`)) return jsonResponse(proposal);
+      const action = url.split(`/diagnostic/sessions/${SESSION_ID}/`)[1];
+      const payload = JSON.parse(String(init?.body));
+      calls.push([init?.method, action, payload]);
+      const completed = { ...proposal, status: 'completed', result };
+      switch (action) {
+        case 'confirm':
+        case 'note':
+          result.customerNote = payload.customerNote;
+          return jsonResponse(completed);
+        case 'expert-review':
+          return jsonResponse({ ...completed, expertReview: review });
+        case 'expert-review/resolve':
+          return jsonResponse({
+            ...completed,
+            expertReview: {
+              ...review,
+              status: 'approved_by_expert',
+              expertName: 'Анна Смирнова',
+              expertConclusion: payload.expertConclusion,
+              addedToRagCaseId: 'case-13',
+              resolvedAt: NOW_ISO,
+            },
+          });
+        default:
+          return jsonResponse({}, 404);
+      }
+    });
+    renderWithQueryClient(
+      <DiagnosticWorkspacePanel
+        token={TOKEN}
+        profile={businessProfile}
+        requests={[]}
+        documents={[]}
+        initialActiveSessionId={SESSION_ID}
+      />,
+    );
+    const note = await screen.findByLabelText('Примечание заказчика к ТЗ (необязательно)');
+    expect(screen.getByText(/Рекомендуем проверку.*Несколько итераций/)).toBeInTheDocument();
+    fireEvent.change(note, { target: { value: '  Начать с отдела продаж  ' } });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Подтвердить проблему и сформировать карточку задачи' }),
+    );
+    const editor = await screen.findByLabelText('Примечание заказчика для исполнителей');
+    expect(editor).toHaveValue('Начать с отдела продаж');
+    fireEvent.change(editor, { target: { value: '  Пилот в Москве  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить примечание к ТЗ' }));
+    await waitFor(() =>
+      expect(screen.queryByText('Начать с отдела продаж')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('Пилот в Москве', { selector: 'p' })).toBeInTheDocument();
+
+    const expert = within(
+      screen.getByRole('region', { name: 'Шаг 4.1. Утверждение ТЗ с тех. экспертом' }),
+    );
+    expect(expert.getByText(/Депозит ревью/)).toBeInTheDocument();
+    fireEvent.change(
+      expert.getByLabelText('Комментарий или вопрос тех. эксперту (необязательно)'),
+      { target: { value: 'Проверьте интеграцию' } },
+    );
+    fireEvent.click(expert.getByRole('button', { name: 'Отправить ТЗ тех. эксперту (шаг 4.1)' }));
+    expect(await expert.findByText('Ожидается ответ тех. эксперта')).toBeInTheDocument();
+    expect(expert.getByText('Проверьте интеграцию')).toBeInTheDocument();
+    expect(expert.getByText(/^Несколько итераций/)).toBeInTheDocument();
+    fireEvent.change(expert.getByLabelText('Заключение тех. эксперта'), {
+      target: { value: 'API подходит' },
+    });
+    fireEvent.click(
+      expert.getByRole('button', { name: 'Симулировать утверждение ТЗ тех. экспертом' }),
+    );
+    expect(await expert.findByText('ТЗ утверждено с тех. экспертом')).toBeInTheDocument();
+    expect(expert.getByText('Анна Смирнова')).toBeInTheDocument();
+    expect(expert.getByText('API подходит')).toBeInTheDocument();
+    expect(expert.getByText('Кейс сохранён в базу RAG (case-13)')).toBeInTheDocument();
+    const readiness = screen.getByRole('region', {
+      name: 'Готовность к Шагу 5: Подбор исполнителей',
+    });
+    expect(readiness).toHaveTextContent('Проверено тех. экспертом');
+    expect(readiness).toHaveTextContent('Интеграция систем');
+    expect(calls).toEqual([
+      ['POST', 'confirm', { decision: 'confirm', customerNote: 'Начать с отдела продаж' }],
+      ['PATCH', 'note', { customerNote: 'Пилот в Москве' }],
+      ['POST', 'expert-review', { customerComment: 'Проверьте интеграцию' }],
+      ['POST', 'expert-review/resolve', { expertConclusion: 'API подходит' }],
+    ]);
   });
 
   it('starts diagnostic from a BusinessRequest with S3 documents, renders L0/L1/L2 + tri-split knowledge, answers 4 formats including S3 upload, enforces confirmation gate with correction, and renders 10-block non-AI task card', async () => {

@@ -3,11 +3,15 @@ import {
   DIAGNOSTIC_HYPOTHESIS_CONFIDENCE_LABELS,
   type DiagnosticFactSource,
   type DiagnosticFinalResult,
+  type ExpertReviewStatus,
   SOLUTION_APPROACH_LABELS,
 } from '@app/shared';
+import { type ReactNode, useId } from 'react';
 
 export interface DiagnosticResultCardProps {
   result: DiagnosticFinalResult;
+  reviewStatus?: ExpertReviewStatus;
+  noteEditor?: ReactNode;
 }
 
 const FACT_SOURCE_LABELS: Record<DiagnosticFactSource, string> = {
@@ -24,7 +28,12 @@ const COMPLEXITY_LABELS: Record<'low' | 'medium' | 'high', string> = {
   high: 'Высокая сложность',
 };
 
-export function DiagnosticResultCard({ result }: DiagnosticResultCardProps) {
+export function DiagnosticResultCard({
+  result,
+  reviewStatus,
+  noteEditor,
+}: DiagnosticResultCardProps) {
+  const constraintsId = useId();
   const { aiAssessment, taskCard } = result;
 
   return (
@@ -211,7 +220,9 @@ export function DiagnosticResultCard({ result }: DiagnosticResultCardProps) {
           </li>
 
           <li className="space-y-1 rounded border border-slate-800 bg-slate-900/40 p-3">
-            <p className="font-medium text-slate-300">9. Известные ограничения</p>
+            <p id={constraintsId} className="font-medium text-slate-300">
+              9. Известные ограничения
+            </p>
             {taskCard.knownConstraints.length > 0 ? (
               <ul className="list-disc space-y-0.5 pl-4 text-slate-100">
                 {taskCard.knownConstraints.map((constraint) => (
@@ -236,6 +247,62 @@ export function DiagnosticResultCard({ result }: DiagnosticResultCardProps) {
             )}
           </li>
         </ol>
+      </section>
+
+      {(result.customerNote || noteEditor) && (
+        <section
+          aria-label="Примечание к ТЗ"
+          className="space-y-2 rounded border border-slate-700 p-3 text-xs text-slate-300"
+        >
+          {result.customerNote && (
+            <p className="whitespace-pre-wrap wrap-anywhere">{result.customerNote}</p>
+          )}
+          {noteEditor}
+        </section>
+      )}
+
+      <section
+        aria-label="Готовность к Шагу 5: Подбор исполнителей"
+        className="space-y-3 rounded border border-slate-700 p-3 text-xs text-slate-300"
+      >
+        <h4 className="text-sm font-medium text-slate-100">
+          Готовность к Шагу 5: Подбор исполнителей
+        </h4>
+        <dl className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <dt className="text-slate-400">Рекомендуемый класс решения</dt>
+            <dd>{SOLUTION_APPROACH_LABELS[aiAssessment.recommendedApproach].split(' (')[0]}</dd>
+          </div>
+          <div>
+            <dt className="text-slate-400">Необходимость ИИ</dt>
+            <dd>{aiAssessment.isAiNeeded ? 'Да' : 'Нет'}</dd>
+          </div>
+          <div>
+            <dt className="text-slate-400">Известные ограничения</dt>
+            <dd>
+              {taskCard.knownConstraints.length ? (
+                <a className="underline" href={`#${constraintsId}`}>
+                  Зафиксировано {taskCard.knownConstraints.length} — см. пункт 9 ТЗ
+                </a>
+              ) : (
+                'Нет сведений'
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-400">Статус верификации ТЗ</dt>
+            <dd>
+              {reviewStatus === 'approved_by_expert'
+                ? 'Проверено тех. экспертом'
+                : reviewStatus === 'pending'
+                  ? 'На проверке у тех. эксперта'
+                  : 'Подтверждено заказчиком'}
+            </dd>
+          </div>
+        </dl>
+        <p>
+          Параметры первичного отбора зафиксированы. Подбор исполнителей по ним появится на шаге 5.
+        </p>
       </section>
     </div>
   );

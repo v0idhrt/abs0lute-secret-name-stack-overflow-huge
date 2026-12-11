@@ -9,6 +9,7 @@ import {
   type AiSuitabilityAssessment,
   type BusinessProfile,
   type BusinessSystem,
+  type DetectedPainCluster,
   DIAGNOSTIC_FUNCTION_L0_LABELS,
   type DiagnosticBusinessTaskCard,
   type DiagnosticClassification,
@@ -17,10 +18,12 @@ import {
   type DiagnosticFinalResult,
   type DiagnosticHypothesisConfidence,
   type DiagnosticQuestion,
+  type DiagnosticRagRetrieval,
   type DiagnosticSessionStatus,
   type DiagnosticSymptom,
   type EmployeeRange,
   EmployeeRangeSchema,
+  type ExpertReviewRecord,
   type ProblemConfirmationProposal,
   type RequestType,
   type RootCauseHypothesis,
@@ -46,6 +49,13 @@ import { assessAiSuitability } from './solution-suitability';
 export type SlotValue = string | string[] | number | boolean | null;
 
 export interface DiagnosticEngineInternalState {
+  detectedPains: DetectedPainCluster[];
+  focusedPainId: string | null;
+  deferredRequestIds: string[];
+  focusTurnOffset?: number;
+  customerNote?: string | null;
+  expertReview?: ExpertReviewRecord | null;
+  ragRetrieval?: DiagnosticRagRetrieval;
   slotValues: Record<string, SlotValue>;
   skippedSlotKeys: string[];
   weeklyVolume: number | null;
@@ -82,6 +92,8 @@ export interface InitializeDiagnosticInput {
   requestType: RequestType;
   rawQuery: string;
   websiteUrl: string | null;
+  focus?: DetectedPainCluster;
+  ragRetrieval: DiagnosticRagRetrieval;
 }
 
 export interface ProcessAnswerInput {
@@ -111,6 +123,7 @@ export interface ProcessConfirmationInput {
   profile: BusinessProfile;
   decision: 'confirm' | 'correct';
   correctionNote?: string;
+  customerNote?: string;
   turnsCount: number;
 }
 
@@ -306,11 +319,57 @@ function detectDataStructureHint(text: string): string | null {
   return null;
 }
 
+export function detectPainClusters(
+  requestType: RequestType,
+  rawQuery: string,
+): DetectedPainCluster[] {
+  // Keep lists of tools and document formats together. A bare comma or "и"
+  // starts a new clause only when the following words describe a separate issue.
+  const fragments = rawQuery.split(
+    /[;!?\n]+|\.(?=\s|$)|,?\s+(?:а также|[аи] ещ[её]|плюс|кроме того|вдобавок)(?:,?\s+)|(?:,\s+|\s+и\s+)(?=[^,;.!?\n]{0,38}(?:теря|задерж|вручную|ошиб|пута|долго|проблем|не успева|расходят|пересорт|срыв|перегру))/iu,
+  );
+  const pains = new Map<string, DetectedPainCluster>();
+  for (const part of fragments) {
+    const fragment = part.trim();
+    if (fragment.length < 5) continue;
+    const lower = fragment.toLowerCase().replaceAll('1c', '1с');
+    let best: DetectedPainCluster | undefined;
+    for (const scenario of DIAGNOSTIC_SCENARIOS) {
+      // Tracks describe intent, not separate operational problems.
+      if (scenario.id === 'solution_reality_check' || scenario.id === 'growth_and_bottleneck_audit')
+        continue;
+      const rules = scenario.activationRules;
+      const hits = rules.keywords.filter((keyword) => lower.includes(keyword));
+      const strong = rules.boostKeywords?.some((keyword) => lower.includes(keyword));
+      if (!strong && hits.length < 2) continue;
+      const confidence = Math.min(
+        0.99,
+        (rules.requestTypes.includes(requestType) ? rules.baseWeight : 0.05) +
+          hits.length * 0.14 +
+          (strong ? 0.3 : 0),
+      );
+      if (!best || confidence > best.confidence) {
+        best = {
+          id: `pain_${scenario.id}`,
+          title: scenario.title,
+          fragment,
+          scenarioId: scenario.id,
+          businessFunctionL0: scenario.defaultClassification.businessFunctionL0,
+          confidence,
+        };
+      }
+    }
+    if (best && (pains.get(best.id)?.confidence ?? 0) < best.confidence) pains.set(best.id, best);
+  }
+  return [...pains.values()].slice(0, 4);
+}
+
 function scoreScenarios(
   requestType: RequestType,
   combinedText: string,
   slotValues: Record<string, SlotValue>,
   preferredScenarioId?: string | null,
+  focusedScenarioId?: string,
 ): ActiveScenarioSummary[] {
   const lower = combinedText.toLowerCase();
   const scored: Array<{
@@ -388,7 +447,8 @@ function scoreScenarios(
       rawScore += 0.18;
     }
 
-    const bounded = Math.min(0.99, Math.round(rawScore * 100) / 100);
+    const bounded =
+      scenario.id === focusedScenarioId ? 1 : Math.min(0.99, Math.round(rawScore * 100) / 100);
     scored.push({ scenario, score: bounded, matched: matchedKeywords });
   }
 
@@ -614,6 +674,16 @@ function computeSufficiencyAndNextQuestion(
   state: DiagnosticEngineInternalState,
   turnsCount: number,
 ): { sufficiencyScore: number; nextQuestion: DiagnosticQuestion | null; isSufficient: boolean } {
+  if (
+    state.slotValues.underlying_pain_symptom === 'no_clear_pain_exploration' ||
+    (turnsCount >= 1 &&
+      state.weeklyVolume !== null &&
+      state.weeklyVolume < 15 &&
+      state.slotValues.document_format_type !== 'unstructured_scans_pdf')
+  ) {
+    return { sufficiencyScore: 1, nextQuestion: null, isSufficient: true };
+  }
+
   const coveredSlotKeys = new Set<string>([
     ...Object.entries(state.slotValues)
       .filter(([, val]) => val !== null && val !== '' && (!Array.isArray(val) || val.length > 0))
@@ -626,7 +696,10 @@ function computeSufficiencyAndNextQuestion(
     coveredSlotKeys.has(key),
   ).length;
 
-  const catalog = getQuestionCatalogForScenario(primaryScenario);
+  // Stable sort keeps the catalog priority within each phase.
+  const catalog = getQuestionCatalogForScenario(primaryScenario).sort(
+    (a, b) => Number(b.question.phase === 'knockout') - Number(a.question.phase === 'knockout'),
+  );
   const askedSet = new Set(state.askedQuestionIds);
 
   const unansweredRequired = catalog.filter(
@@ -1172,11 +1245,18 @@ export async function initializeDiagnosticSession(
     symptoms = addUniqueSymptom(symptoms, extraSym, 'initial_query', 'sym_llm');
   }
 
+  const detectedPains = detectPainClusters(input.requestType, input.rawQuery);
+  const useUniversalProcess =
+    input.requestType === 'knows_problem' &&
+    !detectedPains.length &&
+    (input.ragRetrieval.coverage === 'none' ||
+      input.ragRetrieval.matches[0]?.id.startsWith('expert-'));
   const activeScenarios = scoreScenarios(
     input.requestType,
     combinedText,
     slotValues,
     llmAnalysis.preferredScenarioId,
+    input.focus?.scenarioId ?? (useUniversalProcess ? 'universal_process' : undefined),
   );
   const primaryScenarioId = activeScenarios[0]?.id ?? 'lead_intake_and_crm_sync';
   const primaryScenario = getScenarioById(primaryScenarioId) ?? DIAGNOSTIC_SCENARIOS[0];
@@ -1209,6 +1289,10 @@ export async function initializeDiagnosticSession(
   );
 
   const engineState: DiagnosticEngineInternalState = {
+    detectedPains,
+    ragRetrieval: input.ragRetrieval,
+    focusedPainId: input.focus?.id ?? null,
+    deferredRequestIds: [],
     slotValues,
     skippedSlotKeys: [],
     weeklyVolume,
@@ -1632,6 +1716,9 @@ export async function processDiagnosticAnswer(
     combinedText,
     state.slotValues,
     llmAnalysis.preferredScenarioId ?? state.primaryScenarioId,
+    state.focusedPainId || state.primaryScenarioId === 'universal_process'
+      ? state.primaryScenarioId
+      : undefined,
   );
 
   // Keep stability unless another scenario clearly dominates or growth audit specialized
@@ -1769,6 +1856,7 @@ export async function processDiagnosticConfirmation(
     }
 
     state.correctionFeedbackHistory.push(note);
+    state.expertReview = null;
     state.proposalRevision = Math.max(1, state.proposalRevision) + 1;
 
     facts = upsertFact(facts, {
@@ -1807,6 +1895,9 @@ export async function processDiagnosticConfirmation(
       combinedText,
       state.slotValues,
       llmAnalysis.preferredScenarioId,
+      state.focusedPainId || state.primaryScenarioId === 'universal_process'
+        ? state.primaryScenarioId
+        : undefined,
     );
 
     const previousScenarioId = state.primaryScenarioId;
@@ -2005,7 +2096,9 @@ export async function processDiagnosticConfirmation(
     suggestedNextStep: llmRefinements.suggestedNextStep ?? baseAiAssessment.suggestedNextStep,
   };
 
+  if (input.customerNote !== undefined) state.customerNote = input.customerNote.trim() || null;
   const result: DiagnosticFinalResult = {
+    customerNote: state.customerNote,
     completedAt: new Date().toISOString(),
     taskCard: finalTaskCard,
     aiAssessment: finalAiAssessment,

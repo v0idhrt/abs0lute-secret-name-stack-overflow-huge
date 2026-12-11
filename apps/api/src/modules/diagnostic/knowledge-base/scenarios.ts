@@ -135,6 +135,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_lead_loss_stage',
         slotKey: 'lead_loss_stage',
+        phase: 'knockout',
         moduleId: null,
         title:
           'На каком именно шаге обработки входящих заявок сейчас происходят главные потери или задержки?',
@@ -171,6 +172,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_lead_input_structure',
         slotKey: 'input_data_structure',
+        phase: 'knockout',
         moduleId: null,
         title: 'В каком виде приходят данные во входящих заявках?',
         rationale:
@@ -287,6 +289,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_support_ticket_nature',
         slotKey: 'support_ticket_nature',
+        phase: 'knockout',
         moduleId: null,
         title: 'Какие обращения создают основную нагрузку на первую линию поддержки?',
         rationale:
@@ -323,6 +326,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_support_input_structure',
         slotKey: 'input_data_structure',
+        phase: 'knockout',
         moduleId: null,
         title: 'Насколько стандартизованы тексты обращений клиентов?',
         rationale:
@@ -445,6 +449,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_doc_format_type',
         slotKey: 'document_format_type',
+        phase: 'knockout',
         moduleId: null,
         title: 'В каком формате чаще всего поступают документы для сверки и обработки?',
         rationale:
@@ -475,6 +480,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_doc_pain_details',
         slotKey: 'document_bottleneck_detail',
+        phase: 'enrichment',
         moduleId: null,
         title:
           'Что именно занимает больше всего времени и приводит к ошибкам при проверке этих документов?',
@@ -562,6 +568,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_qa_channels',
         slotKey: 'qa_channel_types',
+        phase: 'knockout',
         moduleId: null,
         title: 'Какие каналы коммуникаций менеджеров нужно контролировать?',
         rationale:
@@ -589,6 +596,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_qa_checklist',
         slotKey: 'qa_checklist_exists',
+        phase: 'knockout',
         moduleId: null,
         title:
           'Есть ли у вас уже утверждённый скрипт продаж и чек-лист критериев оценки менеджеров?',
@@ -614,6 +622,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       requestTypes: ['knows_problem', 'knows_solution', 'seeks_growth'],
       keywords: [
         'склад',
+        'инвентаризац',
         'остатк',
         'рейс',
         'диспетчер',
@@ -625,7 +634,15 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
         'закупк',
         'дефицит',
       ],
-      boostKeywords: ['склад', 'остатк', 'диспетчер', 'комплектац', 'рейс', 'пересорт'],
+      boostKeywords: [
+        'склад',
+        'инвентаризац',
+        'остатк',
+        'диспетчер',
+        'комплектац',
+        'рейс',
+        'пересорт',
+      ],
       baseWeight: 0.25,
     },
     defaultClassification: {
@@ -677,6 +694,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_ops_failure_point',
         slotKey: 'ops_failure_point',
+        phase: 'knockout',
         moduleId: null,
         title: 'Где в складских или диспетчерских операциях сейчас наибольшие потери?',
         rationale:
@@ -776,6 +794,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_kb_source_state',
         slotKey: 'kb_source_state',
+        phase: 'knockout',
         moduleId: null,
         title: 'Где и в каком виде сейчас хранятся внутренние регламенты, инструкции и прайсы?',
         rationale:
@@ -804,6 +823,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_kb_up_to_date',
         slotKey: 'kb_docs_up_to_date',
+        phase: 'knockout',
         moduleId: null,
         title:
           'Поддерживаются ли эти регламенты и инструкции в актуальном состоянии (без противоречащих версий)?',
@@ -928,6 +948,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_sol_underlying_pain',
         slotKey: 'underlying_pain_symptom',
+        phase: 'knockout',
         moduleId: null,
         title:
           'Если отложить конкретный инструмент в сторону: какую именно проблему или потерю в процессе вы хотите устранить?',
@@ -964,6 +985,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_sol_input_structure',
         slotKey: 'input_data_structure',
+        phase: 'knockout',
         moduleId: null,
         title: 'С какими данными работает этот процесс на входе?',
         rationale:
@@ -1066,6 +1088,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_growth_focus_area',
         slotKey: 'growth_focus_area',
+        phase: 'enrichment',
         moduleId: null,
         title:
           'В каком контуре бизнеса сейчас больше всего ручной рутины, задержек или потерь маржи?',
@@ -1098,6 +1121,7 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       {
         id: 'q_growth_pain_text',
         slotKey: 'growth_bottleneck_description',
+        phase: 'enrichment',
         moduleId: null,
         title:
           'Опишите в 1–2 предложениях, какая повторяющаяся рутина сильнее всего тормозит команду на этом участке?',
@@ -1115,6 +1139,59 @@ export const DIAGNOSTIC_SCENARIOS: ReadonlyArray<DiagnosticScenarioDefinition> =
       minRequiredSlotsCovered: 4,
       maxTurns: 5,
     },
+  },
+  {
+    id: 'universal_process',
+    title: 'Диагностика нестандартного процесса',
+    activationRules: { requestTypes: [], keywords: [], baseWeight: 0 },
+    defaultClassification: {
+      businessFunctionL0: 'cross_functional',
+      processFamilyL1: 'Операционный процесс',
+      specificProcessL2: 'Контроль отклонений и потерь на этапах процесса',
+      workType: 'process_orchestration',
+      businessObject: 'Операция',
+      assumedGoal: 'Определить источник отклонений и измерить эффект на пилотном участке',
+    },
+    candidateRootCauses: [
+      {
+        id: 'rc_process_deviation',
+        title: 'Отклонения процесса обнаруживаются с задержкой',
+        description:
+          'Необходимо проверить, в какой момент возникает отклонение и как оно фиксируется.',
+        signalKeywords: ['сбой', 'брак', 'простой', 'отклонен'],
+        supportingSlots: { system_integration_gap: ['yes'] },
+        missingVerification: 'Сопоставить замеры штатного цикла и цикла с отклонением',
+      },
+    ],
+    requiredSlots: [
+      'process_volume',
+      'system_integration_gap',
+      'process_deviation',
+      'target_kpi_goal',
+    ],
+    attachedModules: [
+      'module_it_landscape',
+      'module_scale_and_volume',
+      'module_constraints_and_kpi',
+    ],
+    questions: [
+      {
+        id: 'q_process_deviation',
+        slotKey: 'process_deviation',
+        phase: 'enrichment',
+        moduleId: null,
+        title:
+          'На каком этапе заметно отклонение и чем оно отличается от нормального хода процесса?',
+        rationale: 'Это поможет эксперту выбрать контрольную точку для пилота.',
+        answerFormat: 'free_text',
+        options: [],
+        numberConfig: null,
+        allowSkip: true,
+        priority: 85,
+        requiredForSufficiency: true,
+      },
+    ],
+    sufficiencyCriteria: { minRequiredSlotsCovered: 4, maxTurns: 5 },
   },
 ];
 

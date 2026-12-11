@@ -11,6 +11,10 @@ export {
   useConfirmDiagnosticProblem,
   useDiagnosticSession,
   useDiagnosticSessions,
+  useFocusDiagnosticPain,
+  useRequestExpertReview,
+  useResolveExpertReview,
   useStartDiagnosticSession,
   useSubmitDiagnosticAnswer,
+  useUpdateDiagnosticCustomerNote,
 } from './use-diagnostic';

@@ -2,11 +2,17 @@ import type {
   ApiError,
   ConfirmDiagnosticProblemRequest,
   DiagnosticSession,
+  ExpertReviewTriggerReason,
+  FocusMixedPainRequest,
   ListDiagnosticSessionsResponse,
+  RequestExpertReviewInput,
+  ResolveExpertReviewInput,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
+  UpdateDiagnosticCustomerNoteRequest,
 } from '@app/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { apiClient } from '@/core/api-client';
 
 function getDiagnosticSessionsQueryKey(token: string | null, businessRequestId?: string) {
@@ -134,64 +140,143 @@ export function useStartDiagnosticSession(token: string | null) {
   });
 }
 
-export function useSubmitDiagnosticAnswer(token: string | null, sessionId: string | null) {
+const sessionApi = apiClient.api.v1.diagnostic.sessions[':sessionId'];
+
+function useSessionMutation<Input>(
+  token: string | null,
+  sessionId: string | null,
+  send: (
+    request: { param: { sessionId: string }; json: Input },
+    options: { headers: Record<string, string> },
+  ) => Promise<Response>,
+  workspaceKey?: readonly (string | null)[],
+) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (input: SubmitDiagnosticAnswerRequest): Promise<DiagnosticSession> => {
-      const authToken = requireToken(token);
-      const activeSessionId = requireSessionId(sessionId);
-      const response = await apiClient.api.v1.diagnostic.sessions[':sessionId'].answers.$post(
-        {
-          param: { sessionId: activeSessionId },
-          json: input,
-        },
-        {
-          headers: getAuthHeaders(authToken),
-        },
+    mutationFn: async (json: Input): Promise<DiagnosticSession> => {
+      const response = await send(
+        { param: { sessionId: requireSessionId(sessionId) }, json },
+        { headers: getAuthHeaders(requireToken(token)) },
       );
-
       if (!response.ok) {
         throw new Error(await extractApiErrorMessage(response));
       }
-
       return (await response.json()) as DiagnosticSession;
     },
     onSuccess: (session) => {
       queryClient.setQueryData(getDiagnosticSessionQueryKey(token, session.id), session);
       void queryClient.invalidateQueries({ queryKey: ['diagnostic', 'sessions'] });
-      void queryClient.invalidateQueries({ queryKey: ['business-profile', 'me', token] });
+      if (workspaceKey) {
+        void queryClient.invalidateQueries({ queryKey: workspaceKey });
+      }
     },
   });
 }
 
+export function useSubmitDiagnosticAnswer(token: string | null, sessionId: string | null) {
+  return useSessionMutation<SubmitDiagnosticAnswerRequest>(
+    token,
+    sessionId,
+    (request, options) => sessionApi.answers.$post(request, options),
+    ['business-profile', 'me', token],
+  );
+}
+
 export function useConfirmDiagnosticProblem(token: string | null, sessionId: string | null) {
-  const queryClient = useQueryClient();
+  return useSessionMutation<ConfirmDiagnosticProblemRequest>(
+    token,
+    sessionId,
+    (request, options) => sessionApi.confirm.$post(request, options),
+    ['business-profile', 'me', token],
+  );
+}
 
-  return useMutation({
-    mutationFn: async (input: ConfirmDiagnosticProblemRequest): Promise<DiagnosticSession> => {
-      const authToken = requireToken(token);
-      const activeSessionId = requireSessionId(sessionId);
-      const response = await apiClient.api.v1.diagnostic.sessions[':sessionId'].confirm.$post(
-        {
-          param: { sessionId: activeSessionId },
-          json: input,
-        },
-        {
-          headers: getAuthHeaders(authToken),
-        },
-      );
+export function useFocusDiagnosticPain(token: string | null, sessionId: string | null) {
+  return useSessionMutation<FocusMixedPainRequest>(
+    token,
+    sessionId,
+    (request, options) => sessionApi['focus-pain'].$post(request, options),
+    ['business-profile'],
+  );
+}
 
-      if (!response.ok) {
-        throw new Error(await extractApiErrorMessage(response));
-      }
+export function useUpdateDiagnosticCustomerNote(token: string | null, sessionId: string | null) {
+  return useSessionMutation<UpdateDiagnosticCustomerNoteRequest>(
+    token,
+    sessionId,
+    (request, options) => sessionApi.note.$patch(request, options),
+  );
+}
 
-      return (await response.json()) as DiagnosticSession;
-    },
-    onSuccess: (session) => {
-      queryClient.setQueryData(getDiagnosticSessionQueryKey(token, session.id), session);
-      void queryClient.invalidateQueries({ queryKey: ['diagnostic', 'sessions'] });
-      void queryClient.invalidateQueries({ queryKey: ['business-profile', 'me', token] });
-    },
-  });
+export function useRequestExpertReview(token: string | null, sessionId: string | null) {
+  return useSessionMutation<RequestExpertReviewInput>(token, sessionId, (request, options) =>
+    sessionApi['expert-review'].$post(request, options),
+  );
+}
+
+export function useResolveExpertReview(token: string | null, sessionId: string | null) {
+  return useSessionMutation<ResolveExpertReviewInput>(
+    token,
+    sessionId,
+    (request, options) => sessionApi['expert-review'].resolve.$post(request, options),
+    ['business-profile'],
+  );
+}
+
+export function useDiagnosticApproval(token: string, session: DiagnosticSession) {
+  const update = useUpdateDiagnosticCustomerNote(token, session.id);
+  const request = useRequestExpertReview(token, session.id);
+  const resolve = useResolveExpertReview(token, session.id);
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
+  const [comment, setComment] = useState('');
+  const [conclusion, setConclusion] = useState('');
+  const customerNote = noteDraft ?? session.result?.customerNote ?? '';
+  const note = customerNote.trim() ? { customerNote: customerNote.trim() } : {};
+
+  const recommendation: ExpertReviewTriggerReason | null = session.ragRetrieval
+    ?.expertReviewRecommended
+    ? 'out_of_rag'
+    : (session.problemProposal?.revision ?? 0) >= 3
+      ? 'multiple_corrections'
+      : session.result?.aiAssessment.estimatedComplexity === 'high'
+        ? 'high_complexity'
+        : null;
+
+  return {
+    customerNote,
+    setNoteDraft,
+    comment,
+    setComment,
+    conclusion,
+    setConclusion,
+    recommendation,
+    confirmInput: { decision: 'confirm', ...note } as const,
+    saveNote: () =>
+      update.mutate({ customerNote: customerNote.trim() }, { onSuccess: () => setNoteDraft(null) }),
+    requestReview: () => request.mutate(comment.trim() ? { customerComment: comment.trim() } : {}),
+    resolveReview: () =>
+      resolve.mutate({
+        ...(conclusion.trim() ? { expertConclusion: conclusion.trim() } : {}),
+        ...(session.status === 'awaiting_confirmation' ? note : {}),
+      }),
+    isPending: update.isPending || request.isPending || resolve.isPending,
+    noteError: update.error,
+    reviewError: request.error ?? resolve.error,
+  };
+}
+
+export function usePainSelection(token: string, sessionId: string, firstPainId: string) {
+  const focus = useFocusDiagnosticPain(token, sessionId);
+  const [primaryPainId, setPrimaryPainId] = useState(firstPainId);
+  const [saveOthers, setSaveOthers] = useState(true);
+  return {
+    primaryPainId,
+    setPrimaryPainId,
+    saveOthers,
+    setSaveOthers,
+    submit: () => focus.mutate({ primaryPainId, saveOthersAsDraftRequests: saveOthers }),
+    isPending: focus.isPending,
+    error: focus.error,
+  };
 }

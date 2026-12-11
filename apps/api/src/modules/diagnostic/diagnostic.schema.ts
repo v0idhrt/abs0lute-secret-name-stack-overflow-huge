@@ -8,6 +8,7 @@ import type {
   DiagnosticSessionStatus,
   DiagnosticSymptom,
   ProblemConfirmationProposal,
+  RagCaseMatch,
   RequestType,
   RootCauseHypothesis,
 } from '@app/shared';
@@ -21,6 +22,7 @@ import {
   text,
   timestamp,
   uuid,
+  vector,
 } from 'drizzle-orm/pg-core';
 import type { DiagnosticEngineInternalState } from './diagnostic.engine';
 
@@ -88,3 +90,9 @@ export type DiagnosticSessionRow = typeof diagnosticSessions.$inferSelect;
 export type NewDiagnosticSessionRow = typeof diagnosticSessions.$inferInsert;
 export type DiagnosticTurnRow = typeof diagnosticTurns.$inferSelect;
 export type NewDiagnosticTurnRow = typeof diagnosticTurns.$inferInsert;
+
+export const diagnosticRagCases = pgTable('diagnostic_rag_cases', {
+  id: text('id').primaryKey(),
+  details: jsonb('details').$type<Omit<RagCaseMatch, 'id' | 'similarity'>>().notNull(),
+  embedding: vector('embedding', { dimensions: 64 }).notNull(),
+});

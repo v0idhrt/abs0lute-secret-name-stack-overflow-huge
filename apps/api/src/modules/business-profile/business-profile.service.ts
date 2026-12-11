@@ -914,13 +914,27 @@ export async function ensureDiagnosticBusinessRequest(
     return updated ?? { ...existing, status: 'diagnosing' };
   }
 
+  return createDiagnosticRequest(input, 'diagnosing');
+}
+
+export function createDeferredDiagnosticRequest(
+  input: Omit<EnsureDiagnosticBusinessRequestInput, 'businessRequestId'>,
+): Promise<BusinessRequest> {
+  return createDiagnosticRequest(input, 'draft');
+}
+
+async function createDiagnosticRequest(
+  input: EnsureDiagnosticBusinessRequestInput,
+  status: 'draft' | 'diagnosing',
+): Promise<BusinessRequest> {
+  const repository = getBusinessProfileRepository();
   const created = await repository.createRequest({
     businessProfileId: input.profileId,
     createdByUserId: input.userId,
     rawQuery: input.rawQuery,
     requestType: input.requestType,
     desiredOutcome: null,
-    status: 'diagnosing',
+    status,
   });
 
   await repository.appendInteractions([
@@ -929,7 +943,10 @@ export async function ensureDiagnosticBusinessRequest(
       userId: input.userId,
       businessRequestId: created.id,
       actionType: 'request_created',
-      summary: `Создано обращение для диагностики (${created.requestType})`,
+      summary:
+        status === 'draft'
+          ? 'Отложенная задача сохранена в черновики'
+          : `Создано обращение для диагностики (${created.requestType})`,
       payload: {
         requestType: created.requestType,
         source: 'diagnostic',

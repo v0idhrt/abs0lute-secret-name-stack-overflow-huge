@@ -89,6 +89,14 @@ export const DiagnosticNumberConfigSchema = z.object({
 });
 export type DiagnosticNumberConfig = z.infer<typeof DiagnosticNumberConfigSchema>;
 
+export const DiagnosticQuestionPhaseSchema = z.enum(['knockout', 'enrichment']);
+export type DiagnosticQuestionPhase = z.infer<typeof DiagnosticQuestionPhaseSchema>;
+
+export const DIAGNOSTIC_QUESTION_PHASE_LABELS: Record<DiagnosticQuestionPhase, string> = {
+  knockout: 'Фаза 1: Вопрос на отсев (фильтрация классов решений)',
+  enrichment: 'Фаза 2: Детализация признаков ТЗ',
+};
+
 export const DiagnosticQuestionSchema = z.object({
   id: z.string(),
   slotKey: z.string(),
@@ -100,6 +108,7 @@ export const DiagnosticQuestionSchema = z.object({
   options: z.array(DiagnosticQuestionOptionSchema),
   numberConfig: DiagnosticNumberConfigSchema.nullable(),
   allowSkip: z.boolean(),
+  phase: DiagnosticQuestionPhaseSchema.optional(),
 });
 export type DiagnosticQuestion = z.infer<typeof DiagnosticQuestionSchema>;
 
@@ -279,10 +288,115 @@ export const DiagnosticBusinessTaskCardSchema = z.object({
 });
 export type DiagnosticBusinessTaskCard = z.infer<typeof DiagnosticBusinessTaskCardSchema>;
 
+export const DetectedPainClusterSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  fragment: z.string(),
+  scenarioId: z.string(),
+  businessFunctionL0: DiagnosticFunctionL0Schema,
+  confidence: z.number().min(0).max(1),
+});
+export type DetectedPainCluster = z.infer<typeof DetectedPainClusterSchema>;
+
+export const FocusMixedPainRequestSchema = z.object({
+  primaryPainId: z.string().min(1).max(120),
+  saveOthersAsDraftRequests: z.boolean().default(true),
+});
+export type FocusMixedPainRequest = z.infer<typeof FocusMixedPainRequestSchema>;
+
+export const RagCoverageLevelSchema = z.enum(['strong', 'partial', 'none']);
+export type RagCoverageLevel = z.infer<typeof RagCoverageLevelSchema>;
+
+export const RAG_COVERAGE_LEVEL_LABELS: Record<RagCoverageLevel, string> = {
+  strong: 'Найдены прямые прецеденты в базе RAG (проблема → решение)',
+  partial: 'Найдены смежные кейсы в базе RAG (проблема → решение)',
+  none: 'Нетиповой запрос (прямого кейса в RAG нет — включён универсальный разбор)',
+};
+
+export const RagCaseMatchSchema = z.object({
+  id: z.string(),
+  clusterTitle: z.string(),
+  industry: z.string(),
+  problemSummary: z.string(),
+  rootCauseSummary: z.string(),
+  solutionBlueprint: z.string(),
+  recommendedApproach: SolutionApproachSchema,
+  isAiNeeded: z.boolean(),
+  expectedPilotKpi: z.string(),
+  similarity: z.number().min(0).max(1),
+});
+export type RagCaseMatch = z.infer<typeof RagCaseMatchSchema>;
+
+export const DiagnosticRagRetrievalSchema = z.object({
+  coverage: RagCoverageLevelSchema,
+  matches: z.array(RagCaseMatchSchema),
+  expertReviewRecommended: z.boolean(),
+  outOfRagFallbackReason: z.string().nullable(),
+});
+export type DiagnosticRagRetrieval = z.infer<typeof DiagnosticRagRetrievalSchema>;
+
+export const ExpertReviewTriggerReasonSchema = z.enum([
+  'manual',
+  'out_of_rag',
+  'high_complexity',
+  'multiple_corrections',
+]);
+export type ExpertReviewTriggerReason = z.infer<typeof ExpertReviewTriggerReasonSchema>;
+
+export const EXPERT_REVIEW_TRIGGER_LABELS: Record<ExpertReviewTriggerReason, string> = {
+  manual: 'Запрошено заказчиком вручную',
+  out_of_rag: 'Нетиповой кейс вне базы RAG (проблема → решение)',
+  high_complexity: 'Высокая техническая или организационная сложность',
+  multiple_corrections: 'Несколько итераций уточнения формулировки с ИИ',
+};
+
+export const ExpertReviewStatusSchema = z.enum(['pending', 'approved_by_expert']);
+export type ExpertReviewStatus = z.infer<typeof ExpertReviewStatusSchema>;
+
+export const ExpertReviewDepositModelSchema = z.enum(['refundable_escrow_credit']);
+export type ExpertReviewDepositModel = z.infer<typeof ExpertReviewDepositModelSchema>;
+
+export const ExpertReviewRecordSchema = z.object({
+  status: ExpertReviewStatusSchema,
+  triggerReason: ExpertReviewTriggerReasonSchema,
+  depositModel: ExpertReviewDepositModelSchema,
+  depositAmountRub: z.number().int().nonnegative(),
+  customerComment: z.string().nullable(),
+  expertName: z.string().nullable(),
+  expertConclusion: z.string().nullable(),
+  recommendedApproachOverride: SolutionApproachSchema.nullable(),
+  addedToRagCaseId: z.string().nullable(),
+  requestedAt: z.string(),
+  resolvedAt: z.string().nullable(),
+});
+export type ExpertReviewRecord = z.infer<typeof ExpertReviewRecordSchema>;
+
+export const RequestExpertReviewInputSchema = z.object({
+  triggerReason: ExpertReviewTriggerReasonSchema.optional(),
+  customerComment: z.string().trim().max(2000).optional(),
+});
+export type RequestExpertReviewInput = z.infer<typeof RequestExpertReviewInputSchema>;
+
+export const ResolveExpertReviewInputSchema = z.object({
+  expertName: z.string().trim().min(2).max(120).optional(),
+  expertConclusion: z.string().trim().max(2000).optional(),
+  recommendedApproachOverride: SolutionApproachSchema.optional(),
+  customerNote: z.string().trim().max(2000).optional(),
+});
+export type ResolveExpertReviewInput = z.infer<typeof ResolveExpertReviewInputSchema>;
+
+export const UpdateDiagnosticCustomerNoteRequestSchema = z.object({
+  customerNote: z.string().trim().max(2000),
+});
+export type UpdateDiagnosticCustomerNoteRequest = z.infer<
+  typeof UpdateDiagnosticCustomerNoteRequestSchema
+>;
+
 export const DiagnosticFinalResultSchema = z.object({
   completedAt: z.string(),
   taskCard: DiagnosticBusinessTaskCardSchema,
   aiAssessment: AiSuitabilityAssessmentSchema,
+  customerNote: z.string().nullable().optional(),
 });
 export type DiagnosticFinalResult = z.infer<typeof DiagnosticFinalResultSchema>;
 
@@ -315,6 +429,11 @@ export const DiagnosticSessionSchema = z.object({
   currentQuestion: DiagnosticQuestionSchema.nullable(),
   problemProposal: ProblemConfirmationProposalSchema.nullable(),
   result: DiagnosticFinalResultSchema.nullable(),
+  detectedPains: z.array(DetectedPainClusterSchema).optional(),
+  focusedPainId: z.string().nullable().optional(),
+  deferredRequestIds: z.array(z.string().uuid()).optional(),
+  ragRetrieval: DiagnosticRagRetrievalSchema.optional(),
+  expertReview: ExpertReviewRecordSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -333,6 +452,8 @@ export const DiagnosticSessionSummarySchema = z.object({
   confirmedProblem: z.string().nullable(),
   recommendedApproach: SolutionApproachSchema.nullable(),
   isAiNeeded: z.boolean().nullable(),
+  ragCoverage: RagCoverageLevelSchema.optional(),
+  expertReviewStatus: ExpertReviewStatusSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -364,6 +485,7 @@ export type SubmitDiagnosticAnswerRequest = z.infer<typeof SubmitDiagnosticAnswe
 export const ConfirmDiagnosticProblemRequestSchema = z.object({
   decision: z.enum(['confirm', 'correct']),
   correctionNote: z.string().trim().max(2000).optional(),
+  customerNote: z.string().trim().max(2000).optional(),
 });
 export type ConfirmDiagnosticProblemRequest = z.infer<typeof ConfirmDiagnosticProblemRequestSchema>;
 

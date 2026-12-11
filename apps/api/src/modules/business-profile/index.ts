@@ -2,6 +2,7 @@ export { resetBusinessProfileRepository } from './business-profile.repository';
 export { businessProfileRoutes } from './business-profile.routes';
 export { seedDemoBusinessProfile } from './business-profile.seed';
 export {
+  createDeferredDiagnosticRequest,
   type DiagnosticCustomerWorkspace,
   type DiagnosticInteractionActionType,
   type DiagnosticProfileDocument,

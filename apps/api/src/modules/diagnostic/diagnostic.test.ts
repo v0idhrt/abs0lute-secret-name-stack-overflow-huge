@@ -14,6 +14,8 @@ import {
   ListDiagnosticSessionsResponseSchema,
 } from '@app/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { detectPainClusters } from './diagnostic.engine';
+import { computeDeterministicRagEmbedding, RAG_SEED_CASES } from './knowledge-base/rag-cases';
 
 const DEMO_CUSTOMER = {
   email: 'customer@demo.platform.ru',
@@ -664,5 +666,329 @@ describe('diagnostic module', () => {
 
     expect(session.result?.aiAssessment.isAiNeeded).toBe(false);
     expect(session.result?.aiAssessment.recommendedApproach).toBe('no_implementation_needed');
+  });
+  const base = '/api/v1/diagnostic/sessions';
+  const novel =
+    'Вакуумная печь спекания керамики теряет температуру при обжиге деталей ООО УникальныйЗаказчик';
+  const invoices = 'Бухгалтер вручную вводит сканы PDF счетов и накладных в 1С';
+  const leads = 'Теряем заявки и лиды при ручном переносе из Telegram в amoCRM';
+
+  async function start(token: string, rawQuery: string, requestType = 'knows_problem') {
+    const res = await requestJson(app, base, {
+      token,
+      method: 'POST',
+      body: { rawQuery, requestType },
+    });
+    expect(res.status).toBe(201);
+    return DiagnosticSessionSchema.parse(await res.json());
+  }
+
+  async function change(token: string, id: string, path: string, body: unknown) {
+    const res = await requestJson(app, `${base}/${id}/${path}`, {
+      token,
+      method: path === 'note' ? 'PATCH' : 'POST',
+      body,
+    });
+    expect(res.status).toBe(200);
+    return DiagnosticSessionSchema.parse(await res.json());
+  }
+
+  async function answerAll(token: string, initial: DiagnosticSession, volume = 100) {
+    let session = initial;
+    while (session.currentQuestion) {
+      expect(session.turns.length).toBeLessThan(10);
+      const q = session.currentQuestion;
+      const values = {
+        single_choice: { selectedOptionIds: [q.options[0]?.id] },
+        multi_choice: { selectedOptionIds: [q.options[0]?.id] },
+        number_or_range: { numberValue: volume },
+        yes_no_unknown: { yesNoValue: 'no' },
+        free_text: { textValue: 'Повторяющиеся ошибки на этапе проверки результата' },
+        file_upload: { skipped: true },
+      };
+      session = await change(token, session.id, 'answers', {
+        questionId: q.id,
+        answerFormat: q.answerFormat,
+        ...values[q.answerFormat],
+      });
+    }
+    expect(session.status).toBe('awaiting_confirmation');
+    return session;
+  }
+
+  it('orders knockout before enrichment, retaining detail for low-volume unstructured scans', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'phases@example.ru', 'Фазы');
+    const session = await answerAll(token, await start(token, invoices), 5);
+    expect(session.turns.map((t) => t.question.phase)).toEqual([
+      'knockout',
+      'knockout',
+      'knockout',
+      'enrichment',
+      'enrichment',
+      'enrichment',
+    ]);
+    expect(session.turns.slice(0, 3).map((t) => t.question.slotKey)).toEqual([
+      'document_format_type',
+      'system_integration_gap',
+      'process_volume',
+    ]);
+    const small = await answerAll(token, await start(token, novel), 14);
+    expect(small.turns.at(-1)?.question.slotKey).toBe('process_volume');
+    expect(small.turns.every((turn) => turn.question.phase === 'knockout')).toBe(true);
+    expect(small.problemProposal).not.toBeNull();
+
+    const trial = await start(
+      token,
+      'Хочу внедрить ChatGPT-ассистента просто попробовать на будущее',
+      'knows_solution',
+    );
+    expect(trial.currentQuestion?.slotKey).toBe('underlying_pain_symptom');
+    const early = await change(token, trial.id, 'answers', {
+      questionId: trial.currentQuestion?.id,
+      answerFormat: 'single_choice',
+      selectedOptionIds: ['no_clear_pain_exploration'],
+    });
+    expect(early.status).toBe('awaiting_confirmation');
+    expect(early.currentQuestion).toBeNull();
+    expect(early.turns).toHaveLength(1);
+  });
+
+  it('distinguishes clauses from lists of tools and groups repeated problems', () => {
+    for (const separator of [
+      ';',
+      '\n',
+      '. ',
+      ', а также ',
+      ', а ещё ',
+      ', а еще ',
+      ' плюс ',
+      ' кроме того ',
+      ' вдобавок ',
+      ' и ещё ',
+      ' и еще ',
+    ]) {
+      const pains = detectPainClusters('knows_problem', [leads, invoices, leads].join(separator));
+      expect(pains.map((pain) => pain.scenarioId)).toEqual([
+        'lead_intake_and_crm_sync',
+        'document_and_invoice_reconciliation',
+      ]);
+    }
+    expect(
+      detectPainClusters('knows_problem', 'Нужна сверка счетов из 1С, CRM и Excel'),
+    ).toHaveLength(1);
+  });
+
+  it('focuses a mixed request and saves each remaining pain once as an owned draft', async () => {
+    const { token } = await registerCustomerWithProfile(
+      app,
+      'focus@example.ru',
+      'Смешанный запрос',
+    );
+    const rawQuery = `${leads}; ${invoices}, а ещё на складе расходятся остатки WMS`;
+    const session = await start(token, rawQuery);
+    expect(session.detectedPains).toHaveLength(3);
+    const invalid = await requestJson(app, `${base}/${session.id}/focus-pain`, {
+      method: 'POST',
+      token,
+      body: { primaryPainId: 'missing' },
+    });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    const pain = session.detectedPains?.find(
+      (p) => p.scenarioId === 'document_and_invoice_reconciliation',
+    );
+    expect(pain?.fragment).toBe(invoices);
+    const primaryPainId = pain?.id;
+    const first = await change(token, session.id, 'focus-pain', {
+      primaryPainId,
+      saveOthersAsDraftRequests: false,
+    });
+    expect(first.focusedPainId).toBe(primaryPainId);
+    expect(first.classification.businessFunctionL0).toBe('finance_and_documents');
+    expect(first.currentQuestion?.slotKey).toBe('document_format_type');
+    expect(first.activeScenarios[0]?.id).toBe(pain?.scenarioId);
+    expect(first.hypotheses.every((h) => h.scenarioId === pain?.scenarioId)).toBe(true);
+    expect(first.ragRetrieval?.matches[0]?.id).toBe('invoice-ocr');
+    expect(first.deferredRequestIds).toEqual([]);
+    const second = await change(token, session.id, 'focus-pain', { primaryPainId });
+    const repeated = await change(token, session.id, 'focus-pain', { primaryPainId });
+    expect(repeated.deferredRequestIds).toEqual(second.deferredRequestIds);
+    expect(repeated.deferredRequestIds).toHaveLength(2);
+    const workspace = BusinessWorkspaceResponseSchema.parse(
+      await (await requestJson(app, '/api/v1/business-profile/me', { token })).json(),
+    );
+    const drafts = workspace.requests.filter((r) => r.status === 'draft');
+    expect(drafts.map((r) => r.id).sort()).toEqual(second.deferredRequestIds?.sort());
+    expect(drafts.map((r) => r.rawQuery)).toEqual(
+      expect.arrayContaining([leads, 'на складе расходятся остатки WMS']),
+    );
+    const proposal = await answerAll(token, repeated);
+    const completed = await change(token, proposal.id, 'confirm', { decision: 'confirm' });
+    expect(completed.result?.taskCard.originalUserQuery).toBe(invoices);
+    expect(completed.rawQuery).toBe(rawQuery);
+  });
+
+  it('retrieves both integration and AI cases with normalized deterministic vectors', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'matches@example.ru', 'Совпадения');
+    expect(RAG_SEED_CASES.length).toBeGreaterThanOrEqual(12);
+    for (const query of [leads, invoices, novel]) {
+      const vector = computeDeterministicRagEmbedding(query);
+      expect(vector).toHaveLength(64);
+      expect(Math.hypot(...vector)).toBeCloseTo(1);
+      expect(computeDeterministicRagEmbedding(query)).toEqual(vector);
+    }
+    for (const [query, id, ai] of [
+      [leads, 'lead-sync', false],
+      [invoices, 'invoice-ocr', true],
+      ['Ответы поддержки на типовые тикеты по базе знаний Confluence', 'support-rag', true],
+      ['Счета и УПД из ЭДО Диадок в XML надо переносить в 1С', 'edo', false],
+    ] as const) {
+      const session = await start(token, query);
+      expect(session.detectedPains?.length).toBeLessThanOrEqual(1);
+      expect(['strong', 'partial']).toContain(session.ragRetrieval?.coverage);
+      expect(session.ragRetrieval?.matches[0]).toMatchObject({ id, isAiNeeded: ai });
+      expect(session.ragRetrieval?.expertReviewRecommended).toBe(false);
+    }
+  });
+
+  it('persists notes through confirmation, clearing and review of an existing task card', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'notes@example.ru', 'Примечание');
+    const proposal = await answerAll(token, await start(token, leads));
+    const id = proposal.id;
+    const confirmed = await change(token, id, 'confirm', {
+      decision: 'confirm',
+      customerNote: '  Без простоя  ',
+    });
+    expect(confirmed.result?.customerNote).toBe('Без простоя');
+    const patched = await change(token, id, 'note', { customerNote: '  Вечерний запуск ' });
+    expect(patched.result?.customerNote).toBe('Вечерний запуск');
+    const cleared = await change(token, id, 'note', { customerNote: '  ' });
+    expect(cleared.result?.customerNote).toBeNull();
+    const pending = await change(token, id, 'expert-review', { triggerReason: 'manual' });
+    expect(pending.expertReview?.triggerReason).toBe('manual');
+    const reviewed = await change(token, id, 'expert-review/resolve', {
+      recommendedApproachOverride: 'ai_solution',
+      customerNote: 'Пилот',
+      expertName: 'Архитектор',
+    });
+    expect(reviewed.result?.completedAt).toBe(confirmed.result?.completedAt);
+    expect(reviewed.result?.aiAssessment).toMatchObject({
+      recommendedApproach: 'ai_solution',
+      isAiNeeded: true,
+    });
+    expect(reviewed.result?.customerNote).toBe('Пилот');
+    expect(reviewed.expertReview?.addedToRagCaseId).toBeNull();
+  });
+
+  it('recommends review after repeated corrections and binds a request to its revision', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'corrections@example.ru', 'Уточнения');
+    const { id } = await answerAll(token, await start(token, leads));
+    await change(token, id, 'expert-review', {});
+    for (const correctionNote of ['Теряются заявки в CRM', 'Теряются лиды в CRM из Telegram']) {
+      const revised = await change(token, id, 'confirm', { decision: 'correct', correctionNote });
+      expect(revised.expertReview).toBeNull();
+    }
+    const noReview = await requestJson(app, `${base}/${id}/expert-review/resolve`, {
+      method: 'POST',
+      token,
+      body: {},
+    });
+    expect(noReview.status).toBe(409);
+    const pending = await change(token, id, 'expert-review', {});
+    expect(pending.expertReview?.triggerReason).toBe('multiple_corrections');
+  });
+
+  it('resolves an out-of-catalog proposal, syncs the outcome and shares only an anonymized case', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'review@example.ru', 'Экспертиза');
+    const initial = await start(token, novel);
+    const id = initial.id;
+    expect(initial.ragRetrieval).toMatchObject({
+      coverage: 'none',
+      matches: [],
+      expertReviewRecommended: true,
+    });
+    expect(initial.ragRetrieval?.outOfRagFallbackReason).toContain('4.1');
+    expect(initial.currentQuestion?.scenarioId).toBe('universal_process');
+    for (const path of ['expert-review', 'expert-review/resolve']) {
+      const response = await requestJson(app, `${base}/${id}/${path}`, {
+        method: 'POST',
+        token,
+        body: {},
+      });
+      expect(response.status).toBe(409);
+    }
+    const proposal = await answerAll(token, initial);
+    expect(proposal.ragRetrieval?.coverage).toBe('none');
+    await change(token, id, 'note', { customerNote: 'СекретноеПримечание' });
+    const pending = await change(token, id, 'expert-review', {
+      customerComment: '  СекретныйКомментарий  ',
+    });
+    expect(pending.result).toBeNull();
+    expect(pending.expertReview).toMatchObject({
+      status: 'pending',
+      triggerReason: 'out_of_rag',
+      depositModel: 'refundable_escrow_credit',
+      depositAmountRub: 5000,
+      customerComment: 'СекретныйКомментарий',
+    });
+    const resolved = await change(token, id, 'expert-review/resolve', {
+      recommendedApproachOverride: 'custom_development',
+    });
+    expect(resolved.status).toBe('completed');
+    expect(resolved.result?.customerNote).toBe('СекретноеПримечание');
+    expect(resolved.result?.aiAssessment).toMatchObject({
+      recommendedApproach: 'custom_development',
+      isAiNeeded: false,
+    });
+    const caseId = resolved.expertReview?.addedToRagCaseId;
+    expect(caseId).toBeTruthy();
+    const retry = await change(token, id, 'expert-review/resolve', {});
+    expect(retry.expertReview).toEqual(resolved.expertReview);
+    expect(resolved.expertReview).toMatchObject({
+      status: 'approved_by_expert',
+      expertName: 'Дежурный тех. архитектор платформы',
+    });
+    expect(resolved.expertReview?.expertConclusion).toBeTruthy();
+    expect(resolved.expertReview?.resolvedAt).toBeTruthy();
+    expect(resolved.ragRetrieval?.coverage).toBe('strong');
+    expect(resolved.ragRetrieval?.matches[0]?.id).toBe(caseId);
+    const summaries = ListDiagnosticSessionsResponseSchema.parse(
+      await (await requestJson(app, base, { token })).json(),
+    );
+    expect(summaries.sessions[0]).toMatchObject({
+      id,
+      ragCoverage: 'strong',
+      expertReviewStatus: 'approved_by_expert',
+    });
+    const ws = BusinessWorkspaceResponseSchema.parse(
+      await (await requestJson(app, '/api/v1/business-profile/me', { token })).json(),
+    );
+    expect(ws.requests.find((r) => r.id === initial.businessRequestId)?.status).toBe(
+      'solution_matched',
+    );
+    expect(
+      ws.recentInteractions.some(
+        (i) => i.actionType === 'diagnostic_completed' && i.summary.includes('эксперт'),
+      ),
+    ).toBe(true);
+    const other = await registerCustomerWithProfile(
+      app,
+      'review-other@example.ru',
+      'Другая компания',
+    );
+    const next = await start(other.token, novel);
+    expect(next.ragRetrieval?.matches[0]).toMatchObject({
+      id: caseId,
+      recommendedApproach: 'custom_development',
+    });
+    expect(JSON.stringify(next.ragRetrieval)).not.toMatch(/УникальныйЗаказчик|Секретн/);
+    const denied = await requestJson(app, `${base}/${id}/note`, {
+      token: other.token,
+      method: 'PATCH',
+      body: { customerNote: 'подмена' },
+    });
+    expect(denied.status).toBe(404);
+    resetDiagnosticRepository();
+    expect((await start(token, novel)).ragRetrieval?.coverage).toBe('none');
   });
 });
