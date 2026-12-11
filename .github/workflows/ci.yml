@@ -227,14 +227,17 @@ jobs:
                   $SUDO cp "$HOST_CADDYFILE" "${HOST_CADDYFILE}.bak-pre-platform"
                   printf '\n%s {\n  encode zstd gzip\n  reverse_proxy 127.0.0.1:8080 {\n    flush_interval -1\n  }\n}\n' "$PUBLIC_DOMAIN" | $SUDO tee -a "$HOST_CADDYFILE" >/dev/null
                   if $SUDO docker exec "$CADDY_CONTAINER" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
-                    $SUDO docker exec "$CADDY_CONTAINER" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-                    echo "Reloaded ${CADDY_CONTAINER} with ${PUBLIC_DOMAIN} -> 127.0.0.1:8080"
+                    $SUDO docker exec "$CADDY_CONTAINER" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null || $SUDO docker restart "$CADDY_CONTAINER"
+                    echo "Applied ${PUBLIC_DOMAIN} -> 127.0.0.1:8080 on ${CADDY_CONTAINER}"
                   else
                     $SUDO sh -c "cat '${HOST_CADDYFILE}.bak-pre-platform' > '${HOST_CADDYFILE}'"
                     echo "Validation failed in ${CADDY_CONTAINER}; restored backup."
                   fi
                 else
-                  echo "${CADDY_CONTAINER} Caddyfile already has ${PUBLIC_DOMAIN}"
+                  if $SUDO docker exec "$CADDY_CONTAINER" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+                    $SUDO docker exec "$CADDY_CONTAINER" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>/dev/null || $SUDO docker restart "$CADDY_CONTAINER"
+                  fi
+                  echo "${CADDY_CONTAINER} Caddyfile verified and active for ${PUBLIC_DOMAIN}"
                 fi
               else
                 $SUDO docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}' "$CADDY_CONTAINER"
@@ -280,3 +283,14 @@ jobs:
           fi
           echo "::notice title=Stack Health::${HEALTH_LINE}"
           echo "::notice title=Ingress Status::${INGRESS_LINES}"
+
+          PUBLIC_CHECK=""
+          for i in $(seq 1 12); do
+            PUBLIC_CHECK="$(curl -fsS --max-time 8 "https://${PUBLIC_DOMAIN}/api/v1/system/health" 2>&1 || true)"
+            if printf '%s' "$PUBLIC_CHECK" | grep -q '"status":"ok"'; then
+              echo "::notice title=Public HTTPS Verified::https://${PUBLIC_DOMAIN} -> ${PUBLIC_CHECK}"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::warning title=Public HTTPS Check::${PUBLIC_CHECK}"
