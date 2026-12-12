@@ -721,6 +721,8 @@ describe('DiagnosticEngine UI', () => {
       if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
       if (url.endsWith(`/diagnostic/sessions/${SESSION_ID}`)) return jsonResponse(awaiting);
       if (url.includes(`/expert/projects/${SESSION_ID}/requests`)) return jsonResponse({}, 404);
+      if (url.includes(`/partner-network/projects/${SESSION_ID}/case`))
+        return jsonResponse({ partnerCase: null });
       if (url.endsWith(`/matching/projects/${SESSION_ID}`))
         return jsonResponse({
           sessionId: SESSION_ID,

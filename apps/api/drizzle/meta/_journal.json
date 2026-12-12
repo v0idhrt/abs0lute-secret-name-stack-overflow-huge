@@ -85,6 +85,13 @@
       "when": 1797090148419,
       "tag": "0011_colossal_blue_shield",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797095381697,
+      "tag": "0012_modern_imperial_guard",
+      "breakpoints": true
     }
   ]
 }

@@ -13,6 +13,7 @@ import {
 import { useState } from 'react';
 import { CuratorFlow04DealPanel } from '@/features/deal-flow';
 import { AssociationExpertSupportPanel } from '@/features/expert-workspace';
+import { CuratorPartnerNetworkPanel } from '@/features/partner-network';
 import { Area, BADGE, BUTTON, FIELD, Form, PANEL, QueryState, Select } from './ui';
 import {
   curatorKey,
@@ -431,7 +432,9 @@ export function CuratorWorkspace({
   onLogout: () => void;
 }) {
   const queue = useCuratorQueue(token);
-  const [view, setView] = useState<'primary' | 'attention' | 'association'>('primary');
+  const [view, setView] = useState<'primary' | 'attention' | 'association' | 'partner_network'>(
+    'primary',
+  );
   const attentionDeals = (queue.data?.deals ?? []).filter(
     (deal) =>
       Boolean(deal.attentionFlags?.requiresCuratorAttention) ||
@@ -481,10 +484,20 @@ export function CuratorWorkspace({
         >
           Экспертное сопровождение (FLOW 07)
         </button>
+        <button
+          type="button"
+          className={BUTTON}
+          aria-pressed={view === 'partner_network'}
+          onClick={() => setView('partner_network')}
+        >
+          Партнёрская сеть (FLOW 09)
+        </button>
       </nav>
 
       {view === 'association' ? (
         <AssociationExpertSupportPanel token={token} />
+      ) : view === 'partner_network' ? (
+        <CuratorPartnerNetworkPanel token={token} />
       ) : (
         <>
           <QueryState query={queue} />

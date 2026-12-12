@@ -395,6 +395,29 @@ export async function listExpertUsers(): Promise<ExpertUser[]> {
   return experts;
 }
 
+export interface CustomerContactInfo {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  companyName: string | null;
+  companyWebsite: string | null;
+}
+
+export async function findCustomerContactById(id: string): Promise<CustomerContactInfo | null> {
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return null;
+  const stored = await getAuthRepository().findById(id);
+  if (!stored) return null;
+  return {
+    id: stored.id,
+    fullName: stored.fullName,
+    email: stored.email,
+    phone: stored.phone ?? null,
+    companyName: stored.customerProfile?.companyName ?? null,
+    companyWebsite: stored.customerProfile?.companyWebsite ?? null,
+  };
+}
+
 export async function findExecutorById(id: string): Promise<ExecutorUser | null> {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return null;
   const stored = await getAuthRepository().findById(id);

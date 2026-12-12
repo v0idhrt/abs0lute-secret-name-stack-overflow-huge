@@ -110,6 +110,7 @@ export interface CreateDiagnosticTurnRecordInput {
 export interface DiagnosticRepository {
   searchRagCases(query: string): Promise<RagCaseMatch[]>;
   insertRagCase(item: RagCase): Promise<void>;
+  listAllSessions(): Promise<StoredDiagnosticSession[]>;
   listSessionsByProfileId(
     profileId: string,
     businessRequestId?: string,
@@ -256,6 +257,14 @@ export class DrizzleDiagnosticRepository implements DiagnosticRepository {
 
   async insertRagCase(item: RagCase): Promise<void> {
     await getDb().insert(diagnosticRagCases).values(item).onConflictDoNothing();
+  }
+
+  async listAllSessions(): Promise<StoredDiagnosticSession[]> {
+    const rows = await getDb()
+      .select()
+      .from(diagnosticSessions)
+      .orderBy(desc(diagnosticSessions.updatedAt));
+    return rows.map((row) => mapSessionRow(row, []));
   }
 
   async listSessionsByProfileId(
@@ -424,6 +433,12 @@ export class InMemoryDiagnosticRepository implements DiagnosticRepository {
   reset(): void {
     this.ragCases = new Map(RAG_SEED_CASES.map((item) => [item.id, item]));
     this.sessionsById.clear();
+  }
+
+  async listAllSessions(): Promise<StoredDiagnosticSession[]> {
+    return Array.from(this.sessionsById.values())
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((session) => structuredClone(session));
   }
 
   async listSessionsByProfileId(

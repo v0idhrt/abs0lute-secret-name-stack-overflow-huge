@@ -32,6 +32,7 @@ export interface CustomerGuestFlowProps {
   onSwitchToExecutor?: () => void;
   onSwitchToDirectLogin?: () => void;
   onSwitchToCatalogue?: () => void;
+  onSwitchToPartnerProposal?: () => void;
 }
 
 type FlowStage = 'step1' | 'auth_gate';
@@ -349,6 +350,7 @@ export function CustomerGuestFlow({
   onSwitchToExecutor,
   onSwitchToDirectLogin,
   onSwitchToCatalogue,
+  onSwitchToPartnerProposal,
 }: CustomerGuestFlowProps) {
   const idPrefix = useId();
   const initialDraft = getOnboardingDraft();
@@ -603,7 +605,10 @@ export function CustomerGuestFlow({
         />
       )}
 
-      {(onSwitchToDirectLogin || onSwitchToExecutor || onSwitchToCatalogue) && (
+      {(onSwitchToDirectLogin ||
+        onSwitchToExecutor ||
+        onSwitchToCatalogue ||
+        onSwitchToPartnerProposal) && (
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-400">
           <div className="flex flex-wrap items-center gap-2">
             {onSwitchToDirectLogin && (
@@ -622,6 +627,15 @@ export function CustomerGuestFlow({
                 className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white"
               >
                 Каталог подрядчиков
+              </button>
+            )}
+            {onSwitchToPartnerProposal && (
+              <button
+                type="button"
+                onClick={onSwitchToPartnerProposal}
+                className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white"
+              >
+                Предложить партнёрство (FLOW 09)
               </button>
             )}
           </div>

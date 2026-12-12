@@ -9,6 +9,7 @@ import { seedDiagnosticRagCases } from '@api/modules/diagnostic';
 import { seedExpertSupport } from '@api/modules/expert';
 import { seedMatchingContractors } from '@api/modules/matching';
 import { seedOrganizations } from '@api/modules/organizations';
+import { seedPartnerNetwork } from '@api/modules/partner-network';
 import { systemAuditEvents } from '@api/modules/system/system.schema';
 import { count } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -44,6 +45,7 @@ export async function runMigrateAndSeed(databaseUrl = config.DATABASE_URL): Prom
     await seedMatchingContractors(db);
     await seedCollaboration(db);
     await seedDeals(db);
+    await seedPartnerNetwork(db);
 
     const existing = await db.select({ value: count() }).from(systemAuditEvents);
     const total = existing[0]?.value ?? 0;

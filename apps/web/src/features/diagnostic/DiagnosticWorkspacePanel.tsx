@@ -26,6 +26,7 @@ import {
   useLaunchFastTrackCollaboration,
   useSubmitFastTrackClarification,
 } from '@/features/fast-track';
+import { CustomerProjectPartnerSection } from '@/features/partner-network';
 import { ProjectMatchingWorkspace } from '@/features/project-matching';
 import { MixedPains, RagPrecedents } from './DiagnosticPipeline';
 import { DiagnosticQuestionInput } from './DiagnosticQuestionInput';
@@ -311,6 +312,8 @@ function ActiveSessionView({
           onContinueIndependently={() => setExpertOriginStage(null)}
         />
       )}
+
+      {!showExpertSupport && <CustomerProjectPartnerSection token={token} sessionId={session.id} />}
 
       {!showExpertSupport &&
         session.status === 'awaiting_confirmation' &&

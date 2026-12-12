@@ -25,3 +25,16 @@ export {
   syncExpertRequestStatusToDiagnosticSession,
 } from './expert-bridge';
 export { KB_VERSION } from './knowledge-base';
+export {
+  type DiagnosticProjectContextForPartner,
+  type DiagnosticProjectCustomerContacts,
+  type DiagnosticProjectDraftBrief,
+  type DiagnosticProjectForPartnerNetwork,
+  getDiagnosticProjectContextForPartner,
+  listDiagnosticProjectsForPartnerNetwork,
+  type PublishPartnerMethodologyInsightInput,
+  publishPartnerMethodologyInsightToRag,
+  type RecordPartnerDiagnosticReturnInput,
+  recordPartnerDiagnosticReturnToSession,
+  searchDiagnosticRagByQuery,
+} from './partner-bridge';

@@ -14,6 +14,7 @@ import { diagnosticRoutes } from './modules/diagnostic';
 import { expertRoutes } from './modules/expert';
 import { matchingRoutes } from './modules/matching';
 import { organizationsRoutes } from './modules/organizations';
+import { partnerNetworkRoutes } from './modules/partner-network';
 import { systemRoutes } from './modules/system';
 
 export function createApp() {
@@ -44,7 +45,8 @@ export function createApp() {
     .route('/api/v1/contractor', contractorRoutes)
     .route('/api/v1/matching', matchingRoutes)
     .route('/api/v1/collaboration', collaborationRoutes)
-    .route('/api/v1/deals', dealsRoutes);
+    .route('/api/v1/deals', dealsRoutes)
+    .route('/api/v1/partner-network', partnerNetworkRoutes);
 
   base.get('/api/metrics', (c) => {
     return c.body(renderPrometheusMetrics(), 200, {
