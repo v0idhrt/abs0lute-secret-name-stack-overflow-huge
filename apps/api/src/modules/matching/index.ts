@@ -1,3 +1,14 @@
+export {
+  appendSystemMessageToOrderThread,
+  applyPrimaryContractorSelectionOnMatching,
+  deriveOrderPublicationLifecycle,
+  findOrderThreadForCollaboration,
+  hasContractorFullTzAccess,
+  listOrderThreadsBySessionForCollaboration,
+  listProjectBidsAndProposalsForCollaboration,
+  resolveProjectAllowedDealFormat,
+  resumeProjectSearchOnMatching,
+} from './collaboration-bridge';
 export { resetMatchingRepository } from './matching.repository';
 export { matchingRoutes } from './matching.routes';
 export {

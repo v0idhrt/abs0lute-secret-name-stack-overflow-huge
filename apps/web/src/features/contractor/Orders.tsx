@@ -1,11 +1,15 @@
 import {
+  ALLOWED_DEAL_FORMAT_LABELS,
   COLLABORATION_PROPOSAL_STATUS_LABELS,
   type ContractorPortfolioCase,
+  calculateSafeDealCommissionPreview,
   DESIRED_TIMELINE_LABELS,
   type ExecutorProposalInboxItem,
   MARKETPLACE_ORDER_STATUS_LABELS,
   ORDER_BID_COST_TYPE_LABELS,
+  ORDER_BID_PRICE_OPTION_LABELS,
   ORDER_BID_STATUS_LABELS,
+  ORDER_BID_TIMELINE_OPTION_LABELS,
   type OrderBid,
 } from '@app/shared';
 import { useState } from 'react';
@@ -49,6 +53,8 @@ export function Orders(props: Props) {
 function Marketplace({ token, cases, verify }: Props) {
   const { orders, apply } = useMarketplace(token);
   const data = orders.data;
+  const quota = data?.demoResponseQuota;
+  const commission = calculateSafeDealCommissionPreview(0);
   return (
     <>
       <form
@@ -60,6 +66,7 @@ function Marketplace({ token, cases, verify }: Props) {
         }}
       >
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Field label="Поиск по заказам" name="q" />
           <Field label="Отрасль" name="industry" />
           <Field label="Тип решения" name="solutionType" />
           <Field label="Услуга" name="service" />
@@ -70,12 +77,26 @@ function Marketplace({ token, cases, verify }: Props) {
             name="desiredTimeline"
             options={{ '': 'Любой', ...DESIRED_TIMELINE_LABELS }}
           />
+          <Select
+            label="Допустимый формат сделки"
+            name="allowedDealFormat"
+            options={{ '': 'Любой', safe_deal_only: 'Только безопасная сделка' }}
+          />
         </div>
         <button type="submit" className={button}>
           Применить фильтры
         </button>
       </form>
       <QueryState query={orders} />
+      {quota && (
+        <aside className={panel} aria-label="Демо-пакет откликов">
+          <p>
+            Доступно откликов: {quota.remainingSlots} из {quota.totalSlots}
+          </p>
+          <p>{quota.tariffLabel}</p>
+          <p>Ответы на персональные приглашения не расходуют пакет откликов</p>
+        </aside>
+      )}
       {data && !data.canSubmitBid && (
         <aside className={panel}>
           <p>{data.bidBlockedReason || 'Для отклика пройдите верификацию.'}</p>
@@ -85,31 +106,63 @@ function Marketplace({ token, cases, verify }: Props) {
         </aside>
       )}
       {data?.orders.length === 0 && <p>Подходящих заказов пока нет.</p>}
-      {data?.orders.map((order) => (
-        <article key={order.id} className={panel}>
-          <h2>{order.title}</h2>
-          <p>
-            {order.publicCompanyLabel} · {order.industry} ·{' '}
-            {MARKETPLACE_ORDER_STATUS_LABELS[order.status]}
-          </p>
-          <p>{order.businessProblem}</p>
-          <p>{order.proposedSolutionSummary}</p>
-          <p>
-            {order.solutionType} · {order.requiredServices.join(', ')} ·{' '}
-            {order.technologies.join(', ')}
-          </p>
-          <p>
-            {order.budgetLabel} · {order.desiredTimelineLabel}
-          </p>
-          <Specification spec={order.approvedTzSnapshot} note={order.customerNote} />
-          <BidComposer
-            token={token}
-            orderId={order.id}
-            cases={cases}
-            blocked={!data.canSubmitBid}
-          />
-        </article>
-      ))}
+      {data?.orders.map((order) => {
+        return (
+          <article key={order.id} className={panel}>
+            <h2>{order.title}</h2>
+            <div className="flex flex-wrap gap-2">
+              {order.allowedDealFormat === 'safe_deal_only' && (
+                <span className="inline-block rounded border border-slate-600 px-2 py-1">
+                  Только безопасная сделка
+                </span>
+              )}
+              {order.hasFullTzAccess === false && (
+                <span className="inline-block rounded border border-slate-600 px-2 py-1">
+                  Краткий бриф (полное ТЗ открывается по разрешению заказчика)
+                </span>
+              )}
+            </div>
+            <p>
+              {order.publicCompanyLabel} · {order.industry} ·{' '}
+              {MARKETPLACE_ORDER_STATUS_LABELS[order.status]}
+            </p>
+            <p>{order.businessProblem}</p>
+            <p>{order.proposedSolutionSummary}</p>
+            <p>
+              {order.solutionType} · {order.requiredServices.join(', ')} ·{' '}
+              {order.technologies.join(', ')}
+            </p>
+            <p>
+              {order.budgetLabel} · {order.desiredTimelineLabel}
+            </p>
+            {order.shortBrief && (
+              <div className="space-y-1 rounded border border-slate-700 p-3">
+                <h3>Краткий бриф</h3>
+                <p>{order.shortBrief.anonymizedBusinessContext}</p>
+                <p>{order.shortBrief.problemSummary}</p>
+                <p>{order.shortBrief.keyRequirements.join(', ')}</p>
+                <p>
+                  {order.shortBrief.budgetSummary} · {order.shortBrief.timelineSummary}
+                </p>
+              </div>
+            )}
+            <aside className="rounded border border-slate-700 p-3">
+              <p>
+                Безопасная сделка с сопровождением куратора: комиссия{' '}
+                {commission.customerCommissionPercent}% с заказчика и{' '}
+                {commission.contractorCommissionPercent}% с исполнителя.
+              </p>
+            </aside>
+            <Specification spec={order.approvedTzSnapshot} note={order.customerNote} />
+            <BidComposer
+              token={token}
+              orderId={order.id}
+              cases={cases}
+              blocked={!data.canSubmitBid}
+            />
+          </article>
+        );
+      })}
     </>
   );
 }
@@ -159,7 +212,10 @@ function BidComposer({
   blocked: boolean;
 }) {
   const action = useSubmitBid(token, orderId);
-  const [clarify, setClarify] = useState(false);
+  const [mode, setMode] = useState('estimate');
+  const [priceOption, setPriceOption] = useState('exact');
+  const [timelineOption, setTimelineOption] = useState('days');
+  const clarify = mode === 'clarify_before_estimate';
   return (
     <Form
       label="Отклик на заказ"
@@ -174,12 +230,77 @@ function BidComposer({
           estimate: 'Дать оценку стоимости и срока',
           clarify_before_estimate: 'Уточнить детали перед оценкой',
         }}
-        onChange={(e) => setClarify(e.target.value === 'clarify_before_estimate')}
+        value={mode}
+        onChange={(e) => setMode(e.target.value)}
       />
       {clarify ? (
         <Area label="Вопросы заказчику" name="clarificationQuestions" required maxLength={2500} />
       ) : (
-        <EstimateFields />
+        <>
+          <Select
+            name="priceOption"
+            label="Вариант стоимости (FLOW 02)"
+            options={ORDER_BID_PRICE_OPTION_LABELS}
+            value={priceOption}
+            onChange={(e) => setPriceOption(e.target.value)}
+          />
+          {priceOption === 'range' ? (
+            <div className={grid}>
+              <Field
+                label="Стоимость от, ₽"
+                name="proposedCostMinRub"
+                type="number"
+                min={0}
+                required
+              />
+              <Field
+                label="Стоимость до, ₽"
+                name="proposedCostMaxRub"
+                type="number"
+                min={0}
+                required
+              />
+              <Select
+                label="Тип стоимости"
+                name="costType"
+                options={ORDER_BID_COST_TYPE_LABELS}
+                defaultValue="preliminary"
+              />
+            </div>
+          ) : priceOption === 'negotiable' ? (
+            <p>Стоимость и детали обсудим в переписке.</p>
+          ) : (
+            <div className={grid}>
+              <Field label="Стоимость, ₽" name="proposedCostRub" type="number" min={0} required />
+              <Select
+                label="Тип стоимости"
+                name="costType"
+                options={ORDER_BID_COST_TYPE_LABELS}
+                defaultValue="preliminary"
+              />
+            </div>
+          )}
+          <Select
+            name="timelineOption"
+            label="Вариант срока"
+            options={ORDER_BID_TIMELINE_OPTION_LABELS}
+            value={timelineOption}
+            onChange={(e) => setTimelineOption(e.target.value)}
+          />
+          {timelineOption === 'negotiable' ? (
+            <p>Срок обсудим в переписке.</p>
+          ) : (
+            <div className={grid}>
+              <Field label="Срок в днях" name="proposedTimelineDays" type="number" min={1} />
+              <Field
+                label="Срок выполнения"
+                name="proposedTimelineLabel"
+                placeholder="Например, 2 недели"
+                minLength={2}
+              />
+            </div>
+          )}
+        </>
       )}
       <Area label="Сопроводительное письмо" name="coverLetter" maxLength={2500} />
       {cases.length > 0 && (
@@ -268,6 +389,11 @@ function Invitation({ item, token }: { item: ExecutorProposalInboxItem; token: s
         {item.publicCompanyLabel} · {item.industry} ·{' '}
         {COLLABORATION_PROPOSAL_STATUS_LABELS[proposal.status]}
       </p>
+      <p>Ответ на приглашение бесплатен и не расходует квоту откликов</p>
+      {proposal.allowedDealFormat && (
+        <p>Допустимый формат сделки: {ALLOWED_DEAL_FORMAT_LABELS[proposal.allowedDealFormat]}</p>
+      )}
+      <p>Структурированное КП формируется в разделе «Сообщения».</p>
       <p>{item.businessProblem}</p>
       <p>
         {proposal.budgetLabel} · {proposal.desiredTimelineLabel}

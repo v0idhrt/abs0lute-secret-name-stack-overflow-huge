@@ -711,3 +711,34 @@ export async function resolveMyExpertReview(
   recordDomainEvent('diagnostic', 'resolve_expert_review', 'ok');
   return toPublicDiagnosticSession(updated);
 }
+
+export interface DiagnosticSessionTzInfo {
+  sessionId: string;
+  businessProfileId: string;
+  createdByUserId: string;
+  projectTitle: string;
+  tzVersion: number;
+  approvedAt: string | null;
+}
+
+export async function findDiagnosticSessionTzInfo(
+  sessionId: string,
+): Promise<DiagnosticSessionTzInfo | null> {
+  const session = await getDiagnosticRepository().findSessionById(sessionId);
+  if (session?.status !== 'completed' || !session.result) {
+    return null;
+  }
+  const spec = session.result.technicalSpec;
+  const tzVersion = spec?.version ?? session.problemProposal?.revision ?? 1;
+  return {
+    sessionId: session.id,
+    businessProfileId: session.businessProfileId,
+    createdByUserId: session.createdByUserId,
+    projectTitle:
+      session.result.taskCard.confirmedProblem.slice(0, 120) ||
+      spec?.title ||
+      'Проект автоматизации',
+    tzVersion,
+    approvedAt: spec?.approvedAt ?? null,
+  };
+}

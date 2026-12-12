@@ -4,6 +4,7 @@ import { recordDomainEvent } from '@api/core/metrics';
 import { getCurrentUserFromHeader } from '@api/modules/auth';
 import { getCustomerWorkspaceForDiagnostic } from '@api/modules/business-profile';
 import {
+  findContractorFullProfileById,
   findContractorFullProfileByOwnerUserId,
   findPublicContractorById,
   listPublicVerifiedContractors,
@@ -11,11 +12,13 @@ import {
 import { getMyDiagnosticSession } from '@api/modules/diagnostic';
 import {
   AI_SUITABILITY_VERDICT_LABELS,
+  type AllowedDealFormat,
   type AuthUser,
   CONTRACTOR_VERIFICATION_LABELS,
   type CollaborationProposal,
   type CollaborationProposalTzSnapshot,
   type ContractorCaseStudy,
+  type ContractorCatalogueQuery,
   type ContractorProfileDetailResponse,
   type ContractorSummary,
   type ContractorVerificationLifecycleStatus,
@@ -23,12 +26,16 @@ import {
   type CustomerDecideBidRequest,
   type CustomerProjectMarketplaceState,
   DESIRED_TIMELINE_LABELS,
+  type DemoResponseQuota,
   type DesiredTimeline,
   type DiagnosticFinalResult,
   type DiagnosticSession,
   type EstimatedBudgetRange,
   type ExecutorProposalInboxItem,
+  type FullTzAccessMode,
+  type GrantFullTzAccessRequest,
   type ListCollaborationProposalsResponse,
+  type ListContractorCatalogueResponse,
   type ListExecutorProposalsResponse,
   type ListMarketplaceOrdersResponse,
   type ListMyBidsResponse,
@@ -36,9 +43,14 @@ import {
   type MarketplaceOrder,
   type MarketplaceOrdersFilterQuery,
   type OrderBid,
+  type OrderBidCostType,
+  type OrderBudgetMode,
   type OrderChatMessage,
   type OrderChatThread,
+  type OrderPublicationLifecycle,
+  type OrderTimelineMode,
   type ProjectMatchingResponse,
+  type ProjectShortBrief,
   type PublishMarketplaceOrderRequest,
   type RespondCollaborationProposalRequest,
   type SendCollaborationProposalsRequest,
@@ -51,8 +63,11 @@ import {
   type TechnicalSpecSection,
   TRANSACTIONAL_RELIABILITY_LABELS,
   type TransactionalReliabilityLevel,
+  type UpdateMarketplaceOrderLifecycleRequest,
   type UpdateOrderBidEstimateRequest,
+  type WithdrawCollaborationProposalRequest,
 } from '@app/shared';
+import { hasContractorFullTzAccess } from './collaboration-bridge';
 import {
   getMatchingRepository,
   type StoredOrderChatThread,
@@ -117,6 +132,9 @@ const PRAGMATIC_APPROACHES: SolutionApproach[] = [
 ];
 
 const BID_BLOCKED_REASON = 'Отправка откликов доступна после прохождения верификации менеджером';
+const DEMO_RESPONSE_QUOTA_TOTAL = 10;
+const DEMO_RESPONSE_QUOTA_LABEL =
+  'Демо-пакет исполнителя: 10 откликов (ответы на приглашения бесплатны)';
 
 const APPROACH_SERVICE_MAP: Record<SolutionApproach, string[]> = {
   organizational_change: ['Аудит и консалтинг'],
@@ -169,6 +187,25 @@ function textMatches(left: string, right: string): boolean {
   }
   const rightStems = new Set(tokenize(right).map(stem));
   return tokenize(left).some((token) => rightStems.has(stem(token)));
+}
+
+function queryMatchesHaystack(haystack: string, query: string): boolean {
+  const normalizedHaystack = normalize(haystack);
+  const normalizedQuery = normalize(query);
+  if (!normalizedQuery) {
+    return true;
+  }
+  if (normalizedHaystack.includes(normalizedQuery)) {
+    return true;
+  }
+  const queryTokens = tokenize(query);
+  if (queryTokens.length === 0) {
+    return true;
+  }
+  const haystackStems = new Set(tokenize(haystack).map(stem));
+  return queryTokens.every(
+    (token) => normalizedHaystack.includes(token) || haystackStems.has(stem(token)),
+  );
 }
 
 function buildBudgetRange(complexity: 'low' | 'medium' | 'high'): EstimatedBudgetRange {
@@ -711,6 +748,174 @@ async function requireAnyRole(
   return user;
 }
 
+async function loadMergedContractors(): Promise<ContractorSummary[]> {
+  const repository = getMatchingRepository();
+  const [catalogue, publicContractors] = await Promise.all([
+    repository.listContractors(),
+    listPublicVerifiedContractors(),
+  ]);
+  const contractorsById = new Map<string, ContractorSummary>();
+  for (const contractor of catalogue) {
+    contractorsById.set(contractor.id, contractor);
+  }
+  for (const contractor of publicContractors) {
+    contractorsById.set(contractor.id, contractor);
+  }
+  return Array.from(contractorsById.values());
+}
+
+function computeCatalogueBaseScore(contractor: ContractorSummary): number {
+  const professionalScore =
+    contractor.professionalReputation?.score ?? Math.round(contractor.reputationScore * 14);
+  const transactionalModifier = contractor.transactionalReputation?.rankingModifier ?? 0;
+  const ratingComponent = Math.round(contractor.reputationScore * 4);
+  return Math.max(
+    1,
+    Math.min(100, Math.round(professionalScore * 0.7 + ratingComponent + transactionalModifier)),
+  );
+}
+
+function matchesContractorCatalogueQuery(
+  contractor: ContractorSummary,
+  query: ContractorCatalogueQuery,
+): boolean {
+  if (query.q?.trim()) {
+    const haystack = [
+      contractor.name,
+      contractor.headline,
+      contractor.description,
+      ...contractor.competencies,
+      ...contractor.services,
+      ...contractor.systemsStack,
+    ].join(' ');
+    if (!queryMatchesHaystack(haystack, query.q)) {
+      return false;
+    }
+  }
+  if (query.industry?.trim()) {
+    const industryMatched =
+      contractor.industries.some((industry) => textMatches(industry, query.industry ?? '')) ||
+      contractor.cases.some((caseStudy) =>
+        textMatches(caseStudy.clientIndustry, query.industry ?? ''),
+      );
+    if (!industryMatched) {
+      return false;
+    }
+  }
+  if (query.service?.trim()) {
+    const serviceMatched =
+      contractor.services.some((service) => textMatches(service, query.service ?? '')) ||
+      contractor.competencies.some((competency) => textMatches(competency, query.service ?? ''));
+    if (!serviceMatched) {
+      return false;
+    }
+  }
+  if (query.solutionType?.trim()) {
+    const solutionCandidates = [
+      ...(contractor.solutionTypes ?? []),
+      ...contractor.supportedApproaches,
+      ...contractor.supportedApproaches.map((approach) => SOLUTION_APPROACH_LABELS[approach]),
+    ];
+    if (!solutionCandidates.some((candidate) => textMatches(candidate, query.solutionType ?? ''))) {
+      return false;
+    }
+  }
+  if (query.technology?.trim()) {
+    const techCandidates = [
+      ...contractor.systemsStack,
+      ...contractor.competencies,
+      ...contractor.cases.flatMap((caseStudy) => caseStudy.systemsInvolved),
+    ];
+    if (!techCandidates.some((candidate) => textMatches(candidate, query.technology ?? ''))) {
+      return false;
+    }
+  }
+  if (query.workFormat) {
+    const effectiveWorkFormat = contractor.workFormat ?? 'remote';
+    if (effectiveWorkFormat !== query.workFormat) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function listContractorCatalogue(
+  authHeader: string | undefined,
+  query: ContractorCatalogueQuery,
+): Promise<ListContractorCatalogueResponse> {
+  const user = await requireAnyRole(authHeader, ['customer', 'executor', 'curator', 'manager']);
+  const repository = getMatchingRepository();
+  const allContractors = await loadMergedContractors();
+  const filtered = allContractors.filter((contractor) =>
+    matchesContractorCatalogueQuery(contractor, query),
+  );
+
+  let context: MatchingContext | null = null;
+  let proposalsByContractorId = new Map<string, CollaborationProposal>();
+
+  if (query.sessionId && user.role === 'customer') {
+    try {
+      const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+      const session = await getMyDiagnosticSession(authHeader, query.sessionId);
+      if (
+        session.businessProfileId === workspace.profile.id &&
+        session.status === 'completed' &&
+        session.result
+      ) {
+        const approvedTz = buildApprovedTechnicalSpec(session, session.result);
+        context = buildMatchingContext(
+          workspace.profile.industry.value,
+          workspace.systems,
+          session,
+          session.result,
+          approvedTz,
+        );
+        const proposals = await repository.listProposalsBySessionId(
+          workspace.profile.id,
+          session.id,
+        );
+        proposalsByContractorId = new Map(
+          proposals.map((proposal) => [proposal.contractorId, proposal]),
+        );
+      }
+    } catch {
+      // Non-owner or unavailable session: fall back to general catalogue ranking
+    }
+  }
+
+  const contractors = filtered
+    .map((contractor) => {
+      if (context) {
+        const evaluation = evaluateContractor(contractor, context);
+        const existingProposal = proposalsByContractorId.get(contractor.id) ?? null;
+        return {
+          contractor,
+          relevanceScore: evaluation.relevanceScore,
+          matchArguments: evaluation.matchArguments,
+          relevantCases: evaluation.relevantCases,
+          existingProposalId: existingProposal?.id ?? null,
+          existingProposalStatus: existingProposal?.status ?? null,
+        };
+      }
+      return {
+        contractor,
+        relevanceScore: computeCatalogueBaseScore(contractor),
+        matchArguments: genericMatchArguments(contractor),
+        relevantCases: contractor.cases.slice(0, 3),
+        existingProposalId: null,
+        existingProposalStatus: null,
+      };
+    })
+    .sort(
+      (left, right) =>
+        right.relevanceScore - left.relevanceScore ||
+        right.contractor.reputationScore - left.contractor.reputationScore,
+    );
+
+  recordDomainEvent('matching', 'list_contractor_catalogue', 'ok');
+  return { contractors };
+}
+
 export async function getProjectMatching(
   authHeader: string | undefined,
   sessionId: string,
@@ -728,20 +933,10 @@ export async function getProjectMatching(
   );
 
   const repository = getMatchingRepository();
-  const [catalogue, publicContractors, proposals] = await Promise.all([
-    repository.listContractors(),
-    listPublicVerifiedContractors(),
+  const [contractors, proposals] = await Promise.all([
+    loadMergedContractors(),
     repository.listProposalsBySessionId(workspace.profile.id, session.id),
   ]);
-
-  const contractorsById = new Map<string, ContractorSummary>();
-  for (const contractor of catalogue) {
-    contractorsById.set(contractor.id, contractor);
-  }
-  for (const contractor of publicContractors) {
-    contractorsById.set(contractor.id, contractor);
-  }
-  const contractors = Array.from(contractorsById.values());
 
   const proposalsByContractorId = new Map(
     proposals.map((proposal) => [proposal.contractorId, proposal]),
@@ -899,6 +1094,11 @@ function buildBudgetLabel(definedBudgetRub: number | null, fallbackLabel: string
   return definedBudgetRub !== null ? `${formatRub(definedBudgetRub)} ₽` : fallbackLabel;
 }
 
+async function resolveContractorOwnerUserId(contractorId: string): Promise<string | null> {
+  const fullProfile = await findContractorFullProfileById(contractorId);
+  return fullProfile?.ownerUserId ?? getContractorOwnerUserId(contractorId);
+}
+
 export async function sendCollaborationProposals(
   authHeader: string | undefined,
   sessionId: string,
@@ -911,17 +1111,10 @@ export async function sendCollaborationProposals(
   const repository = getMatchingRepository();
 
   const contractorIds = Array.from(new Set(input.contractorIds));
-  const [catalogue, publicContractors] = await Promise.all([
-    repository.listContractors(),
-    listPublicVerifiedContractors(),
-  ]);
-  const contractorsById = new Map<string, ContractorSummary>();
-  for (const contractor of catalogue) {
-    contractorsById.set(contractor.id, contractor);
-  }
-  for (const contractor of publicContractors) {
-    contractorsById.set(contractor.id, contractor);
-  }
+  const mergedContractors = await loadMergedContractors();
+  const contractorsById = new Map(
+    mergedContractors.map((contractor) => [contractor.id, contractor]),
+  );
   const selectedContractors = contractorIds.map((contractorId) => {
     const contractor = contractorsById.get(contractorId);
     if (!contractor) {
@@ -929,6 +1122,11 @@ export async function sendCollaborationProposals(
     }
     return contractor;
   });
+
+  const existingOrder = await repository.findMarketplaceOrderBySessionId(session.id);
+  const industry =
+    workspace.profile.industry.value ?? session.classification.industry ?? 'Не указана';
+  const publicCompanyLabel = existingOrder?.publicCompanyLabel ?? workspace.profile.companyName;
 
   const desiredTimeline: DesiredTimeline = input.desiredTimeline ?? approvedTz.desiredTimeline;
   const definedBudgetRub =
@@ -941,6 +1139,7 @@ export async function sendCollaborationProposals(
   const customerNote = result.customerNote ?? null;
   const coverLetter = input.coverLetter?.trim() || null;
   const createdProposals: CollaborationProposal[] = [];
+  const nowIso = new Date().toISOString();
 
   for (const contractor of selectedContractors) {
     const existing = await repository.findProposalBySessionAndContractor(
@@ -948,9 +1147,19 @@ export async function sendCollaborationProposals(
       session.id,
       contractor.id,
     );
+    const allowedDealFormat: AllowedDealFormat =
+      input.allowedDealFormat ??
+      existing?.allowedDealFormat ??
+      existingOrder?.allowedDealFormat ??
+      'any';
+    const grantFullTzAccess = input.grantFullTzAccess ?? existing?.grantFullTzAccess ?? true;
 
+    let savedProposal: CollaborationProposal;
     if (existing) {
-      await repository.updateProposal(existing.id, {
+      savedProposal = await repository.updateProposal(existing.id, {
+        ...(existing.status === 'withdrawn'
+          ? { status: 'sent' as const, terminationReason: null }
+          : {}),
         approvedTzSnapshot,
         customerNote,
         desiredTimeline,
@@ -958,29 +1167,129 @@ export async function sendCollaborationProposals(
         budgetLabel,
         definedBudgetRub,
         coverLetter,
+        allowedDealFormat,
+        grantFullTzAccess,
       });
-      continue;
+    } else {
+      savedProposal = await repository.createProposal({
+        sessionId: session.id,
+        businessProfileId: workspace.profile.id,
+        businessRequestId: session.businessRequestId,
+        createdByUserId: user.id,
+        contractorId: contractor.id,
+        contractorName: contractor.name,
+        contractorHeadline: contractor.headline,
+        contractorVerificationStatus: contractor.verificationStatus,
+        status: 'sent',
+        approvedTzSnapshot,
+        customerNote,
+        desiredTimeline,
+        desiredTimelineLabel: DESIRED_TIMELINE_LABELS[desiredTimeline],
+        budgetLabel,
+        definedBudgetRub,
+        coverLetter,
+        allowedDealFormat,
+        grantFullTzAccess,
+        terminationReason: null,
+      });
+      createdProposals.push(savedProposal);
     }
 
-    const created = await repository.createProposal({
-      sessionId: session.id,
-      businessProfileId: workspace.profile.id,
-      businessRequestId: session.businessRequestId,
-      createdByUserId: user.id,
+    const contractorOwnerUserId = await resolveContractorOwnerUserId(contractor.id);
+    const existingThread =
+      (await repository.findOrderThreadBySessionAndContractor(session.id, contractor.id)) ??
+      (await repository.findOrderThreadByProposalId(savedProposal.id));
+
+    let unifiedThread: StoredOrderChatThread;
+    if (existingThread) {
+      const nextMessages = [...existingThread.messages];
+      nextMessages.push(
+        buildSystemMessage(
+          existingThread.id,
+          existing
+            ? 'Заказчик обновил условия персонального приглашения по проекту.'
+            : 'Заказчик направил персональное приглашение к сотрудничеству по проекту.',
+          nowIso,
+        ),
+      );
+      if (coverLetter && (!existing || existing.coverLetter !== coverLetter)) {
+        nextMessages.push(
+          buildChatMessage({
+            threadId: existingThread.id,
+            senderUserId: user.id,
+            senderRole: 'customer',
+            senderName: user.fullName,
+            body: coverLetter,
+            createdAt: nowIso,
+          }),
+        );
+      }
+      unifiedThread = await repository.saveOrderThread({
+        ...existingThread,
+        orderId: existingThread.orderId ?? existingOrder?.id ?? null,
+        proposalId: savedProposal.id,
+        contractorOwnerUserId: existingThread.contractorOwnerUserId ?? contractorOwnerUserId,
+        messages: nextMessages,
+        updatedAt: nowIso,
+      });
+    } else {
+      const newThread = buildThread({
+        sessionId: session.id,
+        orderId: existingOrder?.id ?? null,
+        proposalId: savedProposal.id,
+        bidId: null,
+        dealId: null,
+        projectTitle: existingOrder?.title ?? projectTitleFor(result),
+        customerUserId: user.id,
+        customerDisplayLabel: publicCompanyLabel,
+        contractorId: contractor.id,
+        contractorName: contractor.name,
+        contractorOwnerUserId,
+        contextKind: 'collaboration_proposal',
+        messages: [],
+      });
+      const initialMessages: OrderChatMessage[] = [
+        buildSystemMessage(
+          newThread.id,
+          'Заказчик направил персональное приглашение к сотрудничеству по проекту.',
+          nowIso,
+        ),
+      ];
+      if (coverLetter) {
+        initialMessages.push(
+          buildChatMessage({
+            threadId: newThread.id,
+            senderUserId: user.id,
+            senderRole: 'customer',
+            senderName: user.fullName,
+            body: coverLetter,
+            createdAt: nowIso,
+          }),
+        );
+      }
+      unifiedThread = await repository.saveOrderThread({
+        ...newThread,
+        messages: initialMessages,
+        updatedAt: nowIso,
+      });
+    }
+
+    const existingInbox = await repository.findExecutorProposalInboxByProposalId(savedProposal.id);
+    await repository.saveExecutorProposalInbox({
+      proposalId: savedProposal.id,
       contractorId: contractor.id,
-      contractorName: contractor.name,
-      contractorHeadline: contractor.headline,
-      contractorVerificationStatus: contractor.verificationStatus,
-      status: 'sent',
-      approvedTzSnapshot,
-      customerNote,
-      desiredTimeline,
-      desiredTimelineLabel: DESIRED_TIMELINE_LABELS[desiredTimeline],
-      budgetLabel,
-      definedBudgetRub,
-      coverLetter,
+      publicCompanyLabel: existingInbox?.publicCompanyLabel ?? publicCompanyLabel,
+      industry: existingInbox?.industry ?? industry,
+      businessProblem: existingInbox?.businessProblem ?? result.taskCard.confirmedProblem,
+      proposedCostRub: existingInbox?.proposedCostRub ?? definedBudgetRub,
+      proposedTimelineLabel:
+        existingInbox?.proposedTimelineLabel ?? DESIRED_TIMELINE_LABELS[desiredTimeline],
+      contractorResponseNote: existingInbox?.contractorResponseNote ?? null,
+      threadId: unifiedThread.id,
+      allowedDealFormat,
+      grantFullTzAccess,
+      terminationReason: savedProposal.terminationReason ?? null,
     });
-    createdProposals.push(created);
   }
 
   const allProposals = await repository.listProposalsBySessionId(workspace.profile.id, session.id);
@@ -988,6 +1297,59 @@ export async function sendCollaborationProposals(
   recordDomainEvent('matching', 'send_proposals', 'ok');
 
   return { createdProposals, allProposals };
+}
+
+export async function withdrawCollaborationProposal(
+  authHeader: string | undefined,
+  sessionId: string,
+  proposalId: string,
+  input: WithdrawCollaborationProposalRequest,
+): Promise<CollaborationProposal> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+  if (session.businessProfileId !== workspace.profile.id) {
+    throw new AppError('SESSION_ACCESS_DENIED', 'Сессия принадлежит другому заказчику', 403);
+  }
+
+  const repository = getMatchingRepository();
+  const proposal = await repository.findProposalById(proposalId);
+  if (
+    !proposal ||
+    proposal.sessionId !== session.id ||
+    proposal.businessProfileId !== workspace.profile.id
+  ) {
+    throw new AppError('PROPOSAL_NOT_FOUND', 'Предложение сотрудничества не найдено', 404);
+  }
+  if (proposal.status === 'accepted') {
+    throw new AppError(
+      'PROPOSAL_NOT_WITHDRAWABLE',
+      'Принятое приглашение нельзя отозвать напрямую',
+      409,
+    );
+  }
+
+  const reason = input.reason?.trim();
+  const terminationReason = reason || 'Отозвано заказчиком';
+  const updated = await repository.updateProposal(proposal.id, {
+    status: 'withdrawn',
+    terminationReason,
+  });
+
+  const thread =
+    (await repository.findOrderThreadBySessionAndContractor(session.id, proposal.contractorId)) ??
+    (await repository.findOrderThreadByProposalId(proposal.id));
+  if (thread) {
+    const nowIso = new Date().toISOString();
+    const sysBody = reason
+      ? `Заказчик отозвал персональное приглашение. Причина: ${reason}`
+      : 'Заказчик отозвал персональное приглашение.';
+    await repository.saveOrderThread(
+      appendThreadMessage(thread, buildSystemMessage(thread.id, sysBody, nowIso)),
+    );
+  }
+
+  recordDomainEvent('matching', 'withdraw_proposal', 'ok');
+  return updated;
 }
 
 export async function listCollaborationProposals(
@@ -1026,6 +1388,8 @@ function buildChatMessage(input: {
   senderRole: OrderChatMessage['senderRole'];
   senderName: string;
   body: string;
+  isSystem?: boolean;
+  attachmentNames?: string[];
   createdAt: string;
 }): OrderChatMessage {
   return {
@@ -1035,8 +1399,24 @@ function buildChatMessage(input: {
     senderRole: input.senderRole,
     senderName: input.senderName,
     body: input.body,
+    ...(input.isSystem !== undefined ? { isSystem: input.isSystem } : {}),
+    ...(input.attachmentNames && input.attachmentNames.length > 0
+      ? { attachmentNames: input.attachmentNames }
+      : {}),
     createdAt: input.createdAt,
   };
+}
+
+function buildSystemMessage(threadId: string, body: string, createdAt: string): OrderChatMessage {
+  return buildChatMessage({
+    threadId,
+    senderUserId: 'system',
+    senderRole: 'system',
+    senderName: 'Система сопровождения',
+    body,
+    isSystem: true,
+    createdAt,
+  });
 }
 
 function buildThread(input: {
@@ -1086,10 +1466,158 @@ function appendThreadMessage(
 }
 
 function resolveOrderBudget(order: MarketplaceOrder): number {
-  return order.definedBudgetRub ?? order.estimatedBudgetRange.maxRub;
+  return (
+    order.definedBudgetRub ??
+    order.budgetMaxRub ??
+    order.budgetMinRub ??
+    order.estimatedBudgetRange.maxRub
+  );
+}
+
+function isOrderOpenForMarketplace(order: MarketplaceOrder): boolean {
+  const lifecycle = order.publicationLifecycle;
+  if (lifecycle === 'draft' || lifecycle === 'paused' || lifecycle === 'closed') {
+    return false;
+  }
+  return order.status === 'open' || order.status === 'in_negotiation';
+}
+
+function buildOrderShortBrief(input: {
+  industry: string;
+  publicCompanyLabel: string;
+  businessProblem: string;
+  solutionType: string;
+  sections: TechnicalSpecSection[];
+  budgetLabel: string;
+  timelineLabel: string;
+  technologies: string[];
+  allowTechnologiesDisclosure: boolean;
+}): ProjectShortBrief {
+  return {
+    industry: input.industry,
+    anonymizedBusinessContext: input.publicCompanyLabel,
+    problemSummary: input.businessProblem,
+    solutionType: input.solutionType,
+    keyRequirements: input.sections
+      .map((section) => section.title.trim())
+      .filter((title) => title.length > 0)
+      .slice(0, 6),
+    budgetSummary: input.budgetLabel,
+    timelineSummary: input.timelineLabel,
+    technologies: input.allowTechnologiesDisclosure ? input.technologies : [],
+  };
+}
+
+function redactTzSnapshotToShortBrief(
+  snapshot: CollaborationProposalTzSnapshot,
+  proposedSolutionSummary: string,
+): CollaborationProposalTzSnapshot {
+  return {
+    ...snapshot,
+    sections: [
+      {
+        id: 'short-brief',
+        title: 'Краткий бриф проекта',
+        content: proposedSolutionSummary,
+      },
+    ],
+  };
+}
+
+async function projectOrderForViewer(
+  order: MarketplaceOrder,
+  viewer: { role: AuthUser['role']; contractorId?: string },
+): Promise<MarketplaceOrder> {
+  const allowTechnologiesDisclosure = order.disclosure.allowTechnologiesDisclosure ?? true;
+  const shortBrief =
+    order.shortBrief ??
+    buildOrderShortBrief({
+      industry: order.industry,
+      publicCompanyLabel: order.publicCompanyLabel,
+      businessProblem: order.businessProblem,
+      solutionType: order.solutionType,
+      sections: order.approvedTzSnapshot.sections,
+      budgetLabel: order.budgetLabel,
+      timelineLabel: order.desiredTimelineLabel,
+      technologies: order.technologies,
+      allowTechnologiesDisclosure,
+    });
+
+  if (viewer.role !== 'executor' || !viewer.contractorId) {
+    return {
+      ...order,
+      shortBrief,
+      hasFullTzAccess: true,
+    };
+  }
+
+  const fullAccess = await hasContractorFullTzAccess({
+    businessProfileId: order.businessProfileId,
+    sessionId: order.sessionId,
+    contractorId: viewer.contractorId,
+  });
+
+  const scopedDisclosure = {
+    ...order.disclosure,
+    ...(order.disclosure.grantedContractorIds !== undefined
+      ? {
+          grantedContractorIds: order.disclosure.grantedContractorIds.includes(viewer.contractorId)
+            ? [viewer.contractorId]
+            : [],
+        }
+      : {}),
+  };
+
+  if (fullAccess) {
+    return {
+      ...order,
+      disclosure: scopedDisclosure,
+      shortBrief,
+      hasFullTzAccess: true,
+    };
+  }
+
+  return {
+    ...order,
+    technologies: allowTechnologiesDisclosure ? order.technologies : [],
+    disclosure: scopedDisclosure,
+    shortBrief: {
+      ...shortBrief,
+      technologies: allowTechnologiesDisclosure ? shortBrief.technologies : [],
+    },
+    approvedTzSnapshot: redactTzSnapshotToShortBrief(
+      order.approvedTzSnapshot,
+      order.proposedSolutionSummary,
+    ),
+    hasFullTzAccess: false,
+  };
+}
+
+async function computeDemoResponseQuota(contractorId: string): Promise<DemoResponseQuota> {
+  const bids = await getMatchingRepository().listOrderBidsByContractorId(contractorId);
+  const usedSlots = bids.length;
+  return {
+    totalSlots: DEMO_RESPONSE_QUOTA_TOTAL,
+    usedSlots,
+    remainingSlots: Math.max(0, DEMO_RESPONSE_QUOTA_TOTAL - usedSlots),
+    tariffLabel: DEMO_RESPONSE_QUOTA_LABEL,
+  };
 }
 
 function matchesFilter(order: MarketplaceOrder, filter: MarketplaceOrdersFilterQuery): boolean {
+  if (filter.q?.trim()) {
+    const haystack = [
+      order.title,
+      order.businessProblem,
+      order.proposedSolutionSummary,
+      order.industry,
+      order.solutionType,
+      ...order.technologies,
+    ].join(' ');
+    if (!queryMatchesHaystack(haystack, filter.q)) {
+      return false;
+    }
+  }
   if (filter.industry && !textMatches(order.industry, filter.industry)) {
     return false;
   }
@@ -1118,6 +1646,21 @@ function matchesFilter(order: MarketplaceOrder, filter: MarketplaceOrdersFilterQ
   if (filter.desiredTimeline && order.desiredTimeline !== filter.desiredTimeline) {
     return false;
   }
+  if (filter.allowedDealFormat) {
+    const orderFormat = order.allowedDealFormat ?? 'any';
+    if (orderFormat !== filter.allowedDealFormat) {
+      return false;
+    }
+  }
+  if (filter.publishedWithinDays !== undefined) {
+    const publishedMs = Date.parse(order.publishedAt);
+    if (!Number.isNaN(publishedMs)) {
+      const cutoffMs = Date.now() - filter.publishedWithinDays * 24 * 60 * 60 * 1000;
+      if (publishedMs < cutoffMs) {
+        return false;
+      }
+    }
+  }
   return true;
 }
 
@@ -1144,10 +1687,25 @@ export async function getExecutorMarketplaceOrders(
   filter: MarketplaceOrdersFilterQuery,
 ): Promise<ListMarketplaceOrdersResponse> {
   const { executor } = await requireExecutor(authHeader);
-  const orders = (await getMatchingRepository().listMarketplaceOrders())
-    .filter((order) => order.status === 'open' || order.status === 'in_negotiation')
+  const openOrders = (await getMatchingRepository().listMarketplaceOrders()).filter((order) =>
+    isOrderOpenForMarketplace(order),
+  );
+  const projectedOrders = await Promise.all(
+    openOrders.map((order) =>
+      projectOrderForViewer(order, { role: 'executor', contractorId: executor.contractorId }),
+    ),
+  );
+  const orders = projectedOrders
     .filter((order) => matchesFilter(order, filter))
     .sort((left, right) => right.publishedAt.localeCompare(left.publishedAt));
+
+  const demoResponseQuota = await computeDemoResponseQuota(executor.contractorId);
+  const canSubmitBid = executor.isApproved && demoResponseQuota.remainingSlots > 0;
+  const bidBlockedReason = !executor.isApproved
+    ? BID_BLOCKED_REASON
+    : demoResponseQuota.remainingSlots === 0
+      ? `Исчерпан лимит откликов в демо-пакете (${demoResponseQuota.totalSlots} из ${demoResponseQuota.totalSlots})`
+      : null;
 
   recordDomainEvent(
     'matching',
@@ -1157,8 +1715,9 @@ export async function getExecutorMarketplaceOrders(
 
   return {
     orders,
-    canSubmitBid: executor.isApproved,
-    bidBlockedReason: executor.isApproved ? null : BID_BLOCKED_REASON,
+    canSubmitBid,
+    bidBlockedReason,
+    demoResponseQuota,
   };
 }
 
@@ -1174,8 +1733,13 @@ export async function getMarketplaceOrder(
   if (user.role === 'customer' && order.createdByUserId !== user.id) {
     throw new AppError('ORDER_ACCESS_DENIED', 'Заказ принадлежит другому заказчику', 403);
   }
+  const executor = user.role === 'executor' ? await resolveExecutorContext(user) : null;
+  const projected = await projectOrderForViewer(order, {
+    role: user.role,
+    contractorId: executor?.contractorId,
+  });
   recordDomainEvent('matching', 'get_marketplace_order', 'ok');
-  return order;
+  return projected;
 }
 
 export async function getCustomerProjectMarketplace(
@@ -1185,7 +1749,8 @@ export async function getCustomerProjectMarketplace(
   const { user } = await getCustomerWorkspaceForDiagnostic(authHeader);
   const session = await getMyDiagnosticSession(authHeader, sessionId);
   const repository = getMatchingRepository();
-  const order = await repository.findMarketplaceOrderBySessionId(session.id);
+  const rawOrder = await repository.findMarketplaceOrderBySessionId(session.id);
+  const order = rawOrder ? await projectOrderForViewer(rawOrder, { role: 'customer' }) : null;
   const bids = order
     ? await repository.listOrderBidsByOrderId(order.id)
     : await repository.listOrderBidsBySessionId(session.id);
@@ -1197,6 +1762,146 @@ export async function getCustomerProjectMarketplace(
   recordDomainEvent('matching', 'get_customer_marketplace', 'ok');
 
   return { order, bids, threads };
+}
+
+function resolveMarketplaceOrderBudget(input: {
+  budgetMode?: OrderBudgetMode;
+  definedBudgetRub?: number | null;
+  budgetMinRub?: number | null;
+  budgetMaxRub?: number | null;
+  existing: MarketplaceOrder | null;
+  approvedTz: TechnicalSpecification;
+}): {
+  budgetMode: OrderBudgetMode;
+  definedBudgetRub: number | null;
+  budgetMinRub: number | null;
+  budgetMaxRub: number | null;
+  budgetLabel: string;
+} {
+  const mode: OrderBudgetMode =
+    input.budgetMode ??
+    input.existing?.budgetMode ??
+    ((input.definedBudgetRub ?? input.approvedTz.definedBudgetRub) !== null ? 'exact' : 'range');
+
+  if (mode === 'negotiable') {
+    return {
+      budgetMode: 'negotiable',
+      definedBudgetRub: null,
+      budgetMinRub: null,
+      budgetMaxRub: null,
+      budgetLabel: 'Обсуждается',
+    };
+  }
+
+  if (mode === 'range') {
+    const budgetMinRub =
+      input.budgetMinRub !== undefined
+        ? input.budgetMinRub
+        : (input.existing?.budgetMinRub ?? input.approvedTz.estimatedBudgetRange.minRub);
+    const budgetMaxRub =
+      input.budgetMaxRub !== undefined
+        ? input.budgetMaxRub
+        : (input.existing?.budgetMaxRub ?? input.approvedTz.estimatedBudgetRange.maxRub);
+
+    if (budgetMinRub !== null && budgetMaxRub !== null && budgetMinRub > budgetMaxRub) {
+      throw new AppError(
+        'INVALID_BUDGET_RANGE',
+        'Минимальный бюджет не может превышать максимальный',
+        400,
+      );
+    }
+
+    let budgetLabel: string;
+    if (budgetMinRub !== null && budgetMaxRub !== null) {
+      budgetLabel = `от ${formatRub(budgetMinRub)} до ${formatRub(budgetMaxRub)} ₽`;
+    } else if (budgetMinRub !== null) {
+      budgetLabel = `от ${formatRub(budgetMinRub)} ₽`;
+    } else if (budgetMaxRub !== null) {
+      budgetLabel = `до ${formatRub(budgetMaxRub)} ₽`;
+    } else {
+      budgetLabel = input.approvedTz.estimatedBudgetRange.formattedLabel;
+    }
+
+    return {
+      budgetMode: 'range',
+      definedBudgetRub: input.definedBudgetRub !== undefined ? input.definedBudgetRub : null,
+      budgetMinRub,
+      budgetMaxRub,
+      budgetLabel,
+    };
+  }
+
+  const definedBudgetRub =
+    input.definedBudgetRub !== undefined
+      ? input.definedBudgetRub
+      : (input.existing?.definedBudgetRub ?? input.approvedTz.definedBudgetRub);
+
+  return {
+    budgetMode: 'exact',
+    definedBudgetRub,
+    budgetMinRub: input.budgetMinRub ?? null,
+    budgetMaxRub: input.budgetMaxRub ?? null,
+    budgetLabel: buildBudgetLabel(
+      definedBudgetRub,
+      input.approvedTz.estimatedBudgetRange.formattedLabel,
+    ),
+  };
+}
+
+function resolveMarketplaceOrderTimeline(input: {
+  timelineMode?: OrderTimelineMode;
+  desiredTimeline: DesiredTimeline;
+  targetDeadlineDate?: string | null;
+  durationDays?: number | null;
+  existing: MarketplaceOrder | null;
+}): {
+  timelineMode: OrderTimelineMode;
+  targetDeadlineDate: string | null;
+  durationDays: number | null;
+  desiredTimelineLabel: string;
+} {
+  const timelineMode: OrderTimelineMode =
+    input.timelineMode ?? input.existing?.timelineMode ?? 'preset';
+  const targetDeadlineDate =
+    input.targetDeadlineDate !== undefined
+      ? input.targetDeadlineDate
+      : (input.existing?.targetDeadlineDate ?? null);
+  const durationDays =
+    input.durationDays !== undefined ? input.durationDays : (input.existing?.durationDays ?? null);
+
+  if (timelineMode === 'target_date' && targetDeadlineDate?.trim()) {
+    return {
+      timelineMode,
+      targetDeadlineDate: targetDeadlineDate.trim(),
+      durationDays: null,
+      desiredTimelineLabel: `до ${targetDeadlineDate.trim()}`,
+    };
+  }
+
+  if (timelineMode === 'duration_days' && durationDays) {
+    return {
+      timelineMode,
+      targetDeadlineDate: null,
+      durationDays,
+      desiredTimelineLabel: `${durationDays} дн.`,
+    };
+  }
+
+  if (timelineMode === 'negotiable') {
+    return {
+      timelineMode,
+      targetDeadlineDate: null,
+      durationDays: null,
+      desiredTimelineLabel: 'Обсуждается',
+    };
+  }
+
+  return {
+    timelineMode,
+    targetDeadlineDate,
+    durationDays,
+    desiredTimelineLabel: DESIRED_TIMELINE_LABELS[input.desiredTimeline],
+  };
 }
 
 export async function publishMarketplaceOrder(
@@ -1218,8 +1923,6 @@ export async function publishMarketplaceOrder(
     ? `Компания из отрасли «${industry}»`
     : workspace.profile.companyName;
   const desiredTimeline = input.desiredTimeline ?? approvedTz.desiredTimeline;
-  const definedBudgetRub =
-    input.definedBudgetRub !== undefined ? input.definedBudgetRub : approvedTz.definedBudgetRub;
   const requiredServices = deriveOrderServices(
     approvedTz.recommendedApproach,
     input.requiredServices,
@@ -1228,13 +1931,68 @@ export async function publishMarketplaceOrder(
   const customerNote =
     input.customerNote === undefined ? (result.customerNote ?? null) : input.customerNote;
 
+  const allowTechnologiesDisclosure =
+    input.allowTechnologiesDisclosure ?? existing?.disclosure.allowTechnologiesDisclosure ?? true;
+  const fullTzAccessMode: FullTzAccessMode =
+    input.fullTzAccessMode ?? existing?.disclosure.fullTzAccessMode ?? 'public_on_marketplace';
+  const grantedContractorIds = existing?.disclosure.grantedContractorIds ?? [];
+  const allowedDealFormat: AllowedDealFormat =
+    input.allowedDealFormat ?? existing?.allowedDealFormat ?? 'any';
+
+  const budget = resolveMarketplaceOrderBudget({
+    budgetMode: input.budgetMode,
+    definedBudgetRub: input.definedBudgetRub,
+    budgetMinRub: input.budgetMinRub,
+    budgetMaxRub: input.budgetMaxRub,
+    existing,
+    approvedTz,
+  });
+  const timeline = resolveMarketplaceOrderTimeline({
+    timelineMode: input.timelineMode,
+    desiredTimeline,
+    targetDeadlineDate: input.targetDeadlineDate,
+    durationDays: input.durationDays,
+    existing,
+  });
+
+  const solutionType =
+    input.solutionType?.trim() || SOLUTION_APPROACH_LABELS[approvedTz.recommendedApproach];
+  const approvedTzSnapshot = buildTzSnapshot(approvedTz);
+  const shortBrief = buildOrderShortBrief({
+    industry,
+    publicCompanyLabel,
+    businessProblem: result.taskCard.confirmedProblem,
+    solutionType,
+    sections: approvedTzSnapshot.sections,
+    budgetLabel: budget.budgetLabel,
+    timelineLabel: timeline.desiredTimelineLabel,
+    technologies,
+    allowTechnologiesDisclosure,
+  });
+
+  let nextStatus: MarketplaceOrder['status'];
+  let nextLifecycle: OrderPublicationLifecycle;
+  if (input.saveAsDraft === true) {
+    nextStatus = 'draft';
+    nextLifecycle = 'draft';
+  } else if (
+    existing &&
+    (existing.status === 'contractor_selected' || existing.status === 'closed')
+  ) {
+    nextStatus = existing.status;
+    nextLifecycle = existing.status === 'closed' ? 'closed' : 'paused';
+  } else {
+    nextStatus = 'open';
+    nextLifecycle = 'published';
+  }
+
   const order: MarketplaceOrder = {
     id: existing?.id ?? `order-${randomUUID()}`,
     sessionId: session.id,
     businessProfileId: workspace.profile.id,
     businessRequestId: session.businessRequestId,
     createdByUserId: user.id,
-    title: projectTitleFor(result),
+    title: input.title?.trim() || existing?.title || projectTitleFor(result),
     publicCompanyLabel,
     companyWebsite: input.hideWebsite ? null : workspace.profile.website,
     industry,
@@ -1242,34 +2000,256 @@ export async function publishMarketplaceOrder(
     proposedSolutionSummary: approvedTz.executiveSummary,
     recommendedApproach: approvedTz.recommendedApproach,
     isAiNeeded: approvedTz.isAiNeeded,
-    solutionType:
-      input.solutionType?.trim() || SOLUTION_APPROACH_LABELS[approvedTz.recommendedApproach],
+    solutionType,
     requiredServices,
     technologies,
-    approvedTzSnapshot: buildTzSnapshot(approvedTz),
+    approvedTzSnapshot,
     customerNote,
     desiredTimeline,
-    desiredTimelineLabel: DESIRED_TIMELINE_LABELS[desiredTimeline],
-    budgetLabel: buildBudgetLabel(definedBudgetRub, approvedTz.estimatedBudgetRange.formattedLabel),
-    definedBudgetRub,
+    desiredTimelineLabel: timeline.desiredTimelineLabel,
+    budgetLabel: budget.budgetLabel,
+    definedBudgetRub: budget.definedBudgetRub,
     estimatedBudgetRange: approvedTz.estimatedBudgetRange,
     disclosure: {
       hideCompanyName: input.hideCompanyName,
       hideWebsite: input.hideWebsite,
       publicCompanyLabel,
+      allowTechnologiesDisclosure,
+      fullTzAccessMode,
+      grantedContractorIds,
     },
-    status:
-      existing && (existing.status === 'contractor_selected' || existing.status === 'closed')
-        ? existing.status
-        : 'open',
+    status: nextStatus,
+    publicationLifecycle: nextLifecycle,
+    allowedDealFormat,
+    budgetMode: budget.budgetMode,
+    budgetMinRub: budget.budgetMinRub,
+    budgetMaxRub: budget.budgetMaxRub,
+    budgetConfirmed: input.budgetConfirmed ?? existing?.budgetConfirmed ?? true,
+    timelineMode: timeline.timelineMode,
+    targetDeadlineDate: timeline.targetDeadlineDate,
+    durationDays: timeline.durationDays,
+    timelineConfirmed: input.timelineConfirmed ?? existing?.timelineConfirmed ?? true,
+    shortBrief,
+    hasFullTzAccess: true,
+    attachedDocumentIds: input.attachedDocumentIds ?? existing?.attachedDocumentIds ?? [],
     bidsCount: existing?.bidsCount ?? 0,
-    publishedAt: existing?.publishedAt ?? nowIso,
+    publishedAt: !existing || existing.status === 'draft' ? nowIso : existing.publishedAt,
     updatedAt: nowIso,
   };
 
   const saved = await repository.saveMarketplaceOrder(order);
-  recordDomainEvent('matching', 'publish_marketplace_order', 'ok');
+  recordDomainEvent('matching', 'publish_marketplace_order', input.saveAsDraft ? 'draft' : 'ok');
   return saved;
+}
+
+export async function setContractorFullTzAccess(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: GrantFullTzAccessRequest,
+): Promise<CustomerProjectMarketplaceState> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+  if (session.businessProfileId !== workspace.profile.id) {
+    throw new AppError('SESSION_ACCESS_DENIED', 'Сессия принадлежит другому заказчику', 403);
+  }
+
+  const repository = getMatchingRepository();
+  const nowIso = new Date().toISOString();
+  let order = await repository.findMarketplaceOrderBySessionId(session.id);
+
+  if (!order) {
+    const result = requireCompletedResult(session);
+    const approvedTz = buildApprovedTechnicalSpec(session, result);
+    const industry =
+      workspace.profile.industry.value ?? session.classification.industry ?? 'Не указана';
+    const publicCompanyLabel = workspace.profile.companyName;
+    const solutionType = SOLUTION_APPROACH_LABELS[approvedTz.recommendedApproach];
+    const technologies = deriveOrderTechnologies(undefined, workspace.systems);
+    const approvedTzSnapshot = buildTzSnapshot(approvedTz);
+    const budgetLabel = buildBudgetLabel(
+      approvedTz.definedBudgetRub,
+      approvedTz.estimatedBudgetRange.formattedLabel,
+    );
+    const desiredTimelineLabel = DESIRED_TIMELINE_LABELS[approvedTz.desiredTimeline];
+
+    order = {
+      id: `order-${randomUUID()}`,
+      sessionId: session.id,
+      businessProfileId: workspace.profile.id,
+      businessRequestId: session.businessRequestId,
+      createdByUserId: user.id,
+      title: projectTitleFor(result),
+      publicCompanyLabel,
+      companyWebsite: workspace.profile.website,
+      industry,
+      businessProblem: result.taskCard.confirmedProblem,
+      proposedSolutionSummary: approvedTz.executiveSummary,
+      recommendedApproach: approvedTz.recommendedApproach,
+      isAiNeeded: approvedTz.isAiNeeded,
+      solutionType,
+      requiredServices: deriveOrderServices(approvedTz.recommendedApproach, undefined),
+      technologies,
+      approvedTzSnapshot,
+      customerNote: result.customerNote ?? null,
+      desiredTimeline: approvedTz.desiredTimeline,
+      desiredTimelineLabel,
+      budgetLabel,
+      definedBudgetRub: approvedTz.definedBudgetRub,
+      estimatedBudgetRange: approvedTz.estimatedBudgetRange,
+      disclosure: {
+        hideCompanyName: false,
+        hideWebsite: false,
+        publicCompanyLabel,
+        allowTechnologiesDisclosure: true,
+        fullTzAccessMode: 'brief_only_until_granted',
+        grantedContractorIds: input.granted ? [input.contractorId] : [],
+      },
+      status: 'draft',
+      publicationLifecycle: 'draft',
+      allowedDealFormat: 'any',
+      budgetMode: approvedTz.definedBudgetRub !== null ? 'exact' : 'range',
+      budgetMinRub: null,
+      budgetMaxRub: null,
+      budgetConfirmed: true,
+      timelineMode: 'preset',
+      targetDeadlineDate: null,
+      durationDays: null,
+      timelineConfirmed: true,
+      shortBrief: buildOrderShortBrief({
+        industry,
+        publicCompanyLabel,
+        businessProblem: result.taskCard.confirmedProblem,
+        solutionType,
+        sections: approvedTzSnapshot.sections,
+        budgetLabel,
+        timelineLabel: desiredTimelineLabel,
+        technologies,
+        allowTechnologiesDisclosure: true,
+      }),
+      hasFullTzAccess: true,
+      attachedDocumentIds: [],
+      bidsCount: 0,
+      publishedAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } else {
+    const grantedSet = new Set(order.disclosure.grantedContractorIds ?? []);
+    if (input.granted) {
+      grantedSet.add(input.contractorId);
+    } else {
+      grantedSet.delete(input.contractorId);
+    }
+    order = {
+      ...order,
+      disclosure: {
+        ...order.disclosure,
+        grantedContractorIds: Array.from(grantedSet),
+      },
+      updatedAt: nowIso,
+    };
+  }
+
+  const savedOrder = await repository.saveMarketplaceOrder(order);
+
+  const proposal = await repository.findProposalBySessionAndContractor(
+    workspace.profile.id,
+    session.id,
+    input.contractorId,
+  );
+  if (proposal) {
+    await repository.updateProposal(proposal.id, { grantFullTzAccess: input.granted });
+  }
+
+  const thread = await repository.findOrderThreadBySessionAndContractor(
+    session.id,
+    input.contractorId,
+  );
+  if (thread) {
+    const sysBody = input.granted
+      ? 'Заказчик открыл доступ к полному техническому заданию по проекту.'
+      : 'Заказчик отозвал доступ к полному техническому заданию по проекту.';
+    await repository.saveOrderThread(
+      appendThreadMessage(thread, buildSystemMessage(thread.id, sysBody, nowIso)),
+    );
+  }
+
+  const bids = await repository.listOrderBidsByOrderId(savedOrder.id);
+  const allThreads = await repository.listOrderThreads();
+  const threads = allThreads
+    .filter((item) => item.customerUserId === user.id && item.sessionId === session.id)
+    .map(toPublicThread);
+
+  recordDomainEvent('matching', 'set_tz_access', input.granted ? 'granted' : 'revoked');
+
+  return {
+    order: await projectOrderForViewer(savedOrder, { role: 'customer' }),
+    bids,
+    threads,
+  };
+}
+
+export async function updateMarketplaceOrderLifecycle(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: UpdateMarketplaceOrderLifecycleRequest,
+): Promise<MarketplaceOrder> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+  if (session.businessProfileId !== workspace.profile.id) {
+    throw new AppError('SESSION_ACCESS_DENIED', 'Сессия принадлежит другому заказчику', 403);
+  }
+
+  const repository = getMatchingRepository();
+  const order = await repository.findMarketplaceOrderBySessionId(session.id);
+  if (!order) {
+    throw orderNotFoundError();
+  }
+
+  if (order.status === 'closed' && input.action !== 'close') {
+    throw new AppError(
+      'INVALID_ORDER_TRANSITION',
+      'Закрытый заказ нельзя вернуть в публикацию или приостановить',
+      409,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  let nextStatus: MarketplaceOrder['status'] = order.status;
+  let nextLifecycle: OrderPublicationLifecycle = order.publicationLifecycle ?? 'published';
+  let publishedAt = order.publishedAt;
+
+  switch (input.action) {
+    case 'publish':
+      nextStatus = 'open';
+      nextLifecycle = 'published';
+      if (order.status === 'draft') {
+        publishedAt = nowIso;
+      }
+      break;
+    case 'pause':
+      nextStatus = 'paused';
+      nextLifecycle = 'paused';
+      break;
+    case 'resume':
+      nextStatus = 'open';
+      nextLifecycle = 'published';
+      break;
+    case 'close':
+      nextStatus = 'closed';
+      nextLifecycle = 'closed';
+      break;
+  }
+
+  const saved = await repository.saveMarketplaceOrder({
+    ...order,
+    status: nextStatus,
+    publicationLifecycle: nextLifecycle,
+    publishedAt,
+    updatedAt: nowIso,
+  });
+
+  recordDomainEvent('matching', 'update_order_lifecycle', input.action);
+  return projectOrderForViewer(saved, { role: 'customer' });
 }
 
 export async function submitOrderBid(
@@ -1283,7 +2263,7 @@ export async function submitOrderBid(
   if (!order) {
     throw orderNotFoundError();
   }
-  if (order.status !== 'open' && order.status !== 'in_negotiation') {
+  if (!isOrderOpenForMarketplace(order)) {
     throw new AppError('ORDER_NOT_OPEN', 'Заказ уже не принимает новые отклики', 409);
   }
   if (!executor.isApproved && executor.lifecycleStatus !== 'approved') {
@@ -1310,7 +2290,51 @@ export async function submitOrderBid(
     );
   }
 
-  if (input.mode === 'estimate') {
+  const quota = await computeDemoResponseQuota(executor.contractorId);
+  if (quota.remainingSlots === 0) {
+    recordDomainEvent('matching', 'submit_bid', 'quota_exceeded');
+    throw new AppError(
+      'RESPONSE_QUOTA_EXCEEDED',
+      `Исчерпан лимит откликов в демо-пакете исполнителя (${quota.totalSlots} из ${quota.totalSlots})`,
+      409,
+    );
+  }
+
+  let resolvedProposedCostRub: number | null = input.proposedCostRub ?? null;
+  let resolvedCostMinRub: number | null = input.proposedCostMinRub ?? null;
+  let resolvedCostMaxRub: number | null = input.proposedCostMaxRub ?? null;
+  let resolvedCostType: OrderBidCostType | null = input.costType ?? null;
+
+  if (input.priceOption === 'range') {
+    if (
+      input.proposedCostMinRub === null ||
+      input.proposedCostMinRub === undefined ||
+      input.proposedCostMaxRub === null ||
+      input.proposedCostMaxRub === undefined
+    ) {
+      throw new AppError(
+        'BID_ESTIMATE_REQUIRED',
+        'Для диапазона стоимости укажите минимальную и максимальную сумму',
+        400,
+      );
+    }
+    if (input.proposedCostMinRub > input.proposedCostMaxRub) {
+      throw new AppError(
+        'INVALID_BID_COST_RANGE',
+        'Минимальная стоимость не может превышать максимальную',
+        400,
+      );
+    }
+    resolvedProposedCostRub = input.proposedCostMinRub;
+    resolvedCostMinRub = input.proposedCostMinRub;
+    resolvedCostMaxRub = input.proposedCostMaxRub;
+    resolvedCostType = input.costType ?? 'preliminary';
+  } else if (input.priceOption === 'negotiable') {
+    resolvedProposedCostRub = null;
+    resolvedCostMinRub = null;
+    resolvedCostMaxRub = null;
+    resolvedCostType = input.costType ?? null;
+  } else if (input.mode === 'estimate') {
     if (input.proposedCostRub === null || input.proposedCostRub === undefined || !input.costType) {
       throw new AppError(
         'BID_ESTIMATE_REQUIRED',
@@ -1320,28 +2344,63 @@ export async function submitOrderBid(
     }
   }
 
-  const nowIso = new Date().toISOString();
-  const thread = buildThread({
-    sessionId: order.sessionId,
-    orderId: order.id,
-    proposalId: null,
-    bidId: null,
-    dealId: null,
-    projectTitle: order.title,
-    customerUserId: order.createdByUserId,
-    customerDisplayLabel: order.publicCompanyLabel,
-    contractorId: executor.contractorId,
-    contractorName: executor.displayName,
-    contractorOwnerUserId: executor.ownerUserId,
-    contextKind: 'marketplace_bid',
-    messages: [],
-  });
+  const resolvedPriceOption =
+    input.priceOption ?? (input.mode === 'clarify_before_estimate' ? 'negotiable' : 'exact');
+  const resolvedTimelineOption =
+    input.timelineOption ?? (input.proposedTimelineDays ? 'days' : undefined);
+  const resolvedTimelineDays =
+    input.timelineOption === 'negotiable' ? null : (input.proposedTimelineDays ?? null);
+  const resolvedTimelineLabel =
+    input.timelineOption === 'negotiable'
+      ? (input.proposedTimelineLabel ?? 'Требуется обсуждение')
+      : input.timelineOption === 'days' && input.proposedTimelineDays
+        ? (input.proposedTimelineLabel ?? `${input.proposedTimelineDays} дн.`)
+        : (input.proposedTimelineLabel ?? null);
 
-  const initialMessages: OrderChatMessage[] = [];
+  const nowIso = new Date().toISOString();
+  const bidId = `bid-${randomUUID()}`;
+  const existingProposal = await repository.findProposalBySessionAndContractor(
+    order.businessProfileId,
+    order.sessionId,
+    executor.contractorId,
+  );
+  const existingThread = await repository.findOrderThreadBySessionAndContractor(
+    order.sessionId,
+    executor.contractorId,
+  );
+
+  const threadBase: StoredOrderChatThread =
+    existingThread ??
+    buildThread({
+      sessionId: order.sessionId,
+      orderId: order.id,
+      proposalId: existingProposal?.id ?? null,
+      bidId,
+      dealId: null,
+      projectTitle: order.title,
+      customerUserId: order.createdByUserId,
+      customerDisplayLabel: order.publicCompanyLabel,
+      contractorId: executor.contractorId,
+      contractorName: executor.displayName,
+      contractorOwnerUserId: executor.ownerUserId,
+      contextKind: 'marketplace_bid',
+      messages: [],
+    });
+
+  const nextMessages = [...threadBase.messages];
+  if (existingThread) {
+    nextMessages.push(
+      buildSystemMessage(
+        threadBase.id,
+        'Исполнитель также отправил отклик на заказ на бирже — переписка объединена в этом чате.',
+        nowIso,
+      ),
+    );
+  }
   if (input.mode === 'clarify_before_estimate' && input.clarificationQuestions) {
-    initialMessages.push(
+    nextMessages.push(
       buildChatMessage({
-        threadId: thread.id,
+        threadId: threadBase.id,
         senderUserId: user.id,
         senderRole: 'executor',
         senderName: user.fullName,
@@ -1351,9 +2410,9 @@ export async function submitOrderBid(
     );
   }
   if (input.coverLetter) {
-    initialMessages.push(
+    nextMessages.push(
       buildChatMessage({
-        threadId: thread.id,
+        threadId: threadBase.id,
         senderUserId: user.id,
         senderRole: 'executor',
         senderName: user.fullName,
@@ -1363,13 +2422,17 @@ export async function submitOrderBid(
     );
   }
   const savedThread = await repository.saveOrderThread({
-    ...thread,
-    messages: initialMessages,
+    ...threadBase,
+    orderId: threadBase.orderId ?? order.id,
+    proposalId: threadBase.proposalId ?? existingProposal?.id ?? null,
+    bidId,
+    contractorOwnerUserId: threadBase.contractorOwnerUserId ?? executor.ownerUserId,
+    messages: nextMessages,
     updatedAt: nowIso,
   });
 
   const bid: OrderBid = {
-    id: `bid-${randomUUID()}`,
+    id: bidId,
     orderId: order.id,
     sessionId: order.sessionId,
     orderTitle: order.title,
@@ -1380,22 +2443,24 @@ export async function submitOrderBid(
     contractorVerificationStatus: executor.summaryVerificationStatus,
     transactionalReliabilityLevel: executor.transactionalReliabilityLevel,
     mode: input.mode,
-    proposedCostRub: input.proposedCostRub ?? null,
-    costType: input.costType ?? null,
-    proposedTimelineDays: input.proposedTimelineDays ?? null,
-    proposedTimelineLabel: input.proposedTimelineLabel ?? null,
+    priceOption: resolvedPriceOption,
+    proposedCostRub: resolvedProposedCostRub,
+    proposedCostMinRub: resolvedCostMinRub,
+    proposedCostMaxRub: resolvedCostMaxRub,
+    costType: resolvedCostType,
+    timelineOption: resolvedTimelineOption,
+    proposedTimelineDays: resolvedTimelineDays,
+    proposedTimelineLabel: resolvedTimelineLabel,
     coverLetter: input.coverLetter ?? null,
     clarificationQuestions: input.clarificationQuestions ?? null,
     attachedCaseIds: input.attachedCaseIds,
     status: input.mode === 'clarify_before_estimate' ? 'in_discussion' : 'sent',
+    terminationReason: null,
     threadId: savedThread.id,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
   const savedBid = await repository.saveOrderBid(bid);
-  if (!savedThread.bidId) {
-    await repository.saveOrderThread({ ...savedThread, bidId: savedBid.id });
-  }
   await repository.saveMarketplaceOrder({
     ...order,
     bidsCount: existingBids.length + 1,
@@ -1453,11 +2518,24 @@ export async function withdrawOrderBid(
   if (bid.contractorId !== executor.contractorId) {
     throw new AppError('BID_NOT_OWNED', 'Этот отклик принадлежит другому исполнителю', 403);
   }
+  const nowIso = new Date().toISOString();
   const saved = await repository.saveOrderBid({
     ...bid,
     status: 'withdrawn',
-    updatedAt: new Date().toISOString(),
+    terminationReason: 'Отозвано исполнителем',
+    updatedAt: nowIso,
   });
+  const thread =
+    (await repository.findOrderThreadById(bid.threadId)) ??
+    (await repository.findOrderThreadBySessionAndContractor(bid.sessionId, bid.contractorId));
+  if (thread) {
+    await repository.saveOrderThread(
+      appendThreadMessage(
+        thread,
+        buildSystemMessage(thread.id, 'Исполнитель отозвал свой отклик на заказ.', nowIso),
+      ),
+    );
+  }
   recordDomainEvent('matching', 'withdraw_bid', 'ok');
   return saved;
 }
@@ -1475,54 +2553,25 @@ async function ensureExecutorInboxItem(
 ): Promise<{ metadata: ExecutorProposalInboxMetadata; thread: StoredOrderChatThread }> {
   const repository = getMatchingRepository();
   let metadata = await repository.findExecutorProposalInboxByProposalId(proposal.id);
-  let thread = await repository.findOrderThreadByProposalId(proposal.id);
-
-  if (!metadata) {
-    const threadId = thread?.id ?? `thread-${randomUUID()}`;
-    metadata = {
-      proposalId: proposal.id,
-      contractorId: proposal.contractorId,
-      publicCompanyLabel: 'Заказчик платформы',
-      industry: 'Не указана',
-      businessProblem: proposal.approvedTzSnapshot.executiveSummary,
-      proposedCostRub: proposal.definedBudgetRub,
-      proposedTimelineLabel: proposal.desiredTimelineLabel,
-      contractorResponseNote: null,
-      threadId,
-    };
-    metadata = await repository.saveExecutorProposalInbox(metadata);
-    if (!thread) {
-      thread = await repository.saveOrderThread(
-        buildThread({
-          sessionId: proposal.sessionId,
-          orderId: null,
-          proposalId: proposal.id,
-          bidId: null,
-          dealId: null,
-          projectTitle: proposal.approvedTzSnapshot.title,
-          customerUserId: DEMO_CUSTOMER_USER_ID,
-          customerDisplayLabel: metadata.publicCompanyLabel,
-          contractorId: proposal.contractorId,
-          contractorName: proposal.contractorName,
-          contractorOwnerUserId: executor.ownerUserId,
-          contextKind: 'collaboration_proposal',
-          messages: [],
-        }),
-      );
-    }
-  }
+  let thread =
+    (await repository.findOrderThreadBySessionAndContractor(
+      proposal.sessionId,
+      proposal.contractorId,
+    )) ?? (await repository.findOrderThreadByProposalId(proposal.id));
 
   if (!thread) {
+    const order = await repository.findMarketplaceOrderBySessionId(proposal.sessionId);
     thread = await repository.saveOrderThread(
       buildThread({
         sessionId: proposal.sessionId,
-        orderId: null,
+        orderId: order?.id ?? null,
         proposalId: proposal.id,
         bidId: null,
         dealId: null,
-        projectTitle: proposal.approvedTzSnapshot.title,
-        customerUserId: DEMO_CUSTOMER_USER_ID,
-        customerDisplayLabel: metadata.publicCompanyLabel,
+        projectTitle: order?.title ?? proposal.approvedTzSnapshot.title,
+        customerUserId: order?.createdByUserId ?? DEMO_CUSTOMER_USER_ID,
+        customerDisplayLabel:
+          metadata?.publicCompanyLabel ?? order?.publicCompanyLabel ?? 'Заказчик платформы',
         contractorId: proposal.contractorId,
         contractorName: proposal.contractorName,
         contractorOwnerUserId: executor.ownerUserId,
@@ -1530,6 +2579,35 @@ async function ensureExecutorInboxItem(
         messages: [],
       }),
     );
+  } else if (thread.proposalId !== proposal.id || !thread.contractorOwnerUserId) {
+    thread = await repository.saveOrderThread({
+      ...thread,
+      proposalId: thread.proposalId ?? proposal.id,
+      contractorOwnerUserId: thread.contractorOwnerUserId ?? executor.ownerUserId,
+    });
+  }
+
+  if (!metadata) {
+    metadata = {
+      proposalId: proposal.id,
+      contractorId: proposal.contractorId,
+      publicCompanyLabel: thread.customerDisplayLabel || 'Заказчик платформы',
+      industry: 'Не указана',
+      businessProblem: proposal.approvedTzSnapshot.executiveSummary,
+      proposedCostRub: proposal.definedBudgetRub,
+      proposedTimelineLabel: proposal.desiredTimelineLabel,
+      contractorResponseNote: null,
+      threadId: thread.id,
+      allowedDealFormat: proposal.allowedDealFormat,
+      grantFullTzAccess: proposal.grantFullTzAccess,
+      terminationReason: proposal.terminationReason ?? null,
+    };
+    metadata = await repository.saveExecutorProposalInbox(metadata);
+  } else if (metadata.threadId !== thread.id) {
+    metadata = await repository.saveExecutorProposalInbox({
+      ...metadata,
+      threadId: thread.id,
+    });
   }
 
   return { metadata, thread };
@@ -1551,6 +2629,30 @@ function toExecutorProposalInboxItem(
   };
 }
 
+async function projectProposalForExecutor(
+  proposal: CollaborationProposal,
+  contractorId: string,
+): Promise<CollaborationProposal> {
+  if (proposal.grantFullTzAccess !== false) {
+    return proposal;
+  }
+  const hasAccess = await hasContractorFullTzAccess({
+    businessProfileId: proposal.businessProfileId,
+    sessionId: proposal.sessionId,
+    contractorId,
+  });
+  if (hasAccess) {
+    return proposal;
+  }
+  return {
+    ...proposal,
+    approvedTzSnapshot: redactTzSnapshotToShortBrief(
+      proposal.approvedTzSnapshot,
+      proposal.approvedTzSnapshot.executiveSummary,
+    ),
+  };
+}
+
 export async function listExecutorProposals(
   authHeader: string | undefined,
 ): Promise<ListExecutorProposalsResponse> {
@@ -1561,7 +2663,8 @@ export async function listExecutorProposals(
 
   for (const proposal of proposals) {
     const { metadata } = await ensureExecutorInboxItem(proposal, executor);
-    items.push(toExecutorProposalInboxItem(proposal, metadata));
+    const projectedProposal = await projectProposalForExecutor(proposal, executor.contractorId);
+    items.push(toExecutorProposalInboxItem(projectedProposal, metadata));
   }
 
   items.sort((left, right) => right.proposal.updatedAt.localeCompare(left.proposal.updatedAt));
@@ -1580,6 +2683,9 @@ export async function respondToCollaborationProposal(
   const proposal = proposals.find((item) => item.id === proposalId);
   if (!proposal) {
     throw new AppError('PROPOSAL_NOT_FOUND', 'Предложение сотрудничества не найдено', 404);
+  }
+  if (proposal.status === 'withdrawn') {
+    throw new AppError('PROPOSAL_WITHDRAWN', 'Приглашение было отозвано заказчиком', 409);
   }
 
   const { metadata, thread } = await ensureExecutorInboxItem(proposal, executor);
@@ -1600,9 +2706,9 @@ export async function respondToCollaborationProposal(
   let updatedThread = thread;
   if (messageParts.length > 0) {
     updatedThread = appendThreadMessage(
-      thread,
+      updatedThread,
       buildChatMessage({
-        threadId: thread.id,
+        threadId: updatedThread.id,
         senderUserId: user.id,
         senderRole: 'executor',
         senderName: user.fullName,
@@ -1610,11 +2716,33 @@ export async function respondToCollaborationProposal(
         createdAt: nowIso,
       }),
     );
+  }
+
+  const terminationReason =
+    input.action === 'decline'
+      ? input.reason?.trim() || input.message?.trim() || 'Отклонено исполнителем'
+      : null;
+
+  if (input.action === 'decline') {
+    updatedThread = appendThreadMessage(
+      updatedThread,
+      buildSystemMessage(
+        updatedThread.id,
+        `Исполнитель отклонил приглашение. Причина: ${terminationReason}`,
+        nowIso,
+      ),
+    );
+  }
+
+  if (updatedThread !== thread) {
     await repository.saveOrderThread(updatedThread);
   }
 
   const nextStatus = input.action === 'decline' ? 'declined' : 'interested';
-  const updatedProposal = await repository.updateProposal(proposal.id, { status: nextStatus });
+  const updatedProposal = await repository.updateProposal(proposal.id, {
+    status: nextStatus,
+    ...(input.action === 'decline' ? { terminationReason } : { terminationReason: null }),
+  });
   const updatedMetadata = await repository.saveExecutorProposalInbox({
     ...metadata,
     contractorResponseNote: messageParts.length > 0 ? messageParts.join(' ') : null,
@@ -1626,10 +2754,15 @@ export async function respondToCollaborationProposal(
       input.action === 'counter_offer' && input.proposedTimelineLabel !== undefined
         ? input.proposedTimelineLabel
         : metadata.proposedTimelineLabel,
+    terminationReason: input.action === 'decline' ? terminationReason : null,
   });
 
   recordDomainEvent('matching', 'respond_proposal', input.action);
-  return toExecutorProposalInboxItem(updatedProposal, updatedMetadata);
+  const projectedProposal = await projectProposalForExecutor(
+    updatedProposal,
+    executor.contractorId,
+  );
+  return toExecutorProposalInboxItem(projectedProposal, updatedMetadata);
 }
 
 export async function decideOrderBid(
@@ -1656,9 +2789,14 @@ export async function decideOrderBid(
   }
 
   const nowIso = new Date().toISOString();
+  const terminationReason =
+    input.decision === 'rejected'
+      ? input.reason?.trim() || input.message?.trim() || 'Отклонено заказчиком'
+      : (bid.terminationReason ?? null);
   const savedBid = await repository.saveOrderBid({
     ...bid,
     status: input.decision,
+    terminationReason,
     updatedAt: nowIso,
   });
 
@@ -1666,6 +2804,7 @@ export async function decideOrderBid(
     await repository.saveMarketplaceOrder({
       ...order,
       status: 'contractor_selected',
+      publicationLifecycle: 'paused',
       updatedAt: nowIso,
     });
   } else if (input.decision === 'in_discussion' && order.status === 'open') {
@@ -1676,23 +2815,24 @@ export async function decideOrderBid(
     });
   }
 
-  if (input.message?.trim()) {
-    const thread = await repository.findOrderThreadByBidId(bid.id);
-    if (thread) {
-      await repository.saveOrderThread(
-        appendThreadMessage(
-          thread,
-          buildChatMessage({
-            threadId: thread.id,
-            senderUserId: user.id,
-            senderRole: 'customer',
-            senderName: user.fullName,
-            body: input.message.trim(),
-            createdAt: nowIso,
-          }),
-        ),
-      );
-    }
+  const thread =
+    (await repository.findOrderThreadById(bid.threadId)) ??
+    (await repository.findOrderThreadByBidId(bid.id)) ??
+    (await repository.findOrderThreadBySessionAndContractor(bid.sessionId, bid.contractorId));
+  if (thread && input.message?.trim()) {
+    await repository.saveOrderThread(
+      appendThreadMessage(
+        thread,
+        buildChatMessage({
+          threadId: thread.id,
+          senderUserId: user.id,
+          senderRole: 'customer',
+          senderName: user.fullName,
+          body: input.message.trim(),
+          createdAt: nowIso,
+        }),
+      ),
+    );
   }
 
   recordDomainEvent('matching', 'decide_bid', input.decision);
@@ -1774,6 +2914,7 @@ export async function sendOrderThreadMessage(
       senderRole,
       senderName: user.fullName,
       body: input.body,
+      attachmentNames: input.attachmentNames,
       createdAt: new Date().toISOString(),
     }),
   );

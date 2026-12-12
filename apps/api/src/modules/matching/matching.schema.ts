@@ -1,4 +1,5 @@
 import type {
+  AllowedDealFormat,
   CollaborationProposalStatus,
   CollaborationProposalTzSnapshot,
   ContractorSummary,
@@ -130,6 +131,9 @@ export interface ExecutorProposalInboxMetadata {
   proposedTimelineLabel: string | null;
   contractorResponseNote: string | null;
   threadId: string;
+  allowedDealFormat?: AllowedDealFormat;
+  grantFullTzAccess?: boolean;
+  terminationReason?: string | null;
 }
 
 export type MatchingContractorRow = typeof matchingContractors.$inferSelect;

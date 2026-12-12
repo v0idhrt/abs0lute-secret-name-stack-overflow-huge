@@ -1,4 +1,6 @@
 import { DEAL_FORMAT_LABELS, type OrderChatThread } from '@app/shared';
+import { useState } from 'react';
+import { CollaborationThreadPanel } from './CollaborationThreadPanel';
 import { Area, button, Field, Form, grid, panel, QueryState, Select } from './controls';
 import { useCreateDeal, useDeals } from './use-contractor-deals';
 import { useSendMessage, useThreads } from './use-contractor-orders';
@@ -70,16 +72,30 @@ function Conversation({
           <li key={m.id} className="rounded bg-slate-950 p-3">
             <strong>{m.senderName}</strong> ·{' '}
             <time dateTime={m.createdAt}>{new Date(m.createdAt).toLocaleString('ru-RU')}</time>
+            {m.isSystem && <span> · Системное событие</span>}
             <p className="whitespace-pre-wrap">{m.body}</p>
+            {m.attachmentNames && m.attachmentNames.length > 0 && (
+              <ul className="list-disc pl-5">
+                {m.attachmentNames.map((name) => (
+                  <li key={name}>Вложение: {name}</li>
+                ))}
+              </ul>
+            )}
           </li>
         ))}
       </ol>
       <Form label="Новое сообщение" action={message} reset success="Сообщение отправлено">
         <Area name="body" label="Сообщение" required maxLength={4000} />
+        <Field
+          name="attachmentNames"
+          label="Вложения (названия файлов через запятую)"
+          maxLength={1000}
+        />
         <button className={button} type="submit">
           Отправить сообщение
         </button>
       </Form>
+      <ThreadCollaborationDetails token={token} threadId={thread.id} />
       {canCreate === undefined ? null : canCreate && !create.isSuccess ? (
         <details>
           <summary>Оформить сотрудничество</summary>
@@ -111,5 +127,22 @@ function Conversation({
         <p>Условия сделки доступны в разделе «Мои проекты».</p>
       )}
     </article>
+  );
+}
+
+function ThreadCollaborationDetails({ token, threadId }: { token: string; threadId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        className={button}
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        Коммерческое предложение (КП) и формат сотрудничества (FLOW 02)
+      </button>
+      {open && <CollaborationThreadPanel token={token} threadId={threadId} />}
+    </div>
   );
 }

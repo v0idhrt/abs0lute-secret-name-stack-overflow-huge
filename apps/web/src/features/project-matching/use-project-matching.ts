@@ -1,4 +1,5 @@
 import type {
+  AllowedDealFormat,
   ApiError,
   ConfirmDealTermsRequest,
   ContractorProfileDetailResponse,
@@ -9,12 +10,16 @@ import type {
   CustomerReviewDeliveryRequest,
   DealFormat,
   DesiredTimeline,
+  FullTzAccessMode,
   ListProjectDealsResponse,
   MarketplaceOrder,
   OrderBid,
+  OrderBudgetMode,
   OrderChatThread,
+  OrderTimelineMode,
   ProjectDeal,
   ProjectMatchingResponse,
+  PublishMarketplaceOrderRequest,
   SendCollaborationProposalsRequest,
   SendCollaborationProposalsResponse,
 } from '@app/shared';
@@ -34,15 +39,18 @@ const matching = apiClient.api.v1.matching;
 const projectApi = matching.projects[':sessionId'];
 const dealsApi = apiClient.api.v1.deals;
 const dealApi = dealsApi[':dealId'];
-const projectKey = (token: string, sessionId: string) =>
-  ['project-matching', token, sessionId] as const;
-const marketplaceKey = (token: string, sessionId: string) =>
-  [...projectKey(token, sessionId), 'marketplace'] as const;
-const dealsKey = (token: string, sessionId: string) =>
-  [...projectKey(token, sessionId), 'deals'] as const;
-const auth = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
 
-async function readResponse<T>(response: Response): Promise<T> {
+export const projectKey = (token: string, sessionId: string) =>
+  ['project-matching', token, sessionId] as const;
+export const marketplaceKey = (token: string, sessionId: string) =>
+  [...projectKey(token, sessionId), 'marketplace'] as const;
+export const dealsKey = (token: string, sessionId: string) =>
+  [...projectKey(token, sessionId), 'deals'] as const;
+export const collaborationKey = (token: string, sessionId: string) =>
+  [...projectKey(token, sessionId), 'collaboration'] as const;
+export const auth = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
+
+export async function readResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body: ApiError | null = await response.json().catch(() => null);
     throw new Error(body?.error?.message || 'Не удалось загрузить данные проекта');
@@ -50,7 +58,7 @@ async function readResponse<T>(response: Response): Promise<T> {
   return response.json();
 }
 
-async function readOptional<T>(request: Promise<Response>, fallback: T): Promise<T> {
+export async function readOptional<T>(request: Promise<Response>, fallback: T): Promise<T> {
   const response = await request;
   if (!response.ok) return fallback;
   return response.json();
@@ -63,6 +71,13 @@ function text(data: FormData, name: string) {
 function amount(data: FormData, name: string) {
   const raw = text(data, name);
   return raw ? Number(raw) : null;
+}
+
+function parseAttachmentNames(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
 }
 
 export function useProjectMatching(token: string, sessionId: string) {
@@ -112,6 +127,7 @@ export function useSendCollaborationProposals(token: string, sessionId: string) 
         queryKey,
         (project) => project && { ...project, proposals: allProposals },
       );
+      await client.invalidateQueries({ queryKey: collaborationKey(token, sessionId) });
     },
   });
 }
@@ -153,16 +169,63 @@ export function usePublishMarketplace(token: string, sessionId: string) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (data: FormData) => {
-      const json = PublishMarketplaceOrderRequestSchema.parse({
+      const payload: Record<string, unknown> = {
         hideCompanyName: data.get('hideCompanyName') === 'on',
         hideWebsite: data.get('hideWebsite') === 'on',
-      });
+      };
+      const title = text(data, 'title');
+      if (title) payload.title = title;
+
+      const budgetMode = text(data, 'budgetMode') as OrderBudgetMode | '';
+      if (budgetMode) payload.budgetMode = budgetMode;
+
+      const definedBudgetRub = amount(data, 'definedBudgetRub');
+      if (definedBudgetRub !== null) payload.definedBudgetRub = definedBudgetRub;
+
+      const budgetMinRub = amount(data, 'budgetMinRub');
+      if (budgetMinRub !== null) payload.budgetMinRub = budgetMinRub;
+
+      const budgetMaxRub = amount(data, 'budgetMaxRub');
+      if (budgetMaxRub !== null) payload.budgetMaxRub = budgetMaxRub;
+
+      if (data.get('budgetConfirmedTouched') === '1' || data.get('budgetConfirmed') === 'on') {
+        payload.budgetConfirmed = data.get('budgetConfirmed') === 'on';
+      }
+
+      const timelineMode = text(data, 'timelineMode') as OrderTimelineMode | '';
+      if (timelineMode) payload.timelineMode = timelineMode;
+
+      const targetDeadlineDate = text(data, 'targetDeadlineDate');
+      if (targetDeadlineDate) payload.targetDeadlineDate = targetDeadlineDate;
+
+      const durationDays = amount(data, 'durationDays');
+      if (durationDays !== null) payload.durationDays = durationDays;
+
+      if (data.get('timelineConfirmedTouched') === '1' || data.get('timelineConfirmed') === 'on') {
+        payload.timelineConfirmed = data.get('timelineConfirmed') === 'on';
+      }
+
+      const allowedDealFormat = text(data, 'allowedDealFormat') as AllowedDealFormat | '';
+      if (allowedDealFormat) payload.allowedDealFormat = allowedDealFormat;
+
+      const fullTzAccessMode = text(data, 'fullTzAccessMode') as FullTzAccessMode | '';
+      if (fullTzAccessMode) payload.fullTzAccessMode = fullTzAccessMode;
+
+      if (data.get('allowTechnologiesDisclosureTouched') === '1') {
+        payload.allowTechnologiesDisclosure = data.get('allowTechnologiesDisclosure') === 'on';
+      }
+
+      const json: PublishMarketplaceOrderRequest =
+        PublishMarketplaceOrderRequestSchema.parse(payload);
       return readResponse<MarketplaceOrder>(
         await projectApi.marketplace.$post({ param: { sessionId }, json }, auth(token)),
       );
     },
     onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: marketplaceKey(token, sessionId) });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: marketplaceKey(token, sessionId) }),
+        client.invalidateQueries({ queryKey: collaborationKey(token, sessionId) }),
+      ]);
     },
   });
 }
@@ -200,7 +263,11 @@ export function useSendThreadMessage(token: string, sessionId: string, threadId:
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (data: FormData) => {
-      const json = SendOrderChatMessageRequestSchema.parse({ body: text(data, 'body') });
+      const attachmentNames = parseAttachmentNames(text(data, 'attachmentNames'));
+      const json = SendOrderChatMessageRequestSchema.parse({
+        body: text(data, 'body'),
+        ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
+      });
       return readResponse<OrderChatThread>(
         await matching.threads[':threadId'].messages.$post(
           { param: { threadId }, json },
@@ -209,7 +276,10 @@ export function useSendThreadMessage(token: string, sessionId: string, threadId:
       );
     },
     onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: marketplaceKey(token, sessionId) });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: marketplaceKey(token, sessionId) }),
+        client.invalidateQueries({ queryKey: collaborationKey(token, sessionId) }),
+      ]);
     },
   });
 }
@@ -354,6 +424,8 @@ export function useContractorSelection(token: string, project: ProjectMatchingRe
   const [coverLetter, setCoverLetter] = useState('');
   const [desiredTimeline, setTimeline] = useState<DesiredTimeline>(project.desiredTimeline);
   const [budget, setBudget] = useState(project.definedBudgetRub?.toString() ?? '');
+  const [allowedDealFormat, setAllowedDealFormat] = useState<AllowedDealFormat | ''>('');
+  const [grantFullTzAccess, setGrantFullTzAccess] = useState<boolean | null>(null);
   const toggle = (id: string) => {
     setIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]));
     send.reset();
@@ -365,11 +437,15 @@ export function useContractorSelection(token: string, project: ProjectMatchingRe
         desiredTimeline,
         definedBudgetRub: budget === '' ? null : Number(budget),
         ...(coverLetter.trim() ? { coverLetter: coverLetter.trim() } : {}),
+        ...(allowedDealFormat ? { allowedDealFormat } : {}),
+        ...(grantFullTzAccess !== null ? { grantFullTzAccess } : {}),
       },
       {
         onSuccess: () => {
           setIds([]);
           setCoverLetter('');
+          setAllowedDealFormat('');
+          setGrantFullTzAccess(null);
           setProfileId(null);
         },
       },
@@ -388,6 +464,10 @@ export function useContractorSelection(token: string, project: ProjectMatchingRe
     setTimeline,
     budget,
     setBudget,
+    allowedDealFormat,
+    setAllowedDealFormat,
+    grantFullTzAccess,
+    setGrantFullTzAccess,
     submit,
     isPending: send.isPending,
     error: send.error,

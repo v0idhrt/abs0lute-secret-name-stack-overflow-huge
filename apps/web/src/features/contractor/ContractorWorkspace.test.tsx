@@ -1,5 +1,6 @@
 import {
   type ContractorFullProfile,
+  calculateSafeDealCommissionPreview,
   computeContractorReputation,
   type ExecutorUser,
   type UploadCaseSupportingDocumentRequest,
@@ -123,6 +124,120 @@ const me = 'GET /contractor/me';
 const deals = 'GET /deals';
 const bids = 'GET /matching/executor/bids';
 const threads = 'GET /matching/threads';
+
+const chatThread = {
+  id: 't1',
+  sessionId: user.id,
+  orderId: 'order',
+  proposalId: null,
+  bidId: 'bid',
+  dealId: null,
+  projectTitle: 'Разработка витрины',
+  customerUserId: user.id,
+  customerDisplayLabel: 'Сеть магазинов',
+  contractorId: profile.id,
+  contractorName: profile.displayName,
+  contextKind: 'marketplace_bid',
+  messages: [
+    {
+      id: 'm1',
+      threadId: 't1',
+      senderUserId: user.id,
+      senderRole: 'customer',
+      senderName: 'Анна',
+      body: 'Добрый день',
+      isSystem: false,
+      attachmentNames: [],
+      createdAt: '2026-02-01',
+    },
+  ],
+  updatedAt: '2026-02-01',
+};
+
+function makeNegotiation(overrides: Record<string, unknown> = {}) {
+  return {
+    threadId: 't1',
+    sessionId: user.id,
+    contractorId: profile.id,
+    acceptedProposalVersionId: null,
+    acceptedProposalVersion: null,
+    tzVersion: 2,
+    allowedDealFormat: 'any',
+    safeDealSuggestedByRole: null,
+    selectedFormat: null,
+    customerConfirmedFormat: false,
+    contractorConfirmedFormat: false,
+    lifecycleStatus: 'negotiating',
+    linkedDealId: null,
+    externalWorkStartedAt: null,
+    externalWorkCompletedAt: null,
+    cancellationReason: null,
+    updatedAt: '2026-02-01',
+    ...overrides,
+  };
+}
+
+function makeProposal(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'proposal-1',
+    proposalGroupId: 'group-1',
+    version: 1,
+    sessionId: user.id,
+    threadId: 't1',
+    contractorId: profile.id,
+    contractorName: profile.displayName,
+    customerUserId: user.id,
+    tzVersion: 2,
+    isTzOutdated: false,
+    costRub: 50000,
+    timelineDays: 14,
+    deliverableSummary: 'Готовое решение',
+    startConditions: ['after_terms_agreed'],
+    customStartCondition: null,
+    proposedApproach: null,
+    additionalExpensesState: 'none',
+    oneTimeExpenses: [],
+    recurringExpenses: [],
+    scopeLimitations: null,
+    customerObligations: null,
+    attachmentNames: [],
+    commissionPreview: calculateSafeDealCommissionPreview(50000),
+    status: 'sent',
+    customerFeedback: null,
+    rejectionOrWithdrawReason: null,
+    createdAt: '2026-02-01',
+    updatedAt: '2026-02-01',
+    ...overrides,
+  };
+}
+
+function makeThreadState(overrides: Record<string, unknown> = {}) {
+  return {
+    threadId: 't1',
+    sessionId: user.id,
+    projectTitle: 'Разработка витрины',
+    contractorId: profile.id,
+    contractorName: profile.displayName,
+    customerDisplayLabel: 'Сеть магазинов',
+    currentTzVersion: 2,
+    hasFullTzAccess: true,
+    allowedDealFormat: 'any',
+    activeProposal: null,
+    proposalVersions: [],
+    formatNegotiation: makeNegotiation(),
+    nextAction: {
+      awaitedParty: 'executor',
+      summary: 'Ожидает коммерческого предложения исполнителя',
+      whatToConfirm: null,
+      changedConditionsNote: null,
+      blockedReason: null,
+      requiresCustomerAttention: false,
+      requiresExecutorAttention: true,
+    },
+    statusHistory: [],
+    ...overrides,
+  };
+}
 
 function setup(routes: Record<string, unknown> = {}, account: ExecutorUser = user) {
   const calls: { path: string; body: unknown; auth: string | null; query: string }[] = [];
@@ -585,6 +700,210 @@ describe('Кабинет исполнителя', () => {
       ...profile.settings,
       hideExactTeamSizePublicly: true,
       fullName: user.fullName,
+    });
+  });
+
+  it('показывает демо-квоту, маркер безопасной сделки, краткий бриф и отправляет отклик диапазоном', async () => {
+    const submit = 'POST /matching/marketplace/orders/order/bids';
+    const { received } = setup({
+      [me]: { ...profile, verificationStatus: 'approved' },
+      [board]: {
+        orders: [
+          {
+            ...order,
+            allowedDealFormat: 'safe_deal_only',
+            hasFullTzAccess: false,
+            shortBrief: {
+              industry: 'Торговля',
+              anonymizedBusinessContext: 'Розничная сеть в регионе',
+              problemSummary: 'Заявки теряются',
+              solutionType: 'CRM',
+              keyRequirements: ['Интеграция с сайтом'],
+              budgetSummary: '100 000 ₽',
+              timelineSummary: 'Месяц',
+              technologies: ['React'],
+            },
+          },
+        ],
+        canSubmitBid: true,
+        bidBlockedReason: null,
+        demoResponseQuota: {
+          totalSlots: 5,
+          usedSlots: 2,
+          remainingSlots: 3,
+          tariffLabel: 'Демо-пакет откликов',
+        },
+      },
+      [submit]: {},
+    });
+    await screen.findByText(order.title);
+    expect(screen.getByText('Доступно откликов: 3 из 5')).toBeInTheDocument();
+    expect(screen.getByText('Демо-пакет откликов')).toBeInTheDocument();
+    expect(
+      screen.getByText('Ответы на персональные приглашения не расходуют пакет откликов'),
+    ).toBeInTheDocument();
+    const card = screen.getByRole('article');
+    expect(within(card).getByText('Только безопасная сделка')).toBeInTheDocument();
+    expect(
+      within(card).getByText('Краткий бриф (полное ТЗ открывается по разрешению заказчика)'),
+    ).toBeInTheDocument();
+    expect(within(card).getByText('Заявки теряются')).toBeInTheDocument();
+    fill('Вариант стоимости (FLOW 02)', 'range');
+    fill('Стоимость от, ₽', '80000');
+    fill('Стоимость до, ₽', '120000');
+    fill('Срок в днях', '21');
+    click('Отправить отклик');
+    expect(await received(submit)).toMatchObject({
+      mode: 'estimate',
+      priceOption: 'range',
+      proposedCostMinRub: 80000,
+      proposedCostMaxRub: 120000,
+      proposedTimelineDays: 21,
+    });
+  });
+
+  it('формирует структурированное КП с расчётом комиссии и отзывает его', async () => {
+    const create = 'POST /collaboration/threads/t1/proposals';
+    const withdraw = 'POST /collaboration/proposals/proposal-1/withdraw';
+    let created = false;
+    const { received } = setup({
+      [deals]: { deals: [] },
+      [threads]: { threads: [chatThread] },
+      'GET /collaboration/threads/t1': () =>
+        created
+          ? makeThreadState({
+              activeProposal: makeProposal(),
+              proposalVersions: [makeProposal()],
+            })
+          : makeThreadState(),
+      [create]: () => {
+        created = true;
+        return makeProposal();
+      },
+      [withdraw]: () => makeProposal({ status: 'withdrawn' }),
+    });
+    click('Сообщения');
+    await screen.findByText('Добрый день');
+    fireEvent.click(
+      screen.getByText('Коммерческое предложение (КП) и формат сотрудничества (FLOW 02)'),
+    );
+    await screen.findByText('Сформировать КП');
+    fill('Стоимость работ, ₽', '50000');
+    await screen.findByText(/Итоговая сумма к получению исполнителем/);
+    fill('Срок реализации, календарных дней', '14');
+    fill('Результат работ', 'Готовая витрина');
+    fireEvent.click(screen.getByLabelText('После согласования условий'));
+    fireEvent.click(screen.getByText('Дополнительные условия КП'));
+    fill('Состояние дополнительных расходов', 'specified');
+    fill('Название разового расхода', 'Хостинг');
+    fill('Сумма или диапазон разового расхода', '5 000 ₽');
+    fill('Название регулярного расхода', 'Подписка');
+    fill('Сумма или диапазон регулярного расхода', '1 000 ₽');
+    fill('Периодичность регулярного расхода', 'ежемесячно');
+    click('Сформировать КП');
+    expect(await received(create)).toMatchObject({
+      costRub: 50000,
+      timelineDays: 14,
+      deliverableSummary: 'Готовая витрина',
+      startConditions: ['after_terms_agreed'],
+      additionalExpensesState: 'specified',
+      oneTimeExpenses: [{ title: 'Хостинг', amountLabel: '5 000 ₽' }],
+      recurringExpenses: [{ title: 'Подписка', amountLabel: '1 000 ₽', periodicity: 'ежемесячно' }],
+    });
+    fireEvent.click(await screen.findByText('Отозвать КП'));
+    expect(await received(withdraw)).toEqual({});
+  });
+
+  it('продаёт безопасную сделку исполнителю и подтверждает формат', async () => {
+    const confirm = 'POST /collaboration/threads/t1/confirm-format';
+    const accepted = makeProposal({ status: 'accepted' });
+    const { received } = setup({
+      [deals]: { deals: [] },
+      [threads]: { threads: [chatThread] },
+      'GET /collaboration/threads/t1': makeThreadState({
+        allowedDealFormat: 'safe_deal_only',
+        activeProposal: accepted,
+        proposalVersions: [accepted],
+        formatNegotiation: makeNegotiation({
+          selectedFormat: 'safe_deal',
+          customerConfirmedFormat: true,
+          lifecycleStatus: 'awaiting_format_confirmation',
+          acceptedProposalVersionId: accepted.id,
+          acceptedProposalVersion: accepted.version,
+        }),
+      }),
+      [confirm]: {},
+    });
+    click('Сообщения');
+    await screen.findByText('Добрый день');
+    fireEvent.click(
+      screen.getByText('Коммерческое предложение (КП) и формат сотрудничества (FLOW 02)'),
+    );
+    expect(
+      await screen.findByText('Защитите оплату и превратите проект в подтверждённый кейс'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/Итоговая сумма к получению исполнителем/).length).toBeGreaterThan(
+      0,
+    );
+    expect(screen.getByRole('button', { name: 'Предложить внешний формат' })).toBeDisabled();
+    click('Подтвердить безопасную сделку');
+    expect(await received(confirm)).toEqual({ action: 'confirm' });
+  });
+
+  it('показывает карточку внешней сделки и отмечает старт и завершение в чате', async () => {
+    const confirm = 'POST /collaboration/threads/t1/confirm-format';
+    const milestone = 'POST /collaboration/threads/t1/external-milestone';
+    const accepted = makeProposal({ status: 'accepted' });
+    let stage: 'awaiting' | 'agreed' | 'in_progress' = 'awaiting';
+    const state = () =>
+      makeThreadState({
+        activeProposal: accepted,
+        proposalVersions: [accepted],
+        formatNegotiation: makeNegotiation({
+          selectedFormat: 'external',
+          customerConfirmedFormat: true,
+          contractorConfirmedFormat: stage !== 'awaiting',
+          lifecycleStatus:
+            stage === 'awaiting'
+              ? 'awaiting_format_confirmation'
+              : stage === 'agreed'
+                ? 'external_collaboration_agreed'
+                : 'in_progress',
+          linkedDealId: 'deal-1',
+          externalWorkStartedAt: stage === 'in_progress' ? '2026-02-02' : null,
+          acceptedProposalVersionId: accepted.id,
+          acceptedProposalVersion: accepted.version,
+        }),
+      });
+    const { calls, received } = setup({
+      [deals]: { deals: [] },
+      [threads]: { threads: [chatThread] },
+      'GET /collaboration/threads/t1': state,
+      [confirm]: () => {
+        stage = 'agreed';
+        return state();
+      },
+      [milestone]: () => {
+        stage = 'in_progress';
+        return state();
+      },
+    });
+    click('Сообщения');
+    await screen.findByText('Добрый день');
+    fireEvent.click(
+      screen.getByText('Коммерческое предложение (КП) и формат сотрудничества (FLOW 02)'),
+    );
+    expect(
+      await screen.findByText(/Внешнее сотрудничество \(без транзакционной репутации\)/),
+    ).toBeInTheDocument();
+    click('Подтвердить внешнее сотрудничество');
+    expect(await received(confirm)).toEqual({ action: 'confirm' });
+    fireEvent.click(await screen.findByText('Отметить начало работ'));
+    await waitFor(() => expect(calls.some((call) => call.path === milestone)).toBe(true));
+    click('Отметить завершение сотрудничества');
+    await waitFor(() => expect(calls.filter((call) => call.path === milestone)).toHaveLength(2));
+    expect(calls.filter((call) => call.path === milestone).at(-1)?.body).toEqual({
+      milestone: 'work_completed',
     });
   });
 });

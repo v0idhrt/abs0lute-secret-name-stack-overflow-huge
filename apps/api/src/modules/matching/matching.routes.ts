@@ -1,11 +1,15 @@
 import { recordErrorEvent } from '@api/core/metrics';
 import {
   ApiErrorSchema,
+  CollaborationProposalSchema,
+  ContractorCatalogueQuerySchema,
   ContractorProfileDetailResponseSchema,
   CustomerDecideBidRequestSchema,
   CustomerProjectMarketplaceStateSchema,
   ExecutorProposalInboxItemSchema,
+  GrantFullTzAccessRequestSchema,
   ListCollaborationProposalsResponseSchema,
+  ListContractorCatalogueResponseSchema,
   ListExecutorProposalsResponseSchema,
   ListMarketplaceOrdersResponseSchema,
   ListMyBidsResponseSchema,
@@ -21,7 +25,9 @@ import {
   SendCollaborationProposalsResponseSchema,
   SendOrderChatMessageRequestSchema,
   SubmitOrderBidRequestSchema,
+  UpdateMarketplaceOrderLifecycleRequestSchema,
   UpdateOrderBidEstimateRequestSchema,
+  WithdrawCollaborationProposalRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
@@ -32,6 +38,7 @@ import {
   getMarketplaceOrder,
   getProjectMatching,
   listCollaborationProposals,
+  listContractorCatalogue,
   listExecutorProposals,
   listMyOrderBids,
   listOrderThreads,
@@ -39,8 +46,11 @@ import {
   respondToCollaborationProposal,
   sendCollaborationProposals,
   sendOrderThreadMessage,
+  setContractorFullTzAccess,
   submitOrderBid,
+  updateMarketplaceOrderLifecycle,
   updateOrderBidEstimate,
+  withdrawCollaborationProposal,
   withdrawOrderBid,
 } from './matching.service';
 
@@ -71,6 +81,11 @@ const ThreadIdParamSchema = z.object({
 const SessionBidParamSchema = z.object({
   sessionId: z.string().uuid(),
   bidId: z.string().min(1),
+});
+
+const SessionProposalParamSchema = z.object({
+  sessionId: z.string().uuid(),
+  proposalId: z.string().min(1),
 });
 
 const ContractorProfileQuerySchema = z.object({
@@ -118,6 +133,25 @@ const getProjectMatchingRoute = createRoute({
     403: forbiddenError,
     404: notFoundError,
     409: conflictError,
+  },
+});
+
+const listContractorCatalogueRoute = createRoute({
+  method: 'get',
+  path: '/contractors',
+  tags: ['Matching'],
+  summary: 'Browse and filter the verified contractor catalogue with optional session relevance',
+  request: {
+    query: ContractorCatalogueQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'Filtered contractors with relevance score and arguments',
+      content: { 'application/json': { schema: ListContractorCatalogueResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
   },
 });
 
@@ -181,6 +215,85 @@ const sendProposalsRoute = createRoute({
     201: {
       description: 'Created or refreshed collaboration proposals',
       content: { 'application/json': { schema: SendCollaborationProposalsResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const withdrawProposalRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/proposals/{proposalId}/withdraw',
+  tags: ['Matching'],
+  summary: 'Withdraw a customer collaboration proposal sent to a contractor',
+  request: {
+    params: SessionProposalParamSchema,
+    body: {
+      content: {
+        'application/json': { schema: WithdrawCollaborationProposalRequestSchema },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Withdrawn collaboration proposal',
+      content: { 'application/json': { schema: CollaborationProposalSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const setContractorFullTzAccessRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/tz-access',
+  tags: ['Matching'],
+  summary: 'Grant or revoke full ТЗ access for a specific contractor',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: GrantFullTzAccessRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated customer project marketplace state with TZ access permissions',
+      content: { 'application/json': { schema: CustomerProjectMarketplaceStateSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const updateMarketplaceLifecycleRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/marketplace/lifecycle',
+  tags: ['Matching'],
+  summary: 'Transition marketplace order publication lifecycle (publish, pause, resume, close)',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: {
+        'application/json': { schema: UpdateMarketplaceOrderLifecycleRequestSchema },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated marketplace order with new lifecycle status',
+      content: { 'application/json': { schema: MarketplaceOrderSchema } },
     },
     400: validationError,
     401: unauthorizedError,
@@ -494,6 +607,13 @@ export const matchingRoutes = new OpenAPIHono({
     const result = await getProjectMatching(c.req.header('authorization'), sessionId);
     return c.json(result, 200);
   })
+  .openapi(listContractorCatalogueRoute, async (c) => {
+    const result = await listContractorCatalogue(
+      c.req.header('authorization'),
+      c.req.valid('query'),
+    );
+    return c.json(result, 200);
+  })
   .openapi(getContractorProfileRoute, async (c) => {
     const { contractorId } = c.req.valid('param');
     const { sessionId } = c.req.valid('query');
@@ -517,6 +637,34 @@ export const matchingRoutes = new OpenAPIHono({
       c.req.valid('json'),
     );
     return c.json(result, 201);
+  })
+  .openapi(withdrawProposalRoute, async (c) => {
+    const { sessionId, proposalId } = c.req.valid('param');
+    const result = await withdrawCollaborationProposal(
+      c.req.header('authorization'),
+      sessionId,
+      proposalId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 200);
+  })
+  .openapi(setContractorFullTzAccessRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const result = await setContractorFullTzAccess(
+      c.req.header('authorization'),
+      sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 200);
+  })
+  .openapi(updateMarketplaceLifecycleRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const result = await updateMarketplaceOrderLifecycle(
+      c.req.header('authorization'),
+      sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 200);
   })
   .openapi(getCustomerMarketplaceRoute, async (c) => {
     const { sessionId } = c.req.valid('param');

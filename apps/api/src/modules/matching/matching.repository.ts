@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
 import type {
+  AllowedDealFormat,
   CollaborationProposal,
   CollaborationProposalStatus,
   CollaborationProposalTzSnapshot,
@@ -12,7 +13,7 @@ import type {
   OrderBid,
   OrderChatThread,
 } from '@app/shared';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import {
   type CollaborationProposalRow,
   collaborationProposals,
@@ -52,6 +53,9 @@ export interface CreateCollaborationProposalInput {
   budgetLabel: string;
   definedBudgetRub: number | null;
   coverLetter: string | null;
+  allowedDealFormat?: AllowedDealFormat;
+  grantFullTzAccess?: boolean;
+  terminationReason?: string | null;
 }
 
 export interface UpdateCollaborationProposalPatch {
@@ -63,6 +67,9 @@ export interface UpdateCollaborationProposalPatch {
   budgetLabel?: string;
   definedBudgetRub?: number | null;
   coverLetter?: string | null;
+  allowedDealFormat?: AllowedDealFormat;
+  grantFullTzAccess?: boolean;
+  terminationReason?: string | null;
 }
 
 export type StoredOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };
@@ -75,6 +82,7 @@ export interface MatchingRepository {
     sessionId: string,
   ): Promise<CollaborationProposal[]>;
   listProposalsByContractorId(contractorId: string): Promise<CollaborationProposal[]>;
+  findProposalById(proposalId: string): Promise<CollaborationProposal | null>;
   findProposalBySessionAndContractor(
     businessProfileId: string,
     sessionId: string,
@@ -99,6 +107,10 @@ export interface MatchingRepository {
   findOrderThreadById(threadId: string): Promise<StoredOrderChatThread | null>;
   findOrderThreadByBidId(bidId: string): Promise<StoredOrderChatThread | null>;
   findOrderThreadByProposalId(proposalId: string): Promise<StoredOrderChatThread | null>;
+  findOrderThreadBySessionAndContractor(
+    sessionId: string,
+    contractorId: string,
+  ): Promise<StoredOrderChatThread | null>;
   saveOrderThread(thread: StoredOrderChatThread): Promise<StoredOrderChatThread>;
   listExecutorProposalInbox(contractorId: string): Promise<ExecutorProposalInboxMetadata[]>;
   findExecutorProposalInboxByProposalId(
@@ -129,6 +141,15 @@ function toPublicProposal(proposal: StoredCollaborationProposal): CollaborationP
     budgetLabel: proposal.budgetLabel,
     definedBudgetRub: proposal.definedBudgetRub,
     coverLetter: proposal.coverLetter,
+    ...(proposal.allowedDealFormat !== undefined
+      ? { allowedDealFormat: proposal.allowedDealFormat }
+      : {}),
+    ...(proposal.grantFullTzAccess !== undefined
+      ? { grantFullTzAccess: proposal.grantFullTzAccess }
+      : {}),
+    ...(proposal.terminationReason !== undefined
+      ? { terminationReason: proposal.terminationReason }
+      : {}),
     sentAt: proposal.sentAt,
     updatedAt: proposal.updatedAt,
   };
@@ -139,7 +160,16 @@ function toPublicThread(thread: StoredOrderChatThread): OrderChatThread {
   return publicThread;
 }
 
-function mapProposalRow(row: CollaborationProposalRow): CollaborationProposal {
+interface ProposalExtraMeta {
+  allowedDealFormat?: AllowedDealFormat;
+  grantFullTzAccess?: boolean;
+  terminationReason?: string | null;
+}
+
+function mapProposalRow(
+  row: CollaborationProposalRow,
+  extra?: ProposalExtraMeta | null,
+): CollaborationProposal {
   return {
     id: row.id,
     sessionId: row.sessionId,
@@ -157,6 +187,15 @@ function mapProposalRow(row: CollaborationProposalRow): CollaborationProposal {
     budgetLabel: row.budgetLabel,
     definedBudgetRub: row.definedBudgetRub ?? null,
     coverLetter: row.coverLetter ?? null,
+    ...(extra?.allowedDealFormat !== undefined
+      ? { allowedDealFormat: extra.allowedDealFormat }
+      : {}),
+    ...(extra?.grantFullTzAccess !== undefined
+      ? { grantFullTzAccess: extra.grantFullTzAccess }
+      : {}),
+    ...(extra?.terminationReason !== undefined
+      ? { terminationReason: extra.terminationReason }
+      : {}),
     sentAt: row.sentAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -167,6 +206,35 @@ function mapSeedProposal(proposal: SeedCollaborationProposal): StoredCollaborati
 }
 
 export class DrizzleMatchingRepository implements MatchingRepository {
+  private proposalMetaById = new Map<string, ProposalExtraMeta>();
+
+  private async hydrateProposalRows(
+    rows: CollaborationProposalRow[],
+  ): Promise<CollaborationProposal[]> {
+    if (rows.length === 0) {
+      return [];
+    }
+    const ids = rows.map((row) => row.id);
+    const inboxRows = await getDb()
+      .select()
+      .from(executorProposalInbox)
+      .where(inArray(executorProposalInbox.proposalId, ids));
+    const inboxByProposalId = new Map(inboxRows.map((item) => [item.proposalId, item.details]));
+    return rows.map((row) => {
+      const inbox = inboxByProposalId.get(row.id);
+      const cached = this.proposalMetaById.get(row.id);
+      const extra: ProposalExtraMeta = {
+        allowedDealFormat: inbox?.allowedDealFormat ?? cached?.allowedDealFormat,
+        grantFullTzAccess: inbox?.grantFullTzAccess ?? cached?.grantFullTzAccess,
+        terminationReason:
+          inbox?.terminationReason !== undefined
+            ? inbox.terminationReason
+            : cached?.terminationReason,
+      };
+      return mapProposalRow(row, extra);
+    });
+  }
+
   private async loadContractorCatalogue(): Promise<ContractorSummary[]> {
     const rows = await getDb().select().from(matchingContractors);
     if (rows.length === 0) {
@@ -198,7 +266,7 @@ export class DrizzleMatchingRepository implements MatchingRepository {
         ),
       )
       .orderBy(desc(collaborationProposals.sentAt));
-    return rows.map(mapProposalRow);
+    return this.hydrateProposalRows(rows);
   }
 
   async listProposalsByContractorId(contractorId: string): Promise<CollaborationProposal[]> {
@@ -207,7 +275,20 @@ export class DrizzleMatchingRepository implements MatchingRepository {
       .from(collaborationProposals)
       .where(eq(collaborationProposals.contractorId, contractorId))
       .orderBy(desc(collaborationProposals.sentAt));
-    return rows.map(mapProposalRow);
+    return this.hydrateProposalRows(rows);
+  }
+
+  async findProposalById(proposalId: string): Promise<CollaborationProposal | null> {
+    const [row] = await getDb()
+      .select()
+      .from(collaborationProposals)
+      .where(eq(collaborationProposals.id, proposalId))
+      .limit(1);
+    if (!row) {
+      return null;
+    }
+    const [hydrated] = await this.hydrateProposalRows([row]);
+    return hydrated ?? null;
   }
 
   async findProposalBySessionAndContractor(
@@ -226,34 +307,78 @@ export class DrizzleMatchingRepository implements MatchingRepository {
         ),
       )
       .limit(1);
-    return row ? mapProposalRow(row) : null;
+    if (!row) {
+      return null;
+    }
+    const [hydrated] = await this.hydrateProposalRows([row]);
+    return hydrated ?? null;
   }
 
   async createProposal(input: CreateCollaborationProposalInput): Promise<CollaborationProposal> {
+    const { allowedDealFormat, grantFullTzAccess, terminationReason, ...dbValues } = input;
     const now = new Date();
     const [row] = await getDb()
       .insert(collaborationProposals)
-      .values({ ...input, sentAt: now, updatedAt: now })
+      .values({ ...dbValues, sentAt: now, updatedAt: now })
       .returning();
     if (!row) {
       throw new Error('Failed to create collaboration proposal');
     }
-    return mapProposalRow(row);
+    const extra: ProposalExtraMeta = {
+      allowedDealFormat,
+      grantFullTzAccess,
+      terminationReason,
+    };
+    this.proposalMetaById.set(row.id, extra);
+    return mapProposalRow(row, extra);
   }
 
   async updateProposal(
     proposalId: string,
     patch: UpdateCollaborationProposalPatch,
   ): Promise<CollaborationProposal> {
+    const { allowedDealFormat, grantFullTzAccess, terminationReason, ...dbPatch } = patch;
     const [row] = await getDb()
       .update(collaborationProposals)
-      .set({ ...patch, updatedAt: new Date() })
+      .set({ ...dbPatch, updatedAt: new Date() })
       .where(eq(collaborationProposals.id, proposalId))
       .returning();
     if (!row) {
       throw new Error('Collaboration proposal not found');
     }
-    return mapProposalRow(row);
+
+    const existingInbox = await this.findExecutorProposalInboxByProposalId(proposalId);
+    const prevCached = this.proposalMetaById.get(proposalId);
+    const mergedMeta: ProposalExtraMeta = {
+      allowedDealFormat:
+        allowedDealFormat ?? existingInbox?.allowedDealFormat ?? prevCached?.allowedDealFormat,
+      grantFullTzAccess:
+        grantFullTzAccess ?? existingInbox?.grantFullTzAccess ?? prevCached?.grantFullTzAccess,
+      terminationReason:
+        terminationReason !== undefined
+          ? terminationReason
+          : existingInbox?.terminationReason !== undefined
+            ? existingInbox.terminationReason
+            : prevCached?.terminationReason,
+    };
+    this.proposalMetaById.set(proposalId, mergedMeta);
+
+    if (existingInbox) {
+      await this.saveExecutorProposalInbox({
+        ...existingInbox,
+        ...(mergedMeta.allowedDealFormat !== undefined
+          ? { allowedDealFormat: mergedMeta.allowedDealFormat }
+          : {}),
+        ...(mergedMeta.grantFullTzAccess !== undefined
+          ? { grantFullTzAccess: mergedMeta.grantFullTzAccess }
+          : {}),
+        ...(mergedMeta.terminationReason !== undefined
+          ? { terminationReason: mergedMeta.terminationReason }
+          : {}),
+      });
+    }
+
+    return mapProposalRow(row, mergedMeta);
   }
 
   async listMarketplaceOrders(): Promise<MarketplaceOrder[]> {
@@ -382,6 +507,19 @@ export class DrizzleMatchingRepository implements MatchingRepository {
     return threads.find((thread) => thread.proposalId === proposalId) ?? null;
   }
 
+  async findOrderThreadBySessionAndContractor(
+    sessionId: string,
+    contractorId: string,
+  ): Promise<StoredOrderChatThread | null> {
+    const rows = await getDb()
+      .select()
+      .from(orderChatThreads)
+      .where(eq(orderChatThreads.sessionId, sessionId));
+    return (
+      rows.map((row) => row.details).find((thread) => thread.contractorId === contractorId) ?? null
+    );
+  }
+
   async saveOrderThread(thread: StoredOrderChatThread): Promise<StoredOrderChatThread> {
     const [row] = await getDb()
       .insert(orderChatThreads)
@@ -503,6 +641,11 @@ export class InMemoryMatchingRepository implements MatchingRepository {
       .map(toPublicProposal);
   }
 
+  async findProposalById(proposalId: string): Promise<CollaborationProposal | null> {
+    const found = this.proposalsById.get(proposalId);
+    return found ? toPublicProposal(found) : null;
+  }
+
   async findProposalBySessionAndContractor(
     businessProfileId: string,
     sessionId: string,
@@ -537,6 +680,15 @@ export class InMemoryMatchingRepository implements MatchingRepository {
       budgetLabel: input.budgetLabel,
       definedBudgetRub: input.definedBudgetRub,
       coverLetter: input.coverLetter,
+      ...(input.allowedDealFormat !== undefined
+        ? { allowedDealFormat: input.allowedDealFormat }
+        : {}),
+      ...(input.grantFullTzAccess !== undefined
+        ? { grantFullTzAccess: input.grantFullTzAccess }
+        : {}),
+      ...(input.terminationReason !== undefined
+        ? { terminationReason: input.terminationReason }
+        : {}),
       sentAt: nowIso,
       updatedAt: nowIso,
     };
@@ -633,6 +785,16 @@ export class InMemoryMatchingRepository implements MatchingRepository {
   async findOrderThreadByProposalId(proposalId: string): Promise<StoredOrderChatThread | null> {
     const thread = Array.from(this.threadsById.values()).find(
       (item) => item.proposalId === proposalId,
+    );
+    return thread ? structuredClone(thread) : null;
+  }
+
+  async findOrderThreadBySessionAndContractor(
+    sessionId: string,
+    contractorId: string,
+  ): Promise<StoredOrderChatThread | null> {
+    const thread = Array.from(this.threadsById.values()).find(
+      (item) => item.sessionId === sessionId && item.contractorId === contractorId,
     );
     return thread ? structuredClone(thread) : null;
   }

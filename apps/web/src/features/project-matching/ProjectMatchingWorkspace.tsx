@@ -1,4 +1,6 @@
 import {
+  ALLOWED_DEAL_FORMAT_LABELS,
+  type AllowedDealFormat,
   COLLABORATION_PROPOSAL_STATUS_LABELS,
   CONTRACTOR_VERIFICATION_LABELS,
   type CollaborationProposal,
@@ -7,12 +9,28 @@ import {
   type MatchedContractorItem,
   type ProjectMatchingResponse,
 } from '@app/shared';
+import { useState } from 'react';
+import { ContractorCatalogue } from './ContractorCatalogue';
 import { BADGE, BUTTON, ContractorInfo, ContractorProfile, PANEL } from './ContractorProfile';
 import { CustomerBridge } from './CustomerBridge';
+import { CustomerCollaborationFlow } from './CustomerCollaborationFlow';
+import {
+  useProjectCollaborationOverview,
+  useWithdrawCollaborationProposal,
+} from './use-customer-collaboration';
 import { useContractorSelection, useProjectMatching } from './use-project-matching';
 
 const INPUT = 'mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2';
+const ACTIVE_TAB =
+  'rounded border border-slate-400 bg-slate-700 px-3 py-2 text-sm font-medium text-slate-100';
 type Selection = ReturnType<typeof useContractorSelection>;
+type WorkspaceMode = 'recommendations' | 'catalogue' | 'collaboration';
+
+const WITHDRAWABLE_STATUSES = new Set<CollaborationProposal['status']>([
+  'sent',
+  'viewed',
+  'interested',
+]);
 
 function ContractorCard({
   token,
@@ -172,6 +190,39 @@ function ProposalComposer({
             onChange={(event) => selection.setCoverLetter(event.target.value)}
           />
         </label>
+        <details className="rounded border border-slate-800 bg-slate-950 p-3">
+          <summary className="cursor-pointer font-medium">
+            Дополнительные параметры приглашения (формат сделки, доступ к полному ТЗ)
+          </summary>
+          <div className="mt-3 space-y-3">
+            <label className="block">
+              Допустимый формат сделки
+              <select
+                className={INPUT}
+                value={selection.allowedDealFormat}
+                onChange={(event) =>
+                  selection.setAllowedDealFormat(event.target.value as AllowedDealFormat | '')
+                }
+              >
+                <option value="">По умолчанию</option>
+                {Object.entries(ALLOWED_DEAL_FORMAT_LABELS).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={selection.grantFullTzAccess ?? false}
+                onChange={(event) => selection.setGrantFullTzAccess(event.target.checked)}
+              />
+              Открыть доступ к полному ТЗ выбранным исполнителям
+            </label>
+          </div>
+        </details>
         {selection.error && <p role="alert">{selection.error.message}</p>}
         <button className={BUTTON} type="submit">
           Отправить предложение сотрудничества выбранным подрядчикам
@@ -181,10 +232,21 @@ function ProposalComposer({
   );
 }
 
-function ProposalHistory({ proposals }: { proposals: CollaborationProposal[] }) {
+function ProposalHistory({
+  token,
+  sessionId,
+  proposals,
+}: {
+  token: string;
+  sessionId: string;
+  proposals: CollaborationProposal[];
+}) {
+  const withdraw = useWithdrawCollaborationProposal(token, sessionId);
   return (
     <section className="space-y-3" aria-label="Отправленные предложения">
       <h5>Отслеживание статуса отправленных предложений</h5>
+      {withdraw.error && <p role="alert">{withdraw.error.message}</p>}
+      {withdraw.isSuccess && <p role="status">Приглашение отозвано.</p>}
       {!proposals.length && <p>Предложений пока нет.</p>}
       {proposals.map((p) => (
         <article className={PANEL} key={p.id}>
@@ -194,13 +256,28 @@ function ProposalHistory({ proposals }: { proposals: CollaborationProposal[] }) 
               {CONTRACTOR_VERIFICATION_LABELS[p.contractorVerificationStatus]}
             </span>
             <span className={BADGE}>{COLLABORATION_PROPOSAL_STATUS_LABELS[p.status]}</span>
+            {p.allowedDealFormat && (
+              <span className={BADGE}>{ALLOWED_DEAL_FORMAT_LABELS[p.allowedDealFormat]}</span>
+            )}
           </header>
           <p>
             {p.approvedTzSnapshot.title} · ТЗ v{p.approvedTzSnapshot.version} ·{' '}
             {p.desiredTimelineLabel} · {p.budgetLabel}
           </p>
           {p.coverLetter && <p className="whitespace-pre-wrap">{p.coverLetter}</p>}
-          <time dateTime={p.sentAt}>{new Date(p.sentAt).toLocaleString('ru-RU')}</time>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <time dateTime={p.sentAt}>{new Date(p.sentAt).toLocaleString('ru-RU')}</time>
+            {WITHDRAWABLE_STATUSES.has(p.status) && (
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={withdraw.isPending}
+                onClick={() => withdraw.mutate({ proposalId: p.id })}
+              >
+                Отозвать приглашение
+              </button>
+            )}
+          </div>
         </article>
       ))}
     </section>
@@ -208,46 +285,100 @@ function ProposalHistory({ proposals }: { proposals: CollaborationProposal[] }) 
 }
 
 function Project({ token, project }: { token: string; project: ProjectMatchingResponse }) {
+  const [mode, setMode] = useState<WorkspaceMode>('recommendations');
+  const [collaborationVisited, setCollaborationVisited] = useState(false);
   const selection = useContractorSelection(token, project);
+  const overview = useProjectCollaborationOverview(
+    token,
+    project.sessionId,
+    collaborationVisited || mode === 'collaboration',
+  );
+  const attentionCount = overview.data?.attentionCount ?? 0;
+
   return (
     <div className="space-y-5 text-slate-200">
-      <section className="space-y-3" aria-label="Подбор подрядчиков">
-        <h4 className="font-medium">Этап 8. Подбор подрядчиков</h4>
-        <header className={PANEL}>
-          <h5>{project.projectTitle}</h5>
-          <p>
-            Утверждённое ТЗ v{project.approvedTz.version} ·{' '}
-            {DESIRED_TIMELINE_LABELS[project.desiredTimeline]}
-          </p>
-          <p>Рыночная стоимость: {project.estimatedBudgetRange.formattedLabel}</p>
-          {project.definedBudgetRub !== null && (
-            <p>Бюджет: {project.definedBudgetRub.toLocaleString('ru-RU')} ₽</p>
-          )}
-        </header>
-        {!project.recommendedContractors.length && <p>Пока нет подходящих подрядчиков.</p>}
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          {project.recommendedContractors.map((item) => (
-            <ContractorCard
-              key={item.contractor.id}
+      <nav aria-label="Режимы работы по проекту" className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={mode === 'recommendations' ? ACTIVE_TAB : BUTTON}
+          aria-pressed={mode === 'recommendations'}
+          onClick={() => setMode('recommendations')}
+        >
+          Подбор и рекомендации
+        </button>
+        <button
+          type="button"
+          className={mode === 'catalogue' ? ACTIVE_TAB : BUTTON}
+          aria-pressed={mode === 'catalogue'}
+          onClick={() => setMode('catalogue')}
+        >
+          Общий каталог подрядчиков
+        </button>
+        <button
+          type="button"
+          className={mode === 'collaboration' ? ACTIVE_TAB : BUTTON}
+          aria-pressed={mode === 'collaboration'}
+          onClick={() => {
+            setCollaborationVisited(true);
+            setMode('collaboration');
+          }}
+        >
+          Предложения и КП (FLOW 02)
+          {attentionCount > 0 ? ` (${attentionCount})` : ''}
+        </button>
+      </nav>
+
+      {mode === 'recommendations' && (
+        <>
+          <section className="space-y-3" aria-label="Подбор подрядчиков">
+            <h4 className="font-medium">Этап 8. Подбор подрядчиков</h4>
+            <header className={PANEL}>
+              <h5>{project.projectTitle}</h5>
+              <p>
+                Утверждённое ТЗ v{project.approvedTz.version} ·{' '}
+                {DESIRED_TIMELINE_LABELS[project.desiredTimeline]}
+              </p>
+              <p>Рыночная стоимость: {project.estimatedBudgetRange.formattedLabel}</p>
+              {project.definedBudgetRub !== null && (
+                <p>Бюджет: {project.definedBudgetRub.toLocaleString('ru-RU')} ₽</p>
+              )}
+            </header>
+            {!project.recommendedContractors.length && <p>Пока нет подходящих подрядчиков.</p>}
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              {project.recommendedContractors.map((item) => (
+                <ContractorCard
+                  key={item.contractor.id}
+                  token={token}
+                  item={item}
+                  project={project}
+                  selection={selection}
+                />
+              ))}
+            </div>
+          </section>
+          <section className="space-y-3 text-sm" aria-label="Этап 9. Предложение сотрудничества">
+            <h4 className="font-medium">Этап 9. Предложение сотрудничества</h4>
+            {selection.isSuccess && <p role="status">Предложения отправлены.</p>}
+            {selection.selectedContractorIds.length > 0 ? (
+              <ProposalComposer selection={selection} project={project} />
+            ) : (
+              <p>Выберите до 10 подрядчиков для отправки предложения.</p>
+            )}
+            <ProposalHistory
               token={token}
-              item={item}
-              project={project}
-              selection={selection}
+              sessionId={project.sessionId}
+              proposals={project.proposals}
             />
-          ))}
-        </div>
-      </section>
-      <section className="space-y-3 text-sm" aria-label="Этап 9. Предложение сотрудничества">
-        <h4 className="font-medium">Этап 9. Предложение сотрудничества</h4>
-        {selection.isSuccess && <p role="status">Предложения отправлены.</p>}
-        {selection.selectedContractorIds.length > 0 ? (
-          <ProposalComposer selection={selection} project={project} />
-        ) : (
-          <p>Выберите до 10 подрядчиков для отправки предложения.</p>
-        )}
-        <ProposalHistory proposals={project.proposals} />
-      </section>
-      <CustomerBridge token={token} sessionId={project.sessionId} />
+          </section>
+          <CustomerBridge token={token} sessionId={project.sessionId} />
+        </>
+      )}
+
+      {mode === 'catalogue' && <ContractorCatalogue token={token} project={project} />}
+
+      {mode === 'collaboration' && (
+        <CustomerCollaborationFlow token={token} sessionId={project.sessionId} />
+      )}
     </div>
   );
 }

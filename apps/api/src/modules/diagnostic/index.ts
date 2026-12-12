@@ -3,6 +3,8 @@ export { diagnosticRoutes } from './diagnostic.routes';
 export {
   approveMyTechnicalSpec,
   confirmMyDiagnosticProblem,
+  type DiagnosticSessionTzInfo,
+  findDiagnosticSessionTzInfo,
   getMyDiagnosticSession,
   listMyDiagnosticSessions,
   reopenMyDiagnosticConfirmation,

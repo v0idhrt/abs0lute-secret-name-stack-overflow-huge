@@ -7,6 +7,7 @@ import { handleError, handleNotFound } from './core/errors';
 import { metricsMiddleware, renderPrometheusMetrics } from './core/metrics';
 import { authRoutes } from './modules/auth';
 import { businessProfileRoutes } from './modules/business-profile';
+import { collaborationRoutes } from './modules/collaboration';
 import { contractorRoutes } from './modules/contractor';
 import { dealsRoutes } from './modules/deals';
 import { diagnosticRoutes } from './modules/diagnostic';
@@ -38,6 +39,7 @@ export function createApp() {
     .route('/api/v1/diagnostic', diagnosticRoutes)
     .route('/api/v1/contractor', contractorRoutes)
     .route('/api/v1/matching', matchingRoutes)
+    .route('/api/v1/collaboration', collaborationRoutes)
     .route('/api/v1/deals', dealsRoutes);
 
   base.get('/api/metrics', (c) => {

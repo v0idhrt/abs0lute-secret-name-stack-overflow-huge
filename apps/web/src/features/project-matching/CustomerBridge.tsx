@@ -1,13 +1,21 @@
 import {
+  ALLOWED_DEAL_FORMAT_LABELS,
   CONTRACTOR_VERIFICATION_LABELS,
   type CustomerProjectMarketplaceState,
+  calculateSafeDealCommissionPreview,
   DEAL_FORMAT_LABELS,
   EXTERNAL_DEAL_STATUS_LABELS,
+  FULL_TZ_ACCESS_MODE_LABELS,
   MARKETPLACE_ORDER_STATUS_LABELS,
   METRIC_VALIDATION_STATUS_LABELS,
   ORDER_BID_COST_TYPE_LABELS,
   ORDER_BID_STATUS_LABELS,
+  ORDER_BUDGET_MODE_LABELS,
+  ORDER_PUBLICATION_LIFECYCLE_LABELS,
+  ORDER_TIMELINE_MODE_LABELS,
+  type OrderBudgetMode,
   type OrderChatThread,
+  type OrderTimelineMode,
   type ProjectDeal,
   SAFE_DEAL_STATUS_LABELS,
   TRANSACTIONAL_RELIABILITY_LABELS,
@@ -15,6 +23,10 @@ import {
 import { useState } from 'react';
 import { Area, Check, Field, Form, Select } from './bridge-controls';
 import { BADGE, BUTTON, PANEL } from './ContractorProfile';
+import {
+  useSetContractorFullTzAccess,
+  useUpdateMarketplaceLifecycle,
+} from './use-customer-collaboration';
 import {
   useConfirmMetrics,
   useConfirmTerms,
@@ -57,7 +69,35 @@ function MarketplaceSection({
 }) {
   const publish = usePublishMarketplace(token, sessionId);
   const decide = useDecideBid(token, sessionId);
+  const lifecycle = useUpdateMarketplaceLifecycle(token, sessionId);
+  const tzAccess = useSetContractorFullTzAccess(token, sessionId);
   const order = state.order;
+
+  const [budgetMode, setBudgetMode] = useState<OrderBudgetMode | ''>('');
+  const [timelineMode, setTimelineMode] = useState<OrderTimelineMode | ''>('');
+  const [previewBudgetRaw, setPreviewBudgetRaw] = useState('');
+  const [budgetConfirmedTouched, setBudgetConfirmedTouched] = useState(false);
+  const [timelineConfirmedTouched, setTimelineConfirmedTouched] = useState(false);
+  const [allowTechTouched, setAllowTechTouched] = useState(false);
+
+  const previewBaseCost =
+    Number(previewBudgetRaw) > 0
+      ? Number(previewBudgetRaw)
+      : (order?.definedBudgetRub ?? order?.estimatedBudgetRange.minRub ?? 150_000);
+  const commissionPreview = calculateSafeDealCommissionPreview(previewBaseCost);
+  const currentLifecycle =
+    order?.publicationLifecycle ??
+    (order?.status === 'paused'
+      ? 'paused'
+      : order?.status === 'closed'
+        ? 'closed'
+        : order?.status === 'draft'
+          ? 'draft'
+          : order
+            ? 'published'
+            : null);
+  const grantedIds = new Set(order?.disclosure.grantedContractorIds ?? []);
+
   return (
     <section aria-label="Биржа заказов" className="space-y-3">
       <h5 className="font-medium">Биржа заказов: открытая публикация проекта</h5>
@@ -65,6 +105,19 @@ function MarketplaceSection({
         <div className={PANEL}>
           <div className="flex flex-wrap gap-2">
             <span className={BADGE}>{MARKETPLACE_ORDER_STATUS_LABELS[order.status]}</span>
+            {currentLifecycle && (
+              <span className={BADGE}>
+                Публикация: {ORDER_PUBLICATION_LIFECYCLE_LABELS[currentLifecycle]}
+              </span>
+            )}
+            {order.allowedDealFormat && (
+              <span className={BADGE}>{ALLOWED_DEAL_FORMAT_LABELS[order.allowedDealFormat]}</span>
+            )}
+            {order.disclosure.fullTzAccessMode && (
+              <span className={BADGE}>
+                {FULL_TZ_ACCESS_MODE_LABELS[order.disclosure.fullTzAccessMode]}
+              </span>
+            )}
             <span className={BADGE}>Откликов: {order.bidsCount}</span>
             {order.disclosure.hideCompanyName && <span className={BADGE}>Название скрыто</span>}
             {order.disclosure.hideWebsite && <span className={BADGE}>Сайт скрыт</span>}
@@ -79,6 +132,67 @@ function MarketplaceSection({
             ТЗ v{order.approvedTzSnapshot.version} «{order.approvedTzSnapshot.title}» ·{' '}
             {order.requiredServices.join(', ')} · {order.technologies.join(', ')}
           </p>
+          {order.shortBrief && (
+            <div className="space-y-1 rounded border border-slate-800 bg-slate-950 p-3">
+              <p className="font-medium">Публичный краткий бриф заказа</p>
+              <p className="text-slate-400">
+                {order.shortBrief.industry} · {order.shortBrief.solutionType} ·{' '}
+                {order.shortBrief.budgetSummary} · {order.shortBrief.timelineSummary}
+              </p>
+              <p>{order.shortBrief.anonymizedBusinessContext}</p>
+              <p>{order.shortBrief.problemSummary}</p>
+              {order.shortBrief.keyRequirements.length > 0 && (
+                <p>Ключевые требования: {order.shortBrief.keyRequirements.join('; ')}</p>
+              )}
+              {order.shortBrief.technologies.length > 0 && (
+                <p>Технологии в брифе: {order.shortBrief.technologies.join(', ')}</p>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {currentLifecycle === 'draft' && (
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={lifecycle.isPending}
+                onClick={() => lifecycle.mutate({ action: 'publish' })}
+              >
+                Опубликовать черновик
+              </button>
+            )}
+            {currentLifecycle === 'published' && (
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={lifecycle.isPending}
+                onClick={() => lifecycle.mutate({ action: 'pause' })}
+              >
+                Приостановить публикацию
+              </button>
+            )}
+            {currentLifecycle === 'paused' && (
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={lifecycle.isPending}
+                onClick={() => lifecycle.mutate({ action: 'resume' })}
+              >
+                Возобновить публикацию
+              </button>
+            )}
+            {currentLifecycle !== 'closed' && (
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={lifecycle.isPending}
+                onClick={() => lifecycle.mutate({ action: 'close' })}
+              >
+                Закрыть публикацию
+              </button>
+            )}
+          </div>
+          {lifecycle.error && <p role="alert">{lifecycle.error.message}</p>}
+          {lifecycle.isSuccess && <p role="status">Статус публикации обновлён</p>}
         </div>
       ) : (
         <p>Проект ещё не опубликован на бирже заказов.</p>
@@ -103,6 +217,166 @@ function MarketplaceSection({
           label="Скрыть сайт компании"
           defaultChecked={order?.disclosure.hideWebsite ?? false}
         />
+        <details className="rounded border border-slate-800 bg-slate-950 p-3">
+          <summary className="cursor-pointer font-medium">
+            Параметры публикации FLOW 02 (бюджет, сроки, доступ к полному ТЗ, безопасная сделка)
+          </summary>
+          <div className="mt-3 space-y-3">
+            <Field
+              name="title"
+              label="Название проекта на бирже"
+              placeholder={order?.title ?? 'Оставьте пустым для названия по умолчанию'}
+              maxLength={160}
+            />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block min-w-0">
+                Режим бюджета
+                <select
+                  name="budgetMode"
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-sm"
+                  value={budgetMode}
+                  onChange={(event) => setBudgetMode(event.target.value as OrderBudgetMode | '')}
+                >
+                  <option value="">По умолчанию</option>
+                  {Object.entries(ORDER_BUDGET_MODE_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block min-w-0">
+                Режим желаемого срока
+                <select
+                  name="timelineMode"
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-sm"
+                  value={timelineMode}
+                  onChange={(event) =>
+                    setTimelineMode(event.target.value as OrderTimelineMode | '')
+                  }
+                >
+                  <option value="">По умолчанию</option>
+                  {Object.entries(ORDER_TIMELINE_MODE_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {budgetMode === 'exact' && (
+              <Field
+                name="definedBudgetRub"
+                label="Точная сумма бюджета, ₽"
+                type="number"
+                min={0}
+                onChange={(event) => setPreviewBudgetRaw(event.target.value)}
+              />
+            )}
+            {budgetMode === 'range' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field
+                  name="budgetMinRub"
+                  label="Бюджет от, ₽"
+                  type="number"
+                  min={0}
+                  onChange={(event) => setPreviewBudgetRaw(event.target.value)}
+                />
+                <Field name="budgetMaxRub" label="Бюджет до, ₽" type="number" min={0} />
+              </div>
+            )}
+            <input
+              type="hidden"
+              name="budgetConfirmedTouched"
+              value={budgetConfirmedTouched ? '1' : '0'}
+            />
+            <Check
+              name="budgetConfirmed"
+              label="Подтверждаю бюджет публикации"
+              onChange={() => setBudgetConfirmedTouched(true)}
+            />
+
+            {timelineMode === 'target_date' && (
+              <Field name="targetDeadlineDate" label="Целевая дата завершения" type="date" />
+            )}
+            {timelineMode === 'duration_days' && (
+              <Field name="durationDays" label="Длительность, дн." type="number" min={1} />
+            )}
+            <input
+              type="hidden"
+              name="timelineConfirmedTouched"
+              value={timelineConfirmedTouched ? '1' : '0'}
+            />
+            <Check
+              name="timelineConfirmed"
+              label="Подтверждаю желаемый срок"
+              onChange={() => setTimelineConfirmedTouched(true)}
+            />
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block min-w-0">
+                Допустимый формат сделки
+                <select
+                  name="allowedDealFormat"
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-sm"
+                  defaultValue=""
+                >
+                  <option value="">По умолчанию</option>
+                  {Object.entries(ALLOWED_DEAL_FORMAT_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block min-w-0">
+                Доступ к полному ТЗ
+                <select
+                  name="fullTzAccessMode"
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-sm"
+                  defaultValue=""
+                >
+                  <option value="">По умолчанию</option>
+                  {Object.entries(FULL_TZ_ACCESS_MODE_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <input
+              type="hidden"
+              name="allowTechnologiesDisclosureTouched"
+              value={allowTechTouched ? '1' : '0'}
+            />
+            <Check
+              name="allowTechnologiesDisclosure"
+              label="Разрешить раскрытие технологий в открытом брифе"
+              defaultChecked={order?.disclosure.allowTechnologiesDisclosure ?? true}
+              onChange={() => setAllowTechTouched(true)}
+            />
+
+            <div className="space-y-1 rounded border border-slate-800 bg-slate-900 p-3">
+              <p className="font-medium">
+                Безопасная сделка с сопровождением Ассоциации (предварительный расчёт)
+              </p>
+              <p className="text-slate-400">{commissionPreview.tariffLabel}</p>
+              <p>
+                База расчёта: {MONEY(commissionPreview.worksCostRub)} · Комиссия сопровождения (
+                {commissionPreview.customerCommissionPercent}%):{' '}
+                {MONEY(commissionPreview.customerCommissionRub)} · Итого к резервированию:{' '}
+                {MONEY(commissionPreview.reservationRequiredRub)}
+              </p>
+              <p className="text-slate-400">
+                Возврат за подтверждённые метрики эффективности: до{' '}
+                {MONEY(commissionPreview.metricsRebatePotentialRub)}.
+              </p>
+            </div>
+          </div>
+        </details>
         <button type="submit" className={BUTTON}>
           {order ? 'Обновить публикацию заказа' : 'Опубликовать заказ на бирже'}
         </button>
@@ -111,47 +385,74 @@ function MarketplaceSection({
       <div className="space-y-2">
         <h6 className="font-medium">Входящие отклики подрядчиков</h6>
         {state.bids.length === 0 && <p>Откликов пока нет.</p>}
-        {state.bids.map((bid) => (
-          <div key={bid.id} className={PANEL}>
-            <div className="flex flex-wrap gap-2">
-              <span className={BADGE}>{ORDER_BID_STATUS_LABELS[bid.status]}</span>
-              <span className={BADGE}>
-                {CONTRACTOR_VERIFICATION_LABELS[bid.contractorVerificationStatus]}
-              </span>
-              <span className={BADGE}>
-                {TRANSACTIONAL_RELIABILITY_LABELS[bid.transactionalReliabilityLevel]}
-              </span>
-            </div>
-            <p>
-              <strong>{bid.contractorName}</strong> · {bid.contractorHeadline}
-            </p>
-            <p>
-              {bid.proposedCostRub === null
-                ? 'Стоимость уточняется'
-                : `${MONEY(bid.proposedCostRub)} · ${
-                    bid.costType ? ORDER_BID_COST_TYPE_LABELS[bid.costType] : ''
-                  }`}
-              {bid.proposedTimelineLabel ? ` · ${bid.proposedTimelineLabel}` : ''}
-            </p>
-            {bid.coverLetter && <p className="whitespace-pre-wrap">{bid.coverLetter}</p>}
-            {bid.clarificationQuestions && <p>Вопросы подрядчика: {bid.clarificationQuestions}</p>}
-            <div className="flex flex-wrap gap-2">
-              {DECISIONS.map(([decision, label]) => (
+        {state.bids.map((bid) => {
+          const hasFullTz =
+            order?.disclosure.fullTzAccessMode === 'public_on_marketplace' ||
+            grantedIds.has(bid.contractorId);
+          return (
+            <div key={bid.id} className={PANEL}>
+              <div className="flex flex-wrap gap-2">
+                <span className={BADGE}>{ORDER_BID_STATUS_LABELS[bid.status]}</span>
+                <span className={BADGE}>
+                  {CONTRACTOR_VERIFICATION_LABELS[bid.contractorVerificationStatus]}
+                </span>
+                <span className={BADGE}>
+                  {TRANSACTIONAL_RELIABILITY_LABELS[bid.transactionalReliabilityLevel]}
+                </span>
+                <span className={BADGE}>
+                  {hasFullTz ? 'Полное ТЗ открыто' : 'Только краткий бриф'}
+                </span>
+              </div>
+              <p>
+                <strong>{bid.contractorName}</strong> · {bid.contractorHeadline}
+              </p>
+              <p>
+                {bid.proposedCostRub === null
+                  ? 'Стоимость уточняется'
+                  : `${MONEY(bid.proposedCostRub)} · ${
+                      bid.costType ? ORDER_BID_COST_TYPE_LABELS[bid.costType] : ''
+                    }`}
+                {bid.proposedTimelineLabel ? ` · ${bid.proposedTimelineLabel}` : ''}
+              </p>
+              {bid.coverLetter && <p className="whitespace-pre-wrap">{bid.coverLetter}</p>}
+              {bid.clarificationQuestions && (
+                <p>Вопросы подрядчика: {bid.clarificationQuestions}</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {DECISIONS.map(([decision, label]) => (
+                  <button
+                    key={decision}
+                    type="button"
+                    className={BUTTON}
+                    disabled={decide.isPending}
+                    onClick={() => decide.mutate({ bidId: bid.id, decision })}
+                  >
+                    {label}
+                  </button>
+                ))}
                 <button
-                  key={decision}
                   type="button"
                   className={BUTTON}
-                  disabled={decide.isPending}
-                  onClick={() => decide.mutate({ bidId: bid.id, decision })}
+                  disabled={tzAccess.isPending}
+                  onClick={() =>
+                    tzAccess.mutate({
+                      contractorId: bid.contractorId,
+                      granted: !grantedIds.has(bid.contractorId),
+                    })
+                  }
                 >
-                  {label}
+                  {grantedIds.has(bid.contractorId)
+                    ? 'Закрыть доступ к полному ТЗ'
+                    : 'Открыть полное ТЗ исполнителю'}
                 </button>
-              ))}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         {decide.error && <p role="alert">{decide.error.message}</p>}
         {decide.isSuccess && <p role="status">Решение по отклику сохранено</p>}
+        {tzAccess.error && <p role="alert">{tzAccess.error.message}</p>}
+        {tzAccess.isSuccess && <p role="status">Доступ к полному ТЗ обновлён</p>}
       </div>
     </section>
   );
@@ -179,12 +480,27 @@ function ThreadCard({
       {thread.messages.length === 0 && <p>Сообщений пока нет.</p>}
       <ol className="space-y-2">
         {thread.messages.map((message) => (
-          <li key={message.id} className="rounded bg-slate-950 p-2">
-            <strong>{message.senderName}</strong> ·{' '}
-            <time dateTime={message.createdAt}>
-              {new Date(message.createdAt).toLocaleString('ru-RU')}
-            </time>
+          <li
+            key={message.id}
+            className={
+              message.isSystem
+                ? 'rounded border border-slate-700 bg-slate-900 p-2 text-slate-300'
+                : 'rounded bg-slate-950 p-2'
+            }
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <strong>{message.senderName}</strong>
+              {message.isSystem && <span className={BADGE}>Системное событие</span>}
+              <time dateTime={message.createdAt}>
+                {new Date(message.createdAt).toLocaleString('ru-RU')}
+              </time>
+            </div>
             <p className="whitespace-pre-wrap">{message.body}</p>
+            {message.attachmentNames && message.attachmentNames.length > 0 && (
+              <p className="mt-1 text-xs text-slate-400">
+                Вложения: {message.attachmentNames.join(', ')}
+              </p>
+            )}
           </li>
         ))}
       </ol>
@@ -195,6 +511,11 @@ function ThreadCard({
         success="Сообщение отправлено"
       >
         <Area name="body" label="Сообщение" required maxLength={4000} />
+        <Field
+          name="attachmentNames"
+          label="Вложения (имена файлов через запятую, опционально)"
+          placeholder="architecture.pdf, estimate.xlsx"
+        />
         <button type="submit" className={BUTTON}>
           Отправить сообщение
         </button>

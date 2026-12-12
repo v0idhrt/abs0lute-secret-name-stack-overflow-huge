@@ -57,6 +57,13 @@
       "when": 1797070498795,
       "tag": "0007_chunky_hercules",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797074673135,
+      "tag": "0008_black_ezekiel",
+      "breakpoints": true
     }
   ]
 }

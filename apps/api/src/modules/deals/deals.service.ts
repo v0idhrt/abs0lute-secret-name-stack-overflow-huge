@@ -17,8 +17,10 @@ import {
   resolveExecutorContext,
 } from '@api/modules/matching';
 import {
+  ADDITIONAL_EXPENSES_STATE_LABELS,
   type AuthUser,
   type CollaborationProposalTzSnapshot,
+  type CommercialProposalVersion,
   type ConfirmDealTermsRequest,
   type CounterpartyConfirmMetricsRequest,
   type CreateProjectDealRequest,
@@ -35,6 +37,7 @@ import {
   type DeliverDealWorkRequest,
   type ListProjectDealsResponse,
   type MetricEvidenceItem,
+  PROPOSAL_START_CONDITION_LABELS,
   type ProjectDeal,
   type ProposeSafeDealOfferRevisionRequest,
   type RequestDeadlineChangeRequest,
@@ -239,6 +242,7 @@ function buildOfferVersion(input: {
   costRub: number;
   paymentTerms: string;
   timelineDays: number;
+  startCondition?: string;
   expectedDeliverables: string;
   acceptanceCriteria: string;
   milestones: DealMilestone[];
@@ -251,7 +255,9 @@ function buildOfferVersion(input: {
     costRub: input.costRub,
     paymentTerms: input.paymentTerms,
     timelineDays: input.timelineDays,
-    startCondition: 'После резервирования оплаты платформой и предоставления доступов.',
+    startCondition:
+      input.startCondition?.trim() ||
+      'После резервирования оплаты платформой и предоставления доступов.',
     expectedDeliverables: input.expectedDeliverables,
     acceptanceCriteria: input.acceptanceCriteria,
     milestones: input.milestones,
@@ -470,6 +476,8 @@ export async function createProjectDeal(
     sourceOrderId: input.sourceOrderId ?? null,
     sourceProposalId: input.sourceProposalId ?? null,
     sourceBidId: input.sourceBidId ?? null,
+    sourceCommercialProposalId: input.sourceCommercialProposalId ?? null,
+    sourceCommercialProposalVersion: input.sourceCommercialProposalVersion ?? null,
     threadId: input.threadId ?? null,
     projectTitle: context.projectTitle,
     recommendedApproach: context.recommendedApproach,
@@ -480,6 +488,9 @@ export async function createProjectDeal(
     agreedCostRub: input.agreedCostRub,
     agreedTimelineDays: input.agreedTimelineDays,
     expectedResultSummary: input.expectedResultSummary,
+    agreedStartConditions: input.agreedStartConditions,
+    additionalExpensesSummary: input.additionalExpensesSummary ?? null,
+    customerObligationsSummary: input.customerObligationsSummary ?? null,
     customerConfirmedAgreement: creatorRole === 'customer',
     contractorConfirmedAgreement: creatorRole === 'executor',
     curatorUserId: null,
@@ -526,6 +537,7 @@ export async function createProjectDeal(
         input.paymentTerms ??
         'Оплата резервируется платформой и выплачивается после приёмки работ по ТЗ.',
       timelineDays: input.agreedTimelineDays,
+      startCondition: input.startCondition,
       expectedDeliverables: input.expectedResultSummary,
       acceptanceCriteria:
         input.acceptanceCriteria ??
@@ -1286,5 +1298,195 @@ export async function curatorValidateMetrics(
     updatedAt: nowIso(),
   };
   recordDomainEvent('deals', 'validate_metrics', input.decision);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+// ---------------------------------------------------------------------------
+// FLOW 02 facade: agreed collaboration → ProjectDeal without re-entering terms.
+// ---------------------------------------------------------------------------
+
+function proposalStartConditionLabel(proposal: CommercialProposalVersion): string {
+  const labels = proposal.startConditions.map((code) =>
+    code === 'custom'
+      ? proposal.customStartCondition?.trim() || PROPOSAL_START_CONDITION_LABELS.custom
+      : PROPOSAL_START_CONDITION_LABELS[code],
+  );
+  return labels.join('; ');
+}
+
+function proposalStartConditions(proposal: CommercialProposalVersion): string[] {
+  return proposal.startConditions.map((code) =>
+    code === 'custom'
+      ? proposal.customStartCondition?.trim() || PROPOSAL_START_CONDITION_LABELS.custom
+      : PROPOSAL_START_CONDITION_LABELS[code],
+  );
+}
+
+function proposalAdditionalExpensesSummary(proposal: CommercialProposalVersion): string {
+  if (proposal.additionalExpensesState === 'none') {
+    return ADDITIONAL_EXPENSES_STATE_LABELS.none;
+  }
+  if (proposal.additionalExpensesState === 'unknown') {
+    return ADDITIONAL_EXPENSES_STATE_LABELS.unknown;
+  }
+
+  const items = [
+    ...proposal.oneTimeExpenses.map(
+      (expense) => `${expense.title} — ${expense.amountLabel} (разово)`,
+    ),
+    ...proposal.recurringExpenses.map(
+      (expense) => `${expense.title} — ${expense.amountLabel} (${expense.periodicity})`,
+    ),
+  ];
+  if (items.length === 0) {
+    return ADDITIONAL_EXPENSES_STATE_LABELS.specified;
+  }
+  return `${ADDITIONAL_EXPENSES_STATE_LABELS.specified}: ${items.join('; ')}`;
+}
+
+export interface CreateDealFromAgreedCollaborationInput {
+  authHeader?: string;
+  actingUser: AuthUser;
+  sessionId: string;
+  contractorId: string;
+  threadId: string;
+  sourceOrderId?: string | null;
+  sourceProposalId?: string | null;
+  sourceBidId?: string | null;
+  format: DealFormat;
+  commercialProposal: CommercialProposalVersion;
+}
+
+/**
+ * Creates a ProjectDeal from a fully agreed FLOW 02 collaboration: both sides
+ * already confirmed the deal format and the accepted Commercial Proposal
+ * version, so no commercial terms are requested again.
+ */
+export async function createDealFromAgreedCollaboration(
+  input: CreateDealFromAgreedCollaborationInput,
+): Promise<ProjectDeal> {
+  const proposal = input.commercialProposal;
+  const agreedStartConditions = proposalStartConditions(proposal);
+  const startCondition = proposalStartConditionLabel(proposal);
+  const additionalExpensesSummary = proposalAdditionalExpensesSummary(proposal);
+
+  const request: CreateProjectDealRequest = {
+    sessionId: input.sessionId,
+    contractorId: input.contractorId,
+    sourceOrderId: input.sourceOrderId ?? null,
+    sourceProposalId: input.sourceProposalId ?? null,
+    sourceBidId: input.sourceBidId ?? null,
+    sourceCommercialProposalId: proposal.id,
+    sourceCommercialProposalVersion: proposal.version,
+    threadId: input.threadId,
+    format: input.format,
+    agreedCostRub: proposal.costRub,
+    agreedTimelineDays: proposal.timelineDays,
+    expectedResultSummary: proposal.deliverableSummary,
+    startCondition,
+    agreedStartConditions,
+    additionalExpensesSummary,
+    customerObligationsSummary: proposal.customerObligations,
+    scopeOfWork: proposal.proposedApproach
+      ? `${proposal.deliverableSummary}\n\nПодход: ${proposal.proposedApproach}`
+      : proposal.deliverableSummary,
+  };
+
+  const created = await createProjectDeal(input.authHeader, input.actingUser, request);
+  const stored = await getDealsRepository().findDealById(created.id);
+  if (!stored) {
+    throw new AppError('DEAL_NOT_FOUND', 'Сделка не найдена после создания', 404);
+  }
+
+  let updated: StoredProjectDeal = {
+    ...stored,
+    sourceCommercialProposalId: proposal.id,
+    sourceCommercialProposalVersion: proposal.version,
+    agreedStartConditions,
+    additionalExpensesSummary,
+    customerObligationsSummary: proposal.customerObligations,
+    customerConfirmedAgreement: true,
+    contractorConfirmedAgreement: true,
+    updatedAt: nowIso(),
+  };
+
+  if (input.format === 'external') {
+    updated = {
+      ...updated,
+      externalStatus: 'agreed',
+      safeDealStatus: null,
+    };
+  } else {
+    const offerVersions = updated.offerVersions.map((offer, index) =>
+      index === updated.offerVersions.length - 1
+        ? {
+            ...offer,
+            costRub: proposal.costRub,
+            timelineDays: proposal.timelineDays,
+            startCondition,
+            expectedDeliverables: proposal.deliverableSummary,
+            customerConfirmed: true,
+            contractorConfirmed: true,
+          }
+        : offer,
+    );
+    updated = {
+      ...updated,
+      safeDealStatus: 'awaiting_payment_reservation',
+      offerVersions,
+    };
+  }
+
+  recordDomainEvent('deals', 'create_deal_from_collaboration', input.format);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+/**
+ * Cancels a deal that was created from an agreed collaboration but has not
+ * started real work yet. Used when the customer cancels the selected executor
+ * and resumes the project search.
+ */
+export async function cancelUnstartedDealForSearchResumption(
+  dealId: string,
+): Promise<ProjectDeal | null> {
+  const deal = await getDealsRepository().findDealById(dealId);
+  if (!deal) {
+    return null;
+  }
+
+  const startedSafeDealStatuses: SafeDealStatus[] = [
+    'in_progress',
+    'delivered',
+    'under_acceptance',
+    'accepted',
+    'completed',
+    'awaiting_efficiency_evaluation',
+  ];
+  const startedExternally =
+    deal.externalStatus === 'in_progress' || deal.externalStatus === 'completed_externally';
+  const startedSafeDeal =
+    deal.safeDealStatus !== null && startedSafeDealStatuses.includes(deal.safeDealStatus);
+
+  if (
+    deal.workStartedAt !== null ||
+    deal.deliveredAt !== null ||
+    startedSafeDeal ||
+    startedExternally
+  ) {
+    throw new AppError(
+      'DEAL_ALREADY_IN_PROGRESS',
+      'Сделка уже в работе — используйте регламент прекращения сделки',
+      409,
+    );
+  }
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    externalStatus: deal.format === 'external' ? 'cancelled' : deal.externalStatus,
+    safeDealStatus: deal.format === 'safe_deal' ? 'cancelled' : deal.safeDealStatus,
+    updatedAt: nowIso(),
+  };
+
+  recordDomainEvent('deals', 'cancel_unstarted_deal', deal.format);
   return toPublicDeal(await getDealsRepository().saveDeal(updated));
 }

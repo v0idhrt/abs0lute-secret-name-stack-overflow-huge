@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedDemoUsers } from '@api/modules/auth';
 import { seedDemoBusinessProfile } from '@api/modules/business-profile';
+import { seedCollaboration } from '@api/modules/collaboration';
 import { seedContractors } from '@api/modules/contractor';
 import { seedDeals } from '@api/modules/deals';
 import { seedDiagnosticRagCases } from '@api/modules/diagnostic';
@@ -37,6 +38,7 @@ export async function runMigrateAndSeed(databaseUrl = config.DATABASE_URL): Prom
     await seedDiagnosticRagCases(db);
     await seedContractors(db);
     await seedMatchingContractors(db);
+    await seedCollaboration(db);
     await seedDeals(db);
 
     const existing = await db.select({ value: count() }).from(systemAuditEvents);

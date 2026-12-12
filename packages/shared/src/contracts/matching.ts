@@ -89,6 +89,8 @@ export const CollaborationProposalStatusSchema = z.enum([
   'interested',
   'accepted',
   'declined',
+  'withdrawn',
+  'other_contractor_selected',
 ]);
 export type CollaborationProposalStatus = z.infer<typeof CollaborationProposalStatusSchema>;
 
@@ -98,7 +100,71 @@ export const COLLABORATION_PROPOSAL_STATUS_LABELS: Record<CollaborationProposalS
   interested: 'Подрядчик готов обсудить пилот',
   accepted: 'Предложение принято',
   declined: 'Отклонено',
+  withdrawn: 'Отозвано заказчиком',
+  other_contractor_selected: 'Выбран другой исполнитель',
 };
+
+export const AllowedDealFormatSchema = z.enum(['any', 'safe_deal_only']);
+export type AllowedDealFormat = z.infer<typeof AllowedDealFormatSchema>;
+
+export const ALLOWED_DEAL_FORMAT_LABELS: Record<AllowedDealFormat, string> = {
+  any: 'Любой формат сотрудничества',
+  safe_deal_only: 'Только безопасная сделка',
+};
+
+export const FullTzAccessModeSchema = z.enum(['brief_only_until_granted', 'public_on_marketplace']);
+export type FullTzAccessMode = z.infer<typeof FullTzAccessModeSchema>;
+
+export const FULL_TZ_ACCESS_MODE_LABELS: Record<FullTzAccessMode, string> = {
+  brief_only_until_granted: 'Краткий бриф на бирже, полное ТЗ — по разрешению заказчика',
+  public_on_marketplace: 'Разрешить просмотр полного ТЗ всем на бирже',
+};
+
+export const OrderBudgetModeSchema = z.enum(['exact', 'range', 'negotiable']);
+export type OrderBudgetMode = z.infer<typeof OrderBudgetModeSchema>;
+
+export const ORDER_BUDGET_MODE_LABELS: Record<OrderBudgetMode, string> = {
+  exact: 'Точная сумма',
+  range: 'Диапазон бюджета',
+  negotiable: 'Обсуждается',
+};
+
+export const OrderTimelineModeSchema = z.enum([
+  'preset',
+  'target_date',
+  'duration_days',
+  'negotiable',
+]);
+export type OrderTimelineMode = z.infer<typeof OrderTimelineModeSchema>;
+
+export const ORDER_TIMELINE_MODE_LABELS: Record<OrderTimelineMode, string> = {
+  preset: 'Ориентир по диагностике',
+  target_date: 'Конкретная дата',
+  duration_days: 'Продолжительность в днях',
+  negotiable: 'Обсуждается',
+};
+
+export const OrderPublicationLifecycleSchema = z.enum(['draft', 'published', 'paused', 'closed']);
+export type OrderPublicationLifecycle = z.infer<typeof OrderPublicationLifecycleSchema>;
+
+export const ORDER_PUBLICATION_LIFECYCLE_LABELS: Record<OrderPublicationLifecycle, string> = {
+  draft: 'Черновик',
+  published: 'Опубликована',
+  paused: 'Приостановлена',
+  closed: 'Закрыта',
+};
+
+export const ProjectShortBriefSchema = z.object({
+  industry: z.string(),
+  anonymizedBusinessContext: z.string(),
+  problemSummary: z.string(),
+  solutionType: z.string(),
+  keyRequirements: z.array(z.string()),
+  budgetSummary: z.string(),
+  timelineSummary: z.string(),
+  technologies: z.array(z.string()),
+});
+export type ProjectShortBrief = z.infer<typeof ProjectShortBriefSchema>;
 
 export const CollaborationProposalTzSnapshotSchema = z.object({
   title: z.string(),
@@ -125,6 +191,9 @@ export const CollaborationProposalSchema = z.object({
   budgetLabel: z.string(),
   definedBudgetRub: z.number().int().nonnegative().nullable(),
   coverLetter: z.string().nullable(),
+  allowedDealFormat: AllowedDealFormatSchema.optional(),
+  grantFullTzAccess: z.boolean().optional(),
+  terminationReason: z.string().nullable().optional(),
   sentAt: z.string(),
   updatedAt: z.string(),
 });
@@ -166,10 +235,41 @@ export const SendCollaborationProposalsRequestSchema = z.object({
   coverLetter: z.string().trim().max(2000).optional(),
   desiredTimeline: DesiredTimelineSchema.optional(),
   definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
+  allowedDealFormat: AllowedDealFormatSchema.optional(),
+  grantFullTzAccess: z.boolean().optional(),
 });
 export type SendCollaborationProposalsRequest = z.infer<
   typeof SendCollaborationProposalsRequestSchema
 >;
+
+export const WithdrawCollaborationProposalRequestSchema = z.object({
+  reason: z.string().trim().max(1000).optional(),
+});
+export type WithdrawCollaborationProposalRequest = z.infer<
+  typeof WithdrawCollaborationProposalRequestSchema
+>;
+
+export const GrantFullTzAccessRequestSchema = z.object({
+  contractorId: z.string().trim().min(1),
+  granted: z.boolean(),
+});
+export type GrantFullTzAccessRequest = z.infer<typeof GrantFullTzAccessRequestSchema>;
+
+export const ContractorCatalogueQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  industry: z.string().trim().max(160).optional(),
+  service: z.string().trim().max(160).optional(),
+  solutionType: z.string().trim().max(160).optional(),
+  technology: z.string().trim().max(160).optional(),
+  workFormat: ContractorWorkFormatSchema.optional(),
+  sessionId: z.string().uuid().optional(),
+});
+export type ContractorCatalogueQuery = z.infer<typeof ContractorCatalogueQuerySchema>;
+
+export const ListContractorCatalogueResponseSchema = z.object({
+  contractors: z.array(MatchedContractorItemSchema),
+});
+export type ListContractorCatalogueResponse = z.infer<typeof ListContractorCatalogueResponseSchema>;
 
 export const SendCollaborationProposalsResponseSchema = z.object({
   createdProposals: z.array(CollaborationProposalSchema),
@@ -193,6 +293,9 @@ export const MarketplaceBusinessDisclosureSchema = z.object({
   hideCompanyName: z.boolean(),
   hideWebsite: z.boolean(),
   publicCompanyLabel: z.string(),
+  allowTechnologiesDisclosure: z.boolean().optional(),
+  fullTzAccessMode: FullTzAccessModeSchema.optional(),
+  grantedContractorIds: z.array(z.string()).optional(),
 });
 export type MarketplaceBusinessDisclosure = z.infer<typeof MarketplaceBusinessDisclosureSchema>;
 
@@ -201,6 +304,8 @@ export const MarketplaceOrderStatusSchema = z.enum([
   'in_negotiation',
   'contractor_selected',
   'closed',
+  'draft',
+  'paused',
 ]);
 export type MarketplaceOrderStatus = z.infer<typeof MarketplaceOrderStatusSchema>;
 
@@ -209,6 +314,8 @@ export const MARKETPLACE_ORDER_STATUS_LABELS: Record<MarketplaceOrderStatus, str
   in_negotiation: 'Идут переговоры',
   contractor_selected: 'Исполнитель выбран',
   closed: 'Закрыт',
+  draft: 'Черновик публикации',
+  paused: 'Публикация приостановлена',
 };
 
 export const MarketplaceOrderSchema = z.object({
@@ -237,6 +344,19 @@ export const MarketplaceOrderSchema = z.object({
   estimatedBudgetRange: EstimatedBudgetRangeSchema,
   disclosure: MarketplaceBusinessDisclosureSchema,
   status: MarketplaceOrderStatusSchema,
+  publicationLifecycle: OrderPublicationLifecycleSchema.optional(),
+  allowedDealFormat: AllowedDealFormatSchema.optional(),
+  budgetMode: OrderBudgetModeSchema.optional(),
+  budgetMinRub: z.number().int().nonnegative().nullable().optional(),
+  budgetMaxRub: z.number().int().nonnegative().nullable().optional(),
+  budgetConfirmed: z.boolean().optional(),
+  timelineMode: OrderTimelineModeSchema.optional(),
+  targetDeadlineDate: z.string().nullable().optional(),
+  durationDays: z.number().int().positive().nullable().optional(),
+  timelineConfirmed: z.boolean().optional(),
+  shortBrief: ProjectShortBriefSchema.optional(),
+  hasFullTzAccess: z.boolean().optional(),
+  attachedDocumentIds: z.array(z.string()).optional(),
   bidsCount: z.number().int().nonnegative(),
   publishedAt: z.string(),
   updatedAt: z.string(),
@@ -244,8 +364,22 @@ export const MarketplaceOrderSchema = z.object({
 export type MarketplaceOrder = z.infer<typeof MarketplaceOrderSchema>;
 
 export const PublishMarketplaceOrderRequestSchema = z.object({
+  title: z.string().trim().min(3).max(160).optional(),
   hideCompanyName: z.boolean().default(false),
   hideWebsite: z.boolean().default(false),
+  allowTechnologiesDisclosure: z.boolean().optional(),
+  fullTzAccessMode: FullTzAccessModeSchema.optional(),
+  allowedDealFormat: AllowedDealFormatSchema.optional(),
+  budgetMode: OrderBudgetModeSchema.optional(),
+  budgetMinRub: z.number().int().nonnegative().nullable().optional(),
+  budgetMaxRub: z.number().int().nonnegative().nullable().optional(),
+  budgetConfirmed: z.boolean().optional(),
+  timelineMode: OrderTimelineModeSchema.optional(),
+  targetDeadlineDate: z.string().trim().max(40).nullable().optional(),
+  durationDays: z.number().int().positive().nullable().optional(),
+  timelineConfirmed: z.boolean().optional(),
+  attachedDocumentIds: z.array(z.string().trim().min(1)).max(10).optional(),
+  saveAsDraft: z.boolean().optional(),
   solutionType: z.string().trim().max(140).optional(),
   requiredServices: z.array(z.string().trim().min(1)).optional(),
   technologies: z.array(z.string().trim().min(1)).optional(),
@@ -255,7 +389,16 @@ export const PublishMarketplaceOrderRequestSchema = z.object({
 });
 export type PublishMarketplaceOrderRequest = z.infer<typeof PublishMarketplaceOrderRequestSchema>;
 
+export const UpdateMarketplaceOrderLifecycleRequestSchema = z.object({
+  action: z.enum(['publish', 'pause', 'resume', 'close']),
+  reason: z.string().trim().max(1000).optional(),
+});
+export type UpdateMarketplaceOrderLifecycleRequest = z.infer<
+  typeof UpdateMarketplaceOrderLifecycleRequestSchema
+>;
+
 export const MarketplaceOrdersFilterQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
   industry: z.string().optional(),
   solutionType: z.string().optional(),
   service: z.string().optional(),
@@ -263,6 +406,8 @@ export const MarketplaceOrdersFilterQuerySchema = z.object({
   minBudgetRub: z.coerce.number().int().nonnegative().optional(),
   maxBudgetRub: z.coerce.number().int().nonnegative().optional(),
   desiredTimeline: DesiredTimelineSchema.optional(),
+  allowedDealFormat: AllowedDealFormatSchema.optional(),
+  publishedWithinDays: z.coerce.number().int().positive().optional(),
 });
 export type MarketplaceOrdersFilterQuery = z.infer<typeof MarketplaceOrdersFilterQuerySchema>;
 
@@ -277,6 +422,23 @@ export const ORDER_BID_COST_TYPE_LABELS: Record<OrderBidCostType, string> = {
   preliminary: 'Предварительная оценка',
 };
 
+export const OrderBidPriceOptionSchema = z.enum(['exact', 'range', 'negotiable']);
+export type OrderBidPriceOption = z.infer<typeof OrderBidPriceOptionSchema>;
+
+export const ORDER_BID_PRICE_OPTION_LABELS: Record<OrderBidPriceOption, string> = {
+  exact: 'Точная сумма',
+  range: 'Диапазон стоимости',
+  negotiable: 'Требуется обсуждение',
+};
+
+export const OrderBidTimelineOptionSchema = z.enum(['days', 'negotiable']);
+export type OrderBidTimelineOption = z.infer<typeof OrderBidTimelineOptionSchema>;
+
+export const ORDER_BID_TIMELINE_OPTION_LABELS: Record<OrderBidTimelineOption, string> = {
+  days: 'Количество дней',
+  negotiable: 'Требуется обсуждение',
+};
+
 export const OrderBidStatusSchema = z.enum([
   'sent',
   'under_review',
@@ -284,6 +446,7 @@ export const OrderBidStatusSchema = z.enum([
   'rejected',
   'withdrawn',
   'selected',
+  'other_contractor_selected',
   'converted_to_project',
 ]);
 export type OrderBidStatus = z.infer<typeof OrderBidStatusSchema>;
@@ -291,10 +454,11 @@ export type OrderBidStatus = z.infer<typeof OrderBidStatusSchema>;
 export const ORDER_BID_STATUS_LABELS: Record<OrderBidStatus, string> = {
   sent: 'Отправлен',
   under_review: 'На рассмотрении',
-  in_discussion: 'В обсуждении',
+  in_discussion: 'Обсуждается',
   rejected: 'Отклонён',
   withdrawn: 'Отозван исполнителем',
   selected: 'Исполнитель выбран',
+  other_contractor_selected: 'Выбран другой исполнитель',
   converted_to_project: 'Перешёл в проект',
 };
 
@@ -310,14 +474,19 @@ export const OrderBidSchema = z.object({
   contractorVerificationStatus: ContractorVerificationStatusSchema,
   transactionalReliabilityLevel: TransactionalReliabilityLevelSchema,
   mode: OrderBidModeSchema,
+  priceOption: OrderBidPriceOptionSchema.optional(),
   proposedCostRub: z.number().int().nonnegative().nullable(),
+  proposedCostMinRub: z.number().int().nonnegative().nullable().optional(),
+  proposedCostMaxRub: z.number().int().nonnegative().nullable().optional(),
   costType: OrderBidCostTypeSchema.nullable(),
+  timelineOption: OrderBidTimelineOptionSchema.optional(),
   proposedTimelineDays: z.number().int().positive().nullable(),
   proposedTimelineLabel: z.string().nullable(),
   coverLetter: z.string().nullable(),
   clarificationQuestions: z.string().nullable(),
   attachedCaseIds: z.array(z.string()),
   status: OrderBidStatusSchema,
+  terminationReason: z.string().nullable().optional(),
   threadId: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -326,8 +495,12 @@ export type OrderBid = z.infer<typeof OrderBidSchema>;
 
 export const SubmitOrderBidRequestSchema = z.object({
   mode: OrderBidModeSchema,
+  priceOption: OrderBidPriceOptionSchema.optional(),
   proposedCostRub: z.number().int().nonnegative().nullable().optional(),
+  proposedCostMinRub: z.number().int().nonnegative().nullable().optional(),
+  proposedCostMaxRub: z.number().int().nonnegative().nullable().optional(),
   costType: OrderBidCostTypeSchema.nullable().optional(),
+  timelineOption: OrderBidTimelineOptionSchema.optional(),
   proposedTimelineDays: z.number().int().positive().nullable().optional(),
   proposedTimelineLabel: z.string().trim().max(120).nullable().optional(),
   coverLetter: z.string().trim().max(2500).nullable().optional(),
@@ -348,13 +521,23 @@ export type UpdateOrderBidEstimateRequest = z.infer<typeof UpdateOrderBidEstimat
 export const CustomerDecideBidRequestSchema = z.object({
   decision: z.enum(['under_review', 'in_discussion', 'selected', 'rejected']),
   message: z.string().trim().max(2000).optional(),
+  reason: z.string().trim().max(1000).optional(),
 });
 export type CustomerDecideBidRequest = z.infer<typeof CustomerDecideBidRequestSchema>;
+
+export const DemoResponseQuotaSchema = z.object({
+  totalSlots: z.number().int().nonnegative(),
+  usedSlots: z.number().int().nonnegative(),
+  remainingSlots: z.number().int().nonnegative(),
+  tariffLabel: z.string(),
+});
+export type DemoResponseQuota = z.infer<typeof DemoResponseQuotaSchema>;
 
 export const ListMarketplaceOrdersResponseSchema = z.object({
   orders: z.array(MarketplaceOrderSchema),
   canSubmitBid: z.boolean(),
   bidBlockedReason: z.string().nullable(),
+  demoResponseQuota: DemoResponseQuotaSchema.optional(),
 });
 export type ListMarketplaceOrdersResponse = z.infer<typeof ListMarketplaceOrdersResponseSchema>;
 
@@ -383,6 +566,7 @@ export type ListExecutorProposalsResponse = z.infer<typeof ListExecutorProposals
 export const RespondCollaborationProposalRequestSchema = z.object({
   action: z.enum(['discuss', 'counter_offer', 'decline']),
   message: z.string().trim().max(2500).optional(),
+  reason: z.string().trim().max(1000).optional(),
   proposedCostRub: z.number().int().nonnegative().nullable().optional(),
   proposedTimelineLabel: z.string().trim().max(120).nullable().optional(),
 });
@@ -401,9 +585,11 @@ export const OrderChatMessageSchema = z.object({
   id: z.string(),
   threadId: z.string(),
   senderUserId: z.string(),
-  senderRole: z.enum(['customer', 'executor', 'curator']),
+  senderRole: z.enum(['customer', 'executor', 'curator', 'system']),
   senderName: z.string(),
   body: z.string(),
+  isSystem: z.boolean().optional(),
+  attachmentNames: z.array(z.string()).optional(),
   createdAt: z.string(),
 });
 export type OrderChatMessage = z.infer<typeof OrderChatMessageSchema>;
@@ -433,6 +619,7 @@ export type ListOrderChatThreadsResponse = z.infer<typeof ListOrderChatThreadsRe
 
 export const SendOrderChatMessageRequestSchema = z.object({
   body: z.string().trim().min(1).max(4000),
+  attachmentNames: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
 });
 export type SendOrderChatMessageRequest = z.infer<typeof SendOrderChatMessageRequestSchema>;
 
