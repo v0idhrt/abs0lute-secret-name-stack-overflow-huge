@@ -11,14 +11,21 @@ import {
   type OrderChatThread,
   type VerifiedImplementationMetricPublic,
 } from '@app/shared';
+import { sql } from 'drizzle-orm';
 import {
   collaborationProposals,
   type ExecutorProposalInboxMetadata,
   executorProposalInbox,
   marketplaceOrders,
+  matchingCaseEmbeddings,
   matchingContractors,
   orderChatThreads,
 } from './matching.schema';
+import precomputed from './precomputed-case-embeddings.json';
+import {
+  EXISTING_SEED_ENRICHMENT_META,
+  SYNTHETIC_MATCHING_CONTRACTORS,
+} from './synthetic-dataset.seed';
 
 export const DEMO_CUSTOMER_USER_ID = '00000000-0000-4000-8000-000000000001';
 export const DEMO_EXECUTOR_USER_ID = '00000000-0000-4000-8000-000000000002';
@@ -1416,8 +1423,32 @@ function enrichSeedContractor(raw: ContractorSummary): ContractorSummary {
   };
 }
 
-export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> =
-  RAW_DEFAULT_CONTRACTORS.map(enrichSeedContractor);
+const caseVectors: Record<string, number[]> = precomputed.vectors;
+export const CATALOGUE_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
+  ...RAW_DEFAULT_CONTRACTORS.map(enrichSeedContractor),
+  ...SYNTHETIC_MATCHING_CONTRACTORS,
+].map((contractor) => ({
+  ...contractor,
+  matcherProfileMeta:
+    contractor.matcherProfileMeta ??
+    EXISTING_SEED_ENRICHMENT_META[contractor.id]?.matcherProfileMeta,
+  cases: contractor.cases.map((item) => ({
+    ...item,
+    matcherCaseMeta:
+      item.matcherCaseMeta ?? EXISTING_SEED_ENRICHMENT_META[item.id]?.matcherCaseMeta,
+  })),
+}));
+
+// Векторы нужны при расчёте, но не в JSON каталога и публичных карточек.
+export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = CATALOGUE_CONTRACTORS.map(
+  (contractor) => ({
+    ...contractor,
+    cases: contractor.cases.map((item) => ({
+      ...item,
+      matcherCaseMeta: { ...item.matcherCaseMeta, embedding384: caseVectors[item.id] },
+    })),
+  }),
+);
 
 export type SeedCollaborationProposal = CollaborationProposal & { createdByUserId: string };
 export type SeedOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };
@@ -1817,8 +1848,39 @@ export const DEFAULT_SEED_INBOX_METADATA: ReadonlyArray<ExecutorProposalInboxMet
 export async function seedMatchingContractors(db: ReturnType<typeof getDb>): Promise<void> {
   await db
     .insert(matchingContractors)
-    .values(DEFAULT_CONTRACTORS.map((contractor) => ({ id: contractor.id, details: contractor })))
-    .onConflictDoNothing();
+    .values(CATALOGUE_CONTRACTORS.map((contractor) => ({ id: contractor.id, details: contractor })))
+    .onConflictDoUpdate({
+      target: matchingContractors.id,
+      set: { details: sql`excluded.details`, updatedAt: sql`excluded.updated_at` },
+      setWhere: sql`${matchingContractors.details} is distinct from excluded.details`,
+    });
+
+  await db
+    .insert(matchingCaseEmbeddings)
+    .values(
+      DEFAULT_CONTRACTORS.flatMap((contractor) =>
+        contractor.cases.map((item) => {
+          const embedding = item.matcherCaseMeta?.embedding384;
+          if (!embedding) throw new Error(`Нет эмбеддинга кейса ${item.id}`);
+          return {
+            caseId: item.id,
+            contractorId: contractor.id,
+            embeddingModel: precomputed.model,
+            embedding,
+          };
+        }),
+      ),
+    )
+    .onConflictDoUpdate({
+      target: matchingCaseEmbeddings.caseId,
+      set: {
+        contractorId: sql`excluded.contractor_id`,
+        embedding: sql`excluded.embedding`,
+        embeddingModel: sql`excluded.embedding_model`,
+        updatedAt: sql`excluded.updated_at`,
+      },
+      setWhere: sql`(${matchingCaseEmbeddings.contractorId}, ${matchingCaseEmbeddings.embeddingModel}, ${matchingCaseEmbeddings.embedding}) is distinct from (excluded.contractor_id, excluded.embedding_model, excluded.embedding)`,
+    });
 
   await db
     .insert(marketplaceOrders)

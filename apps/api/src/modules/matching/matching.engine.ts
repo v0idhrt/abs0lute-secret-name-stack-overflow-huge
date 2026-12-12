@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { llmGateway } from '@api/core/llm';
 import {
   BUSINESS_PROCESS_DICTIONARY_OPTIONS,
+  type BusinessProfile,
   CASE_COMPLETION_STATUS_LABELS,
   CASE_VERIFICATION_STATUS_LABELS,
   type CandidateSourceVersions,
@@ -33,6 +34,7 @@ import {
   type MatchingRejectionSummary,
   type MatchingRun,
   matchDictionaryTermOrSynonym,
+  type OrderBid,
   type PreferredRequirementMatch,
   type PublicPortfolioCaseDetail,
   type PublicRiskWarning,
@@ -43,6 +45,12 @@ import {
   type VerifiedImplementationMetricPublic,
 } from '@app/shared';
 import { z } from 'zod';
+import {
+  candidateAnalytics,
+  evaluateCatalogue,
+  projectQuery,
+  rankingScore,
+} from './core-matcher-bridge';
 
 const APPROACH_SERVICE_MAP: Record<SolutionApproach, string[]> = {
   organizational_change: ['Аудит и консалтинг'],
@@ -168,6 +176,9 @@ export interface EngineContractorRecord {
 }
 
 export interface ProjectMatchingEngineInput {
+  profile?: BusinessProfile;
+  bids?: OrderBid[];
+  caseEmbeddings?: ReadonlyMap<string, number[]>;
   session: DiagnosticSession;
   result: DiagnosticFinalResult;
   approvedTz: TechnicalSpecification;
@@ -2210,6 +2221,15 @@ function compareRankedCandidates(
     return catDiff;
   }
 
+  // Сравниваем только внутри категории FLOW 06. Конфликт не даёт бонуса.
+  const score = (item: CandidateRankingMetrics) => {
+    const analytics = item.candidate.coreMatcherAnalytics;
+    if (!analytics) return 0;
+    return analytics.status === 'excluded' ? -1 : rankingScore(analytics);
+  };
+  const scoreDiff = score(right) - score(left);
+  if (scoreDiff !== 0) return scoreDiff;
+
   // 3. Applicability & proof strength of strongest matching work + personal contribution (anti-spam!)
   const matchKindDiff = right.strongestMatchKindRank - left.strongestMatchKindRank;
   if (matchKindDiff !== 0) {
@@ -2269,6 +2289,10 @@ export function buildMatchedContractorItemFromCandidate(
       ? candidate.explanations.map((e) => e.text)
       : [`Специализация: ${contractor.summary.headline}.`];
 
+  if (matchArguments.length < 2 && relevantCases[0]) {
+    matchArguments.push(`Из портфолио: «${relevantCases[0].title}».`);
+  }
+
   const budgetNeedsClarification = candidate.mandatoryChecks.some(
     (c) => c.status === 'UNKNOWN' && c.detail.toLowerCase().includes('бюджет'),
   );
@@ -2276,6 +2300,7 @@ export function buildMatchedContractorItemFromCandidate(
   return {
     contractor: contractor.summary,
     relevanceScore: internalScore,
+    coreMatcherAnalytics: candidate.coreMatcherAnalytics,
     category: candidate.category,
     rankPosition: candidate.rankPosition,
     matchArguments,
@@ -2321,6 +2346,17 @@ export async function runIntelligentMatchingEngine(
       item.candidate.category === 'INELIGIBLE' ||
       item.candidate.category === 'NO_RELEVANT_EVIDENCE',
   );
+
+  if (visibleEvaluated.length) {
+    const evaluation = await evaluateCatalogue(
+      projectQuery(input, bundle.projectPublicText),
+      visibleEvaluated.map((entry) => entry.contractor),
+      input.caseEmbeddings,
+    );
+    const analytics = candidateAnalytics(evaluation);
+    for (const { candidate } of visibleEvaluated)
+      candidate.coreMatcherAnalytics = analytics.get(candidate.contractorId);
+  }
 
   const cleanPrimaryAll = visibleEvaluated
     .filter(
@@ -2640,8 +2676,23 @@ export function reprojectCandidateWithLiveNda(
     });
   }
 
+  const analytics = candidate.coreMatcherAnalytics;
+  const matchedCase = analytics && liveCasesById.get(analytics.matchedCaseId);
   return {
     ...candidate,
+    coreMatcherAnalytics:
+      analytics && matchedCase
+        ? {
+            ...analytics,
+            matchedCaseTitle: matchedCase.title,
+            rerank: matchedCase.isNda
+              ? null
+              : analytics.rerank && {
+                  ...analytics.rerank,
+                  rationale: analytics.rerank.rationale && redactAll(analytics.rerank.rationale),
+                },
+          }
+        : undefined,
     evidence: sanitizedEvidence,
     explanations: sanitizedExplanations,
     riskReference: getEffectiveRiskWarnings(liveContractor),

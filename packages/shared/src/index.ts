@@ -6,6 +6,7 @@ export * from './contracts/deals';
 export * from './contracts/diagnostic';
 export * from './contracts/expert';
 export * from './contracts/matching';
+export * from './contracts/matching-v2';
 export * from './contracts/organizations';
 export * from './contracts/partner-network';
 export * from './contracts/reputation-matching';

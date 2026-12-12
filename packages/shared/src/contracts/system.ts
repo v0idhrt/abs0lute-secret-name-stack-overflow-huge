@@ -3,6 +3,9 @@ import { z } from 'zod';
 export const LlmModeSchema = z.enum(['mock', 'openai']);
 export type LlmMode = z.infer<typeof LlmModeSchema>;
 
+export const EmbeddingModeSchema = z.enum(['deterministic', 'openai']);
+export type EmbeddingMode = z.infer<typeof EmbeddingModeSchema>;
+
 export const ObjectStorageModeSchema = z.enum(['s3', 'in-memory']);
 export type ObjectStorageMode = z.infer<typeof ObjectStorageModeSchema>;
 
@@ -164,6 +167,16 @@ export const SystemDiagnosticsSchema = z.object({
       }),
     ),
   }),
+  embeddingGateway: z
+    .object({
+      mode: EmbeddingModeSchema,
+      configuredModel: z.string(),
+      dimensions: z.number().int().positive(),
+      totalRequests: z.number().int().nonnegative(),
+      cacheHits: z.number().int().nonnegative(),
+      totalDurationMs: z.number().nonnegative(),
+    })
+    .optional(),
   domainEvents: z.array(DomainEventCounterSchema),
   prometheus: PrometheusProbeSchema,
   recentErrors: z.array(DiagnosticErrorEventSchema),

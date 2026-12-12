@@ -26,6 +26,7 @@ import {
   type CatalogueSortBy,
   CONTRACTOR_AVAILABILITY_LABELS,
   CONTRACTOR_VERIFICATION_LABELS,
+  CORE_MATCHER_EMBEDDING_DIM,
   type CollaborationProposal,
   type CollaborationProposalTzSnapshot,
   type ContractorCaseStudy,
@@ -39,6 +40,8 @@ import {
   type CustomerProjectMarketplaceState,
   computeNeutralCatalogueRotationHash,
   DESIRED_TIMELINE_LABELS,
+  type DemoEvaluateMatchingRequest,
+  type DemoEvaluateMatchingResponse,
   type DemoResponseQuota,
   type DesiredTimeline,
   type DiagnosticFinalResult,
@@ -93,6 +96,7 @@ import {
   type WithdrawCollaborationProposalRequest,
 } from '@app/shared';
 import { hasContractorFullTzAccess } from './collaboration-bridge';
+import { activeBid, evaluateCatalogue } from './core-matcher-bridge';
 import {
   buildEngineContractorRecord,
   buildMatchedContractorItemFromCandidate,
@@ -111,7 +115,11 @@ import {
   toPublicThread,
 } from './matching.repository';
 import type { ExecutorProposalInboxMetadata } from './matching.schema';
-import { DEMO_CONTRACTOR_OWNER_USER_IDS, DEMO_CUSTOMER_USER_ID } from './matching.seed';
+import {
+  DEFAULT_CONTRACTORS,
+  DEMO_CONTRACTOR_OWNER_USER_IDS,
+  DEMO_CUSTOMER_USER_ID,
+} from './matching.seed';
 
 export interface MatchingContext {
   recommendedApproach: SolutionApproach;
@@ -1194,6 +1202,29 @@ async function excludeSelfDealingCandidates(
   );
 }
 
+export async function evaluateMatchingPreview(
+  request: DemoEvaluateMatchingRequest,
+): Promise<DemoEvaluateMatchingResponse> {
+  try {
+    const { task } = request;
+    if (
+      task.embedding &&
+      (task.embedding.length !== CORE_MATCHER_EMBEDDING_DIM || !task.embedding.some(Boolean))
+    )
+      throw new AppError('VALIDATION_ERROR', 'Ожидается ненулевой вектор из 384 чисел.');
+    if (task.budget_hard && task.budget_rub == null)
+      throw new AppError('VALIDATION_ERROR', 'Для budget_hard укажите budget_rub.');
+    if (task.deadline_hard && task.deadline_days == null)
+      throw new AppError('VALIDATION_ERROR', 'Для deadline_hard укажите deadline_days.');
+    const result = await evaluateCatalogue(request, DEFAULT_CONTRACTORS);
+    recordDomainEvent('matching', 'evaluate_preview', 'ok');
+    return result;
+  } catch (error) {
+    recordDomainEvent('matching', 'evaluate_preview', 'error');
+    throw error;
+  }
+}
+
 export async function triggerProjectMatching(
   authHeader: string | undefined,
   sessionId: string,
@@ -1205,10 +1236,11 @@ export async function triggerProjectMatching(
   const approvedTz = buildApprovedTechnicalSpec(session, result);
   const repository = getMatchingRepository();
 
-  const [engineContractors, existingOrder, proposals] = await Promise.all([
+  const [engineContractors, existingOrder, proposals, bids] = await Promise.all([
     loadMergedEngineContractors(),
     repository.findMarketplaceOrderBySessionId(session.id),
     repository.listProposalsBySessionId(workspace.profile.id, session.id),
+    repository.listOrderBidsBySessionId(session.id),
   ]);
   const liveById = new Map(engineContractors.map((c) => [c.id, c]));
   const proposalsByContractorId = new Map(proposals.map((p) => [p.contractorId, p]));
@@ -1222,16 +1254,25 @@ export async function triggerProjectMatching(
         approvedTz.version,
         liveById,
       );
-      if (!staleReason) {
+      const quotesChanged = [...bids, ...proposals].some(
+        (quote) => Date.parse(quote.updatedAt) > Date.parse(existing.run.createdAt),
+      );
+      if (!staleReason && !quotesChanged) {
         recordDomainEvent('matching', 'trigger_project_matching', 'cached');
         return projectRunWithLiveContractors(existing, liveById, proposalsByContractorId);
       }
-      await repository.markMatchingRunOutdatedById(existing.run.id, staleReason);
+      await repository.markMatchingRunOutdatedById(
+        existing.run.id,
+        staleReason ?? 'Изменились условия откликов.',
+      );
     }
   }
 
   const rotationKey = input.rotationSeed?.trim() || randomUUID();
   const output = await runIntelligentMatchingEngine({
+    profile: workspace.profile,
+    bids,
+    caseEmbeddings: await repository.listCaseEmbeddings(),
     session,
     result,
     approvedTz,
@@ -2609,6 +2650,21 @@ export async function getMarketplaceOrder(
   return projected;
 }
 
+async function rankMarketplaceBids(
+  authHeader: string | undefined,
+  sessionId: string,
+  bids: OrderBid[],
+) {
+  if (bids.length < 2) return bids;
+  const run = await triggerProjectMatching(authHeader, sessionId);
+  const ranks = new Map(
+    run.candidates.map((c) => [c.contractorId, c.rankPosition ?? Number.MAX_SAFE_INTEGER]),
+  );
+  const rank = (bid: OrderBid) =>
+    activeBid(bid) ? (ranks.get(bid.contractorId) ?? Number.MAX_SAFE_INTEGER) : Infinity;
+  return [...bids].sort((a, b) => rank(a) - rank(b));
+}
+
 export async function getCustomerProjectMarketplace(
   authHeader: string | undefined,
   sessionId: string,
@@ -2628,7 +2684,7 @@ export async function getCustomerProjectMarketplace(
 
   recordDomainEvent('matching', 'get_customer_marketplace', 'ok');
 
-  return { order, bids, threads };
+  return { order, bids: await rankMarketplaceBids(authHeader, session.id, bids), threads };
 }
 
 function resolveMarketplaceOrderBudget(input: {
@@ -3050,7 +3106,7 @@ export async function setContractorFullTzAccess(
 
   return {
     order: await projectOrderForViewer(savedOrder, { role: 'customer' }),
-    bids,
+    bids: await rankMarketplaceBids(authHeader, session.id, bids),
     threads,
   };
 }
@@ -3375,6 +3431,10 @@ export async function updateOrderBidEstimate(
 
   const updated: OrderBid = {
     ...bid,
+    priceOption: 'exact',
+    proposedCostMinRub: null,
+    proposedCostMaxRub: null,
+    timelineOption: input.proposedTimelineDays != null ? 'days' : bid.timelineOption,
     proposedCostRub: input.proposedCostRub,
     costType: input.costType,
     proposedTimelineDays: input.proposedTimelineDays ?? bid.proposedTimelineDays,

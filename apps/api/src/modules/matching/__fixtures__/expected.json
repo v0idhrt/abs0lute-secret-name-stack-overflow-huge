@@ -1,0 +1,1040 @@
+{
+  "acquisition": {
+    "candidates": [
+      {
+        "similarity": 0.985,
+        "coverage": 0.7339130434782609,
+        "components": {
+          "task_case": {
+            "score": 0.9720018038709056,
+            "coverage": 0.75,
+            "weights": {
+              "semantic": 0.4666666666666667,
+              "process": 0.3333333333333333,
+              "solution": 0.2
+            },
+            "values": {
+              "semantic": 0.9400038654376548,
+              "process": 1.0,
+              "tools": null,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 1.0,
+            "coverage": 0.7,
+            "weights": {
+              "specializations": 0.7142857142857143,
+              "solution": 0.2857142857142857
+            },
+            "values": {
+              "specializations": 1.0,
+              "tools": null,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.9960526315789474,
+            "coverage": 0.8260869565217391,
+            "weights": {
+              "industry": 0.2631578947368421,
+              "size": 0.15789473684210525,
+              "channels": 0.15789473684210525,
+              "model": 0.10526315789473684,
+              "branches": 0.15789473684210525,
+              "volume": 0.15789473684210525
+            },
+            "values": {
+              "industry": 1.0,
+              "size": 1.0,
+              "channels": 1.0,
+              "model": 1.0,
+              "branches": 1.0,
+              "volume": 0.975,
+              "systems": null
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 1.0,
+            "coverage": 0.6,
+            "weights": {
+              "industry": 1.0
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": null
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "open",
+        "name": "open",
+        "case_id": "weekday-tables",
+        "case_title": "Будничные брони в трёх небольших ресторанах",
+        "verified": true,
+        "process_match_only": true,
+        "checks": [
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": false,
+            "actual": null,
+            "limit": null
+          }
+        ],
+        "status": "compatible"
+      },
+      {
+        "similarity": 0.828,
+        "coverage": 0.7339130434782609,
+        "components": {
+          "task_case": {
+            "score": 0.8710372658931772,
+            "coverage": 0.75,
+            "weights": {
+              "semantic": 0.4666666666666667,
+              "process": 0.3333333333333333,
+              "solution": 0.2
+            },
+            "values": {
+              "semantic": 0.7236512840568081,
+              "process": 1.0,
+              "tools": null,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 1.0,
+            "coverage": 0.7,
+            "weights": {
+              "specializations": 0.7142857142857143,
+              "solution": 0.2857142857142857
+            },
+            "values": {
+              "specializations": 1.0,
+              "tools": null,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.28402255639097745,
+            "coverage": 0.8260869565217391,
+            "weights": {
+              "industry": 0.2631578947368421,
+              "size": 0.15789473684210525,
+              "channels": 0.15789473684210525,
+              "model": 0.10526315789473684,
+              "branches": 0.15789473684210525,
+              "volume": 0.15789473684210525
+            },
+            "values": {
+              "industry": 1.0,
+              "size": 0.0,
+              "channels": 0.0,
+              "model": 0.0,
+              "branches": 0.10714285714285714,
+              "volume": 0.025,
+              "systems": null
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 1.0,
+            "coverage": 0.6,
+            "weights": {
+              "industry": 1.0
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": null
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "food",
+        "name": "food",
+        "case_id": "cafe-acquisition",
+        "case_title": "Привлечение гостей для сети из 28 кафе",
+        "verified": true,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": false,
+            "actual": null,
+            "limit": null
+          }
+        ],
+        "status": "compatible"
+      },
+      {
+        "similarity": 0.493,
+        "coverage": 0.7143478260869566,
+        "components": {
+          "task_case": {
+            "score": 0.9690350646042134,
+            "coverage": 0.75,
+            "weights": {
+              "semantic": 0.4666666666666667,
+              "process": 0.3333333333333333,
+              "solution": 0.2
+            },
+            "values": {
+              "semantic": 0.9336465670090287,
+              "process": 1.0,
+              "tools": null,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 0.0,
+            "coverage": 0.7,
+            "weights": {
+              "specializations": 0.7142857142857143,
+              "solution": 0.2857142857142857
+            },
+            "values": {
+              "specializations": 0.0,
+              "tools": null,
+              "solution": 0.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.057692307692307696,
+            "coverage": 0.6956521739130435,
+            "weights": {
+              "industry": 0.3125,
+              "size": 0.1875,
+              "channels": 0.1875,
+              "model": 0.125,
+              "volume": 0.1875
+            },
+            "values": {
+              "industry": 0.0,
+              "size": 0.0,
+              "channels": 0.0,
+              "model": 0.0,
+              "branches": null,
+              "volume": 0.3076923076923077,
+              "systems": null
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 0.0,
+            "coverage": 0.6,
+            "weights": {
+              "industry": 1.0
+            },
+            "values": {
+              "industry": 0.0,
+              "systems": null
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "flow",
+        "name": "flow",
+        "case_id": "wholesale-requests",
+        "case_title": "Заявки оптовых покупателей с сайта",
+        "verified": true,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": false,
+            "actual": null,
+            "limit": null
+          }
+        ],
+        "status": "compatible"
+      }
+    ],
+    "excluded": []
+  },
+  "intake": {
+    "candidates": [
+      {
+        "similarity": 0.989,
+        "coverage": 0.9804347826086957,
+        "components": {
+          "task_case": {
+            "score": 0.9792418281820255,
+            "coverage": 1.0,
+            "weights": {
+              "semantic": 0.35,
+              "process": 0.25,
+              "tools": 0.25,
+              "solution": 0.15
+            },
+            "values": {
+              "semantic": 0.9406909376629299,
+              "process": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.998125,
+            "coverage": 0.8695652173913043,
+            "weights": {
+              "industry": 0.25,
+              "size": 0.15,
+              "systems": 0.2,
+              "model": 0.1,
+              "branches": 0.15,
+              "volume": 0.15
+            },
+            "values": {
+              "industry": 1.0,
+              "size": 1.0,
+              "channels": null,
+              "model": 1.0,
+              "branches": 1.0,
+              "volume": 0.9875,
+              "systems": 1.0
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": 1.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "route",
+        "name": "route",
+        "case_id": "branch-inbox",
+        "case_title": "Общий журнал бронирований для трёх кофеен",
+        "verified": true,
+        "process_match_only": true,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "telegram"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": true,
+            "actual": null,
+            "limit": 150000
+          },
+          {
+            "field": "deadline",
+            "status": "match",
+            "hard": true,
+            "actual": 10,
+            "limit": 30
+          }
+        ],
+        "status": "needs_confirmation"
+      },
+      {
+        "similarity": 0.799,
+        "coverage": 0.7771739130434783,
+        "components": {
+          "task_case": {
+            "score": 0.9814154349563478,
+            "coverage": 0.75,
+            "weights": {
+              "semantic": 0.4666666666666667,
+              "process": 0.3333333333333333,
+              "solution": 0.2
+            },
+            "values": {
+              "semantic": 0.9601759320493168,
+              "process": 1.0,
+              "tools": null,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 0.8333333333333333,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 0.6666666666666666,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.0,
+            "coverage": 0.34782608695652173,
+            "weights": {
+              "industry": 0.625,
+              "size": 0.375
+            },
+            "values": {
+              "industry": 0.0,
+              "size": 0.0,
+              "channels": null,
+              "model": null,
+              "branches": null,
+              "volume": null,
+              "systems": null
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": 1.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "open",
+        "name": "open",
+        "case_id": "generic-intake",
+        "case_title": "Регистрация заявок из чата",
+        "verified": false,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "telegram"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": true,
+            "actual": null,
+            "limit": 150000
+          },
+          {
+            "field": "deadline",
+            "status": "unknown",
+            "hard": true,
+            "actual": null,
+            "limit": 30
+          }
+        ],
+        "status": "needs_confirmation"
+      },
+      {
+        "similarity": 0.787,
+        "coverage": 0.9804347826086957,
+        "components": {
+          "task_case": {
+            "score": 0.8850915468970348,
+            "coverage": 1.0,
+            "weights": {
+              "semantic": 0.35,
+              "process": 0.25,
+              "tools": 0.25,
+              "solution": 0.15
+            },
+            "values": {
+              "semantic": 0.6716901339915282,
+              "process": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.3597222222222222,
+            "coverage": 0.8695652173913043,
+            "weights": {
+              "industry": 0.25,
+              "size": 0.15,
+              "systems": 0.2,
+              "model": 0.1,
+              "branches": 0.15,
+              "volume": 0.15
+            },
+            "values": {
+              "industry": 0.0,
+              "size": 0.0,
+              "channels": null,
+              "model": 1.0,
+              "branches": 0.25,
+              "volume": 0.14814814814814814,
+              "systems": 1.0
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 0.4,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 0.0,
+              "systems": 1.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "flow",
+        "name": "flow",
+        "case_id": "clinic-intake",
+        "case_title": "Заявки из Telegram в amoCRM для сети клиник",
+        "verified": true,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "telegram"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": true,
+            "actual": null,
+            "limit": 150000
+          },
+          {
+            "field": "deadline",
+            "status": "match",
+            "hard": true,
+            "actual": 14,
+            "limit": 30
+          }
+        ],
+        "status": "needs_confirmation"
+      }
+    ],
+    "excluded": [
+      {
+        "similarity": 0.617,
+        "coverage": 0.9086956521739131,
+        "components": {
+          "task_case": {
+            "score": 0.6066474458980743,
+            "coverage": 1.0,
+            "weights": {
+              "semantic": 0.35,
+              "process": 0.25,
+              "tools": 0.25,
+              "solution": 0.15
+            },
+            "values": {
+              "semantic": 0.9475641311373552,
+              "process": 0.0,
+              "tools": 0.5,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 0.6833333333333332,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 0.6666666666666666,
+              "tools": 0.5,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.5555555555555556,
+            "coverage": 0.391304347826087,
+            "weights": {
+              "industry": 0.5555555555555556,
+              "systems": 0.4444444444444444
+            },
+            "values": {
+              "industry": 1.0,
+              "size": null,
+              "channels": null,
+              "model": null,
+              "branches": null,
+              "volume": null,
+              "systems": 0.0
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 0.6,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": 0.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "food",
+        "name": "food",
+        "case_id": "telegram-booking",
+        "case_title": "Telegram-бронирование для ресторана",
+        "verified": false,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "conflict",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "telegram"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": true,
+            "actual": null,
+            "limit": 150000
+          },
+          {
+            "field": "deadline",
+            "status": "match",
+            "hard": true,
+            "actual": 12,
+            "limit": 30
+          }
+        ],
+        "status": "excluded"
+      },
+      {
+        "similarity": 0.741,
+        "coverage": 0.9282608695652174,
+        "components": {
+          "task_case": {
+            "score": 0.8855388464590455,
+            "coverage": 1.0,
+            "weights": {
+              "semantic": 0.35,
+              "process": 0.25,
+              "tools": 0.25,
+              "solution": 0.15
+            },
+            "values": {
+              "semantic": 0.6729681327401298,
+              "process": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 0.8333333333333333,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 0.6666666666666666,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 0.3333333333333333,
+            "coverage": 0.5217391304347826,
+            "weights": {
+              "industry": 0.4166666666666667,
+              "size": 0.25,
+              "systems": 0.3333333333333333
+            },
+            "values": {
+              "industry": 0.0,
+              "size": 0.0,
+              "channels": null,
+              "model": null,
+              "branches": null,
+              "volume": null,
+              "systems": 1.0
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 0.4,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 0.0,
+              "systems": 1.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "slow",
+        "name": "slow",
+        "case_id": "slow-intake",
+        "case_title": "Перенос заявок из Telegram в amoCRM",
+        "verified": true,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "telegram"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": true,
+            "actual": null,
+            "limit": 150000
+          },
+          {
+            "field": "deadline",
+            "status": "conflict",
+            "hard": true,
+            "actual": 45,
+            "limit": 30
+          }
+        ],
+        "status": "excluded"
+      }
+    ]
+  },
+  "routing": {
+    "candidates": [
+      {
+        "similarity": 0.932,
+        "coverage": 0.9086956521739131,
+        "components": {
+          "task_case": {
+            "score": 0.8635219646226616,
+            "coverage": 1.0,
+            "weights": {
+              "semantic": 0.35,
+              "process": 0.25,
+              "tools": 0.25,
+              "solution": 0.15
+            },
+            "values": {
+              "semantic": 0.6100627560647478,
+              "process": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 1.0,
+            "coverage": 0.391304347826087,
+            "weights": {
+              "industry": 0.5555555555555556,
+              "systems": 0.4444444444444444
+            },
+            "values": {
+              "industry": 1.0,
+              "size": null,
+              "channels": null,
+              "model": null,
+              "branches": null,
+              "volume": null,
+              "systems": 1.0
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": 1.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "route",
+        "name": "route",
+        "case_id": "retail-routing",
+        "case_title": "Назначение менеджеров в amoCRM",
+        "verified": true,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": false,
+            "actual": null,
+            "limit": null
+          }
+        ],
+        "status": "compatible"
+      }
+    ],
+    "excluded": []
+  },
+  "capacity": {
+    "candidates": [
+      {
+        "similarity": 0.733,
+        "coverage": 0.9086956521739131,
+        "components": {
+          "task_case": {
+            "score": 0.46684219150511924,
+            "coverage": 1.0,
+            "weights": {
+              "semantic": 0.35,
+              "process": 0.25,
+              "tools": 0.25,
+              "solution": 0.15
+            },
+            "values": {
+              "semantic": 0.6195491185860549,
+              "process": 0.0,
+              "tools": 1.0,
+              "solution": 0.0
+            },
+            "weight": 0.5
+          },
+          "task_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "specializations": 0.5,
+              "tools": 0.3,
+              "solution": 0.2
+            },
+            "values": {
+              "specializations": 1.0,
+              "tools": 1.0,
+              "solution": 1.0
+            },
+            "weight": 0.25
+          },
+          "business_case": {
+            "score": 1.0,
+            "coverage": 0.391304347826087,
+            "weights": {
+              "industry": 0.5555555555555556,
+              "systems": 0.4444444444444444
+            },
+            "values": {
+              "industry": 1.0,
+              "size": null,
+              "channels": null,
+              "model": null,
+              "branches": null,
+              "volume": null,
+              "systems": 1.0
+            },
+            "weight": 0.15
+          },
+          "business_contractor": {
+            "score": 1.0,
+            "coverage": 1.0,
+            "weights": {
+              "industry": 0.6,
+              "systems": 0.4
+            },
+            "values": {
+              "industry": 1.0,
+              "systems": 1.0
+            },
+            "weight": 0.1
+          }
+        },
+        "id": "route",
+        "name": "route",
+        "case_id": "retail-routing",
+        "case_title": "Назначение менеджеров в amoCRM",
+        "verified": true,
+        "process_match_only": false,
+        "checks": [
+          {
+            "field": "integration",
+            "status": "match",
+            "hard": true,
+            "tool": "amocrm"
+          },
+          {
+            "field": "availability",
+            "status": "match",
+            "hard": true
+          },
+          {
+            "field": "budget",
+            "status": "unknown",
+            "hard": false,
+            "actual": null,
+            "limit": null
+          }
+        ],
+        "status": "compatible"
+      }
+    ],
+    "excluded": []
+  }
+}

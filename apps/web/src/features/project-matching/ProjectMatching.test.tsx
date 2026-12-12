@@ -1217,7 +1217,33 @@ describe('FLOW 06 v2.0 — Экраны 06.01, 06.02 (п. 18), 06.03 и 06.04', 
   });
 
   it('Экран 06.01: рендерит Top-3, раскрывает остальные подходящие, выделяет Требуется уточнение и обновляет OUTDATED подбор', async () => {
+    const group = { score: 0.8, coverage: 1, weight: 0.25, weights: {}, values: {} };
     const top1: MatchedContractorItem = {
+      coreMatcherAnalytics: {
+        similarity: 0.823,
+        coverage: 0.706,
+        matchedCaseId: 'case-1',
+        matchedCaseTitle: 'Синхронизация заказов',
+        verified: true,
+        processMatchOnly: false,
+        status: 'compatible',
+        checks: [],
+        components: {
+          task_case: group,
+          task_contractor: group,
+          business_case: group,
+          business_contractor: { ...group, score: null },
+        },
+        embeddingProvider: 'precomputed',
+        embeddingModel: 'test',
+        rerank: {
+          applied: true,
+          provider: 'openai',
+          model: 'test',
+          rerankScore: 0.83,
+          rationale: 'Совпадают системы и масштаб проекта.',
+        },
+      },
       ...match('top-1', 'Лидер Интеграции', 95),
       category: 'HIGH_RELEVANCE',
       rankPosition: 1,
@@ -1314,6 +1340,21 @@ describe('FLOW 06 v2.0 — Экраны 06.01, 06.02 (п. 18), 06.03 и 06.04', 
     expect(leaderCard).toHaveTextContent('[заявлено]');
     expect(leaderCard).not.toHaveTextContent('95%');
     expect(leaderCard).not.toHaveTextContent('из 5');
+
+    const summary = within(leaderCard).getByText(
+      'Алгоритм матчинга: сходство 82.3% · покрытие данными 70.6% · кейс «Синхронизация заказов»',
+    );
+    fireEvent.click(summary);
+    expect(summary.closest('details')).toHaveAttribute('open');
+    for (const label of [
+      'Задача ↔ Кейс',
+      'Задача ↔ Специалист',
+      'Бизнес ↔ Кейс',
+      'Бизнес ↔ Специалист',
+      'Нет данных',
+      'Совпадают системы и масштаб проекта.',
+    ])
+      expect(leaderCard).toHaveTextContent(label);
 
     // Top-3 shown; 4th is hidden until user expands
     expect(screen.queryByRole('article', { name: 'Четвёртый Подходящий' })).not.toBeInTheDocument();

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { INDUSTRY_DICTIONARY_OPTIONS } from './business-profile';
+import { CoreMatcherCandidateAnalyticsSchema } from './matching-v2';
 
 export const FLOW06_POLICY_VERSION = 'flow06-v2.0';
 
@@ -1000,6 +1001,7 @@ export const MatchingCandidateSchema = z.object({
   riskReference: z.array(PublicRiskWarningSchema),
   exclusionReasons: z.array(z.string()),
   sourceVersions: CandidateSourceVersionsSchema,
+  coreMatcherAnalytics: CoreMatcherCandidateAnalyticsSchema.optional(),
   createdAt: z.string(),
 });
 export type MatchingCandidate = z.infer<typeof MatchingCandidateSchema>;

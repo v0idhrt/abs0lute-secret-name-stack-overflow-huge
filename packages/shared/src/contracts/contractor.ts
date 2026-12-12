@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { type SolutionApproach, SolutionApproachSchema } from './diagnostic';
+import { CoreMatcherCaseMetaSchema } from './matching-v2';
 import {
   CaseCompletionStatusSchema,
   ContractorAvailabilityInfoSchema,
@@ -484,6 +485,7 @@ export const ContractorPortfolioCaseSchema = z.object({
   verifiedAt: z.string().nullable(),
   supportingDocuments: z.array(CaseSupportingDocumentSchema),
   safeDealBadge: SafeDealCaseMetricsBadgeSchema.nullable(),
+  matcherCaseMeta: CoreMatcherCaseMetaSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

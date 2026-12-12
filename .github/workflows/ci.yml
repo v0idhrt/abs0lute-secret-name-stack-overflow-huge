@@ -147,7 +147,9 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CONFIGURED_USER: ${{ vars.DEPLOY_USER || '' }}
           GRAFANA_PASSWORD_SECRET: ${{ secrets.GRAFANA_ADMIN_PASSWORD || '' }}
+          LLM_API_KEY_SECRET: ${{ secrets.LLM_API_KEY || '' }}
         run: |
+          set +x
           set +e
           DEPLOY_LOG="$(mktemp)"
           (
@@ -178,8 +180,15 @@ jobs:
             ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "$SUDO mkdir -p /opt/platform && $SUDO chown -R ${REMOTE_USER}:${REMOTE_USER} /opt/platform"
             tar czf - docker-compose.prod.yml infra | ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" "tar xzf - -C /opt/platform"
 
-            ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" \
-              "SUDO='$SUDO' PUBLIC_DOMAIN='$PUBLIC_DOMAIN' GHCR_REPO='$GHCR_REPO' IMAGE_TAG='$IMAGE_TAG' GHCR_ACTOR='$GHCR_ACTOR' GHCR_TOKEN='$GHCR_TOKEN' GRAFANA_PASSWORD_SECRET='$GRAFANA_PASSWORD_SECRET' bash -s" << 'EOF'
+            if [[ "$LLM_API_KEY_SECRET" == *$'\n'* || "$LLM_API_KEY_SECRET" == *$'\r'* ]]; then
+              echo "::error title=Invalid Secret::LLM_API_KEY must be a single line."
+              exit 1
+            fi
+
+            # The first stdin line carries the API key, followed by the deployment script.
+            {
+              printf '%s\n' "$LLM_API_KEY_SECRET"
+              cat << 'EOF'
             set -euo pipefail
             cd /opt/platform
 
@@ -211,6 +220,27 @@ jobs:
             if ! grep -q '^S3_SECRET_KEY=' .env; then
               echo "S3_SECRET_KEY=$(openssl rand -hex 32)" >> .env
             fi
+
+            if [ -n "$LLM_API_KEY_SECRET" ]; then
+              ENV_TMP="$(mktemp .env.XXXXXX)"
+              trap 'rm -f "$ENV_TMP"' EXIT
+              sed -E '/^[[:space:]]*(export[[:space:]]+)?(LLM_PROVIDER|LLM_BASE_URL|LLM_MODEL|LLM_API_KEY|EMBEDDING_MODEL|EMBEDDING_DIMENSIONS)[[:space:]]*[:=]/d' .env > "$ENV_TMP"
+              # Escape a literal value for the Compose dotenv parser.
+              LLM_DOTENV_KEY=${LLM_API_KEY_SECRET//\\/\\\\}
+              LLM_DOTENV_KEY=${LLM_DOTENV_KEY//\"/\\\"}
+              LLM_DOTENV_KEY=${LLM_DOTENV_KEY//\$/\$\$}
+              printf '\n%s\n' \
+                'LLM_PROVIDER=auto' \
+                'LLM_BASE_URL=https://polza.ai/api/v1' \
+                'LLM_MODEL=anthropic/claude-haiku-5.5' \
+                'EMBEDDING_MODEL=qwen/qwen3-embedding-4b' \
+                'EMBEDDING_DIMENSIONS=384' \
+                "LLM_API_KEY=\"$LLM_DOTENV_KEY\"" >> "$ENV_TMP"
+              mv "$ENV_TMP" .env
+              trap - EXIT
+              unset LLM_DOTENV_KEY
+            fi
+            unset LLM_API_KEY_SECRET
 
             sed -i '/^PUBLIC_DOMAIN=/d; /^GHCR_REPO=/d; /^IMAGE_TAG=/d' .env
             {
@@ -281,6 +311,8 @@ jobs:
             $SUDO docker compose -f docker-compose.prod.yml logs --tail=25 api s3 caddy migrator
             exit 1
           EOF
+            } | ssh $SSH_OPTS "${REMOTE_USER}@${DEPLOY_HOST}" \
+              "SUDO='$SUDO' PUBLIC_DOMAIN='$PUBLIC_DOMAIN' GHCR_REPO='$GHCR_REPO' IMAGE_TAG='$IMAGE_TAG' GHCR_ACTOR='$GHCR_ACTOR' GHCR_TOKEN='$GHCR_TOKEN' GRAFANA_PASSWORD_SECRET='$GRAFANA_PASSWORD_SECRET' bash -c 'IFS= read -r LLM_API_KEY_SECRET && export LLM_API_KEY_SECRET && exec bash -s'"
           ) >"$DEPLOY_LOG" 2>&1
           RC=$?
           cat "$DEPLOY_LOG"

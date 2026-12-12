@@ -17,6 +17,11 @@ import {
   TechnicalSpecSectionSchema,
 } from './diagnostic';
 import {
+  CoreMatcherCandidateAnalyticsSchema,
+  CoreMatcherCaseMetaSchema,
+  CoreMatcherContractorMetaSchema,
+} from './matching-v2';
+import {
   CaseCompletionStatusSchema,
   CompetencyEvidenceItemSchema,
   ContractorAvailabilityInfoSchema,
@@ -79,6 +84,7 @@ export const ContractorCaseStudySchema = z.object({
   verifiedFacts: z.array(z.string()).optional(),
   hasVerifiedSafeDealMetrics: z.boolean().optional(),
   verifiedImplementationResults: z.array(VerifiedImplementationMetricPublicSchema).optional(),
+  matcherCaseMeta: CoreMatcherCaseMetaSchema.optional(),
 });
 export type ContractorCaseStudy = z.infer<typeof ContractorCaseStudySchema>;
 
@@ -116,6 +122,7 @@ export const ContractorSummarySchema = z.object({
   isDemoSyntheticData: z.boolean().optional(),
   typicalBudgetRangeLabel: z.string(),
   typicalTimelineLabel: z.string(),
+  matcherProfileMeta: CoreMatcherContractorMetaSchema.optional(),
   cases: z.array(ContractorCaseStudySchema),
 });
 export type ContractorSummary = z.infer<typeof ContractorSummarySchema>;
@@ -248,6 +255,7 @@ export const MatchedContractorItemSchema = z.object({
   riskWarnings: z.array(PublicRiskWarningSchema).optional(),
   hasRiskWarningSeparation: z.boolean().optional(),
   budgetNeedsClarification: z.boolean().optional(),
+  coreMatcherAnalytics: CoreMatcherCandidateAnalyticsSchema.optional(),
   relevantCases: z.array(ContractorCaseStudySchema),
   existingProposalId: z.string().uuid().nullable(),
   existingProposalStatus: CollaborationProposalStatusSchema.nullable(),

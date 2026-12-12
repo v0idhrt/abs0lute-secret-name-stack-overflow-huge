@@ -45,6 +45,7 @@ import {
   resetMatchingRepository,
   runIntelligentMatchingEngine,
 } from './index';
+import { getMatchingRepository } from './matching.repository';
 import {
   DEFAULT_CONTRACTORS,
   DEMO_CONTRACTOR_ID,
@@ -665,6 +666,8 @@ describe('matching module', () => {
     const estimatedBid = OrderBidSchema.parse(await estimateRes.json());
     expect(estimatedBid.status).toBe('under_review');
     expect(estimatedBid.proposedCostRub).toBe(690_000);
+    expect(estimatedBid.priceOption).toBe('exact');
+    expect(estimatedBid.timelineOption).toBe('days');
     expect(estimatedBid.costType).toBe('fixed');
 
     const customerMarketplaceRes = await requestJson(
@@ -758,6 +761,92 @@ describe('matching module', () => {
       token: customer.token,
     });
     expect(customerBidsRes.status).toBe(403);
+  });
+
+  it('пересчитывает порядок откликов при смене цены внутри категории FLOW 06', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'bid-score@example.ru', 'ООО Сверка');
+    const session = await completeDiagnosticSession(
+      app,
+      token,
+      'Логистическая компания вручную переносит заказы из Битрикс24 в 1С и теряет позиции',
+    );
+    const path = `/api/v1/matching/projects/${session.id}`;
+    const publish = await requestJson(app, `${path}/marketplace`, {
+      token,
+      method: 'POST',
+      body: { technologies: [], definedBudgetRub: 650000, budgetConfirmed: true },
+    });
+    const order = MarketplaceOrderSchema.parse(await publish.json());
+    const initial = await requestJson(app, `${path}/matching`, {
+      token,
+      method: 'POST',
+      body: { forceRecalculate: true },
+    });
+    const run = MatchingRunDetailResponseSchema.parse(await initial.json());
+    const eligible = run.candidates.filter(
+      (c) =>
+        c.rankPosition &&
+        !c.hasRiskWarningSeparation &&
+        c.coreMatcherAnalytics &&
+        c.coreMatcherAnalytics.status !== 'excluded',
+    );
+    const first = eligible.find((c) =>
+      eligible.some((other) => other !== c && other.category === c.category),
+    );
+    const second = eligible.find((c) => c !== first && c.category === first?.category);
+    if (!first || !second) throw new Error('Нужны два кандидата одной категории');
+    const repo = getMatchingRepository();
+    async function saveBid(contractorId: string, cost: number) {
+      const now = new Date().toISOString();
+      await repo.saveOrderBid(
+        OrderBidSchema.parse({
+          id: `bid-${contractorId}`,
+          orderId: order.id,
+          sessionId: session.id,
+          orderTitle: order.title,
+          contractorId,
+          contractorOwnerUserId: null,
+          contractorName: contractorId,
+          contractorHeadline: 'Интеграции',
+          contractorVerificationStatus: 'verified_company',
+          transactionalReliabilityLevel: 'no_safe_deals',
+          mode: 'estimate',
+          priceOption: 'exact',
+          proposedCostRub: cost,
+          costType: 'fixed',
+          proposedTimelineDays: 10,
+          proposedTimelineLabel: null,
+          coverLetter: null,
+          clarificationQuestions: null,
+          attachedCaseIds: [],
+          status: 'sent',
+          threadId: 'test-thread',
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    }
+    for (const [higher, lower] of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      await saveBid(higher.contractorId, 700000);
+      await saveBid(lower.contractorId, 500000);
+      const response = await requestJson(app, `${path}/marketplace`, { token });
+      const { bids } = CustomerProjectMarketplaceStateSchema.parse(await response.json());
+      expect(bids.map((b) => b.contractorId)).toEqual([lower.contractorId, higher.contractorId]);
+      const saved = await repo.findLatestMatchingRunByProjectId(session.id);
+      expect(
+        saved?.candidates.find((c) => c.contractorId === higher.contractorId)?.coreMatcherAnalytics
+          ?.checks,
+      ).toContainEqual({
+        field: 'budget',
+        status: 'conflict',
+        actual: 700000,
+        limit: 650000,
+        hard: true,
+      });
+    }
   });
 
   it('browses and filters the general contractor catalogue with guest read-only access and optional session relevance', async () => {
@@ -2381,6 +2470,15 @@ describe('matching module', () => {
     const createdRun = MatchingRunDetailResponseSchema.parse(await runRes.json());
     expect(createdRun.run.status).toBe('COMPLETED');
     expect(createdRun.topRecommendations.length).toBeGreaterThan(0);
+    const withAnalytics = [
+      ...createdRun.topRecommendations,
+      ...createdRun.otherSuitableCandidates,
+      ...createdRun.conditionalCandidates,
+    ].find((item) => item.coreMatcherAnalytics);
+    expect(withAnalytics?.coreMatcherAnalytics?.matchedCaseId).toBeTruthy();
+    expect(
+      withAnalytics?.contractor.cases.every((item) => !item.matcherCaseMeta?.embedding384),
+    ).toBe(true);
 
     // Emit invalidation event on this session -> run must transition to OUTDATED!
     await emitMatchingInvalidation({
@@ -2397,6 +2495,10 @@ describe('matching module', () => {
     expect(latestRes.status).toBe(200);
     const latestRun = MatchingRunDetailResponseSchema.parse(await latestRes.json());
     expect(latestRun.run.id).toBe(createdRun.run.id);
+    expect(
+      latestRun.candidates.find((c) => c.contractorId === withAnalytics?.contractor.id)
+        ?.coreMatcherAnalytics,
+    ).toEqual(withAnalytics?.coreMatcherAnalytics);
     expect(latestRun.run.status).toBe('OUTDATED');
     expect(latestRun.run.outdatedReason).toContain('v2');
 

@@ -5,6 +5,7 @@ import type {
   CollaborationProposalTzSnapshot,
   ContractorSummary,
   ContractorVerificationStatus,
+  CoreMatcherCandidateAnalytics,
   DesiredTimeline,
   ExtractedProjectRequirement,
   MandatoryRequirementCheck,
@@ -30,6 +31,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  vector,
 } from 'drizzle-orm/pg-core';
 
 export const matchingContractors = pgTable('matching_contractors', {
@@ -186,6 +188,9 @@ export const matchingCandidates = pgTable(
     matchingRunId: text('matching_run_id').notNull(),
     contractorId: text('contractor_id').notNull(),
     category: text('category').$type<MatchingCandidateCategory>().notNull(),
+    coreMatcherAnalytics: jsonb(
+      'core_matcher_analytics',
+    ).$type<CoreMatcherCandidateAnalytics | null>(),
     rankPosition: integer('rank_position'),
     hasRiskWarningSeparation: boolean('has_risk_warning_separation').notNull().default(false),
     mandatoryChecks: jsonb('mandatory_checks').$type<MandatoryRequirementCheck[]>().notNull(),
@@ -215,3 +220,15 @@ export type OrderChatThreadRow = typeof orderChatThreads.$inferSelect;
 export type ExecutorProposalInboxRow = typeof executorProposalInbox.$inferSelect;
 export type MatchingRunRow = typeof matchingRuns.$inferSelect;
 export type MatchingCandidateRow = typeof matchingCandidates.$inferSelect;
+
+export const matchingCaseEmbeddings = pgTable(
+  'matching_case_embeddings',
+  {
+    caseId: text('case_id').primaryKey(),
+    contractorId: text('contractor_id').notNull(),
+    embeddingModel: text('embedding_model').notNull(),
+    embedding: vector('embedding', { dimensions: 384 }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('matching_case_embeddings_contractor_idx').on(table.contractorId)],
+);

@@ -21,7 +21,7 @@ export function createLlmGateway(cfg: LlmGatewayConfig = config): LlmGateway {
   }
 
   // "auto": use OpenAI-compatible adapter only when explicitly configured with an API key, with mock fallback
-  if (cfg.LLM_API_KEY && cfg.LLM_API_KEY.trim().length > 0) {
+  if ((cfg.NODE_ENV ?? config.NODE_ENV) !== 'test' && cfg.LLM_API_KEY?.trim()) {
     return new OpenAiCompatibleLlmAdapter(cfg, mock);
   }
 

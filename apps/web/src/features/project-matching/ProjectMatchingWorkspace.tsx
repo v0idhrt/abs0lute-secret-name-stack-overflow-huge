@@ -41,6 +41,43 @@ const WITHDRAWABLE_STATUSES = new Set<CollaborationProposal['status']>([
   'interested',
 ]);
 
+function MatchingAnalytics({
+  analytics,
+}: {
+  analytics: NonNullable<MatchedContractorItem['coreMatcherAnalytics']>;
+}) {
+  const percent = (value: number | null) =>
+    value == null ? 'Нет данных' : `${(value * 100).toFixed(1)}%`;
+  const groups = [
+    ['task_case', 'Задача ↔ Кейс'],
+    ['task_contractor', 'Задача ↔ Специалист'],
+    ['business_case', 'Бизнес ↔ Кейс'],
+    ['business_contractor', 'Бизнес ↔ Специалист'],
+  ] as const;
+  return (
+    <details className="space-y-2 rounded border border-slate-700 p-2 text-xs">
+      <summary className="cursor-pointer">
+        Алгоритм матчинга: сходство {percent(analytics.similarity)} · покрытие данными{' '}
+        {percent(analytics.coverage)} · кейс «
+        {analytics.matchedCaseTitle ?? analytics.matchedCaseId}»
+      </summary>
+      <dl>
+        {groups.map(([key, label]) => (
+          <div className="flex justify-between gap-2" key={key}>
+            <dt>{label}</dt>
+            <dd className="tabular-nums">{percent(analytics.components[key].score)}</dd>
+          </div>
+        ))}
+      </dl>
+      {analytics.rerank?.rationale && (
+        <p>
+          {analytics.rerank.applied ? 'Реранкер' : 'Пояснение'} · {analytics.rerank.rationale}
+        </p>
+      )}
+    </details>
+  );
+}
+
 function ContractorCard({
   token,
   item,
@@ -159,6 +196,8 @@ function ContractorCard({
           </ul>
         )}
       </div>
+
+      {item.coreMatcherAnalytics && <MatchingAnalytics analytics={item.coreMatcherAnalytics} />}
 
       {missingInformation.length > 0 && (
         <div className="space-y-1 rounded border border-slate-700 bg-slate-950 p-2 text-xs">

@@ -32,6 +32,9 @@ const llmRequestCounts = new Map<string, number>();
 let llmDurationSum = 0;
 let llmDurationCount = 0;
 
+const embeddingCounts = new Map<string, { requests: number; cacheHits: number; inputs: number }>();
+let embeddingDurationMs = 0;
+
 const domainEventCounts = new Map<string, number>();
 const easterEggCounts = new Map<string, number>();
 let easterEggDiscoveriesTotal = 0;
@@ -71,6 +74,16 @@ export interface RecordLlmCallInput {
   responseChars: number;
   errorMessage?: string | null;
   timestamp?: string;
+}
+
+export interface RecordEmbeddingCallInput {
+  operation: string;
+  provider: 'deterministic' | 'openai';
+  model: string;
+  status: LlmTraceStatus;
+  cacheHits: number;
+  batchSize: number;
+  durationMs: number;
 }
 
 export interface MetricsSnapshot {
@@ -223,6 +236,26 @@ export function recordLlmCall(input: RecordLlmCallInput): void {
   };
 
   pushBounded(recentLlmCalls, event, MAX_RECENT_LLM_CALLS);
+}
+
+export function recordEmbeddingCall(input: RecordEmbeddingCallInput): void {
+  const key = JSON.stringify([input.provider, input.model, input.operation, input.status]);
+  const counts = embeddingCounts.get(key) ?? { requests: 0, cacheHits: 0, inputs: 0 };
+  counts.requests += 1;
+  counts.cacheHits += input.cacheHits;
+  counts.inputs += input.batchSize;
+  embeddingCounts.set(key, counts);
+  embeddingDurationMs += input.durationMs;
+}
+
+export function getEmbeddingMetricsSummary() {
+  let totalRequests = 0;
+  let cacheHits = 0;
+  for (const counts of embeddingCounts.values()) {
+    totalRequests += counts.requests;
+    cacheHits += counts.cacheHits;
+  }
+  return { totalRequests, cacheHits, totalDurationMs: roundMs(embeddingDurationMs) };
 }
 
 export function recordDomainEvent(module: string, action: string, outcome: string): void {
@@ -378,6 +411,9 @@ export function resetMetricsForTests(): void {
   llmDurationSum = 0;
   llmDurationCount = 0;
 
+  embeddingCounts.clear();
+  embeddingDurationMs = 0;
+
   domainEventCounts.clear();
   easterEggCounts.clear();
   easterEggDiscoveriesTotal = 0;
@@ -473,6 +509,27 @@ export function renderPrometheusMetrics(): string {
   lines.push('# TYPE platform_llm_request_duration_seconds summary');
   lines.push(`platform_llm_request_duration_seconds_sum ${llmDurationSum.toFixed(6)}`);
   lines.push(`platform_llm_request_duration_seconds_count ${llmDurationCount}`);
+
+  lines.push('# HELP platform_embedding_requests_total Total embedding gateway invocations.');
+  lines.push('# TYPE platform_embedding_requests_total counter');
+  lines.push('# HELP platform_embedding_cache_hits_total Total embedding inputs found in cache.');
+  lines.push('# TYPE platform_embedding_cache_hits_total counter');
+  lines.push(
+    '# HELP platform_embedding_inputs_total Total texts submitted to the embedding gateway.',
+  );
+  lines.push('# TYPE platform_embedding_inputs_total counter');
+  for (const [rawKey, counts] of embeddingCounts) {
+    const [provider, model, operation, status] = JSON.parse(rawKey) as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    const labels = `provider="${escapeLabel(provider)}",model="${escapeLabel(model)}",operation="${escapeLabel(operation)}",status="${escapeLabel(status)}"`;
+    lines.push(`platform_embedding_requests_total{${labels}} ${counts.requests}`);
+    lines.push(`platform_embedding_cache_hits_total{${labels}} ${counts.cacheHits}`);
+    lines.push(`platform_embedding_inputs_total{${labels}} ${counts.inputs}`);
+  }
 
   lines.push('# HELP platform_domain_events_total Total domain events by module, action, outcome.');
   lines.push('# TYPE platform_domain_events_total counter');

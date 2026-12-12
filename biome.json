@@ -9,6 +9,15 @@
     "ignoreUnknown": true,
     "includes": ["**", "!**/node_modules", "!**/dist", "!**/coverage", "!**/drizzle", "!**/*.svg"]
   },
+  "overrides": [
+    {
+      "includes": [
+        "apps/api/src/modules/matching/__fixtures__/example.json",
+        "apps/api/src/modules/matching/precomputed-case-embeddings.json"
+      ],
+      "formatter": { "enabled": false }
+    }
+  ],
   "formatter": {
     "enabled": true,
     "indentStyle": "space",

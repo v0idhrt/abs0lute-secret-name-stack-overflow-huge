@@ -29,12 +29,14 @@ import {
   marketplaceOrderBids,
   marketplaceOrders,
   matchingCandidates,
+  matchingCaseEmbeddings,
   matchingContractors,
   matchingRuns,
   type OrderChatThreadRow,
   orderChatThreads,
 } from './matching.schema';
 import {
+  CATALOGUE_CONTRACTORS,
   DEFAULT_CONTRACTORS,
   DEFAULT_MARKETPLACE_ORDERS,
   DEFAULT_SEED_COLLABORATION_PROPOSALS,
@@ -88,6 +90,7 @@ export interface MatchingRunWithCandidates {
 
 export interface MatchingRepository {
   listContractors(): Promise<ContractorSummary[]>;
+  listCaseEmbeddings(): Promise<Map<string, number[]>>;
   findContractorById(contractorId: string): Promise<ContractorSummary | null>;
   listProposalsBySessionId(
     businessProfileId: string,
@@ -266,6 +269,7 @@ function mapMatchingCandidateRow(row: MatchingCandidateRow): MatchingCandidate {
     riskReference: row.riskReference,
     exclusionReasons: row.exclusionReasons,
     sourceVersions: row.sourceVersions,
+    coreMatcherAnalytics: row.coreMatcherAnalytics ?? undefined,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -308,10 +312,17 @@ export class DrizzleMatchingRepository implements MatchingRepository {
     });
   }
 
+  async listCaseEmbeddings() {
+    const rows = await getDb()
+      .select({ id: matchingCaseEmbeddings.caseId, embedding: matchingCaseEmbeddings.embedding })
+      .from(matchingCaseEmbeddings);
+    return new Map(rows.map((row) => [row.id, row.embedding]));
+  }
+
   private async loadContractorCatalogue(): Promise<ContractorSummary[]> {
     const rows = await getDb().select().from(matchingContractors);
     if (rows.length === 0) {
-      return [...DEFAULT_CONTRACTORS];
+      return [...CATALOGUE_CONTRACTORS];
     }
     return rows.map((row) => row.details);
   }
@@ -702,6 +713,7 @@ export class DrizzleMatchingRepository implements MatchingRepository {
           riskReference: candidate.riskReference,
           exclusionReasons: candidate.exclusionReasons,
           sourceVersions: candidate.sourceVersions,
+          coreMatcherAnalytics: candidate.coreMatcherAnalytics ?? null,
           createdAt: new Date(candidate.createdAt),
         })),
       );
@@ -821,7 +833,7 @@ export class InMemoryMatchingRepository implements MatchingRepository {
 
   reset(): void {
     this.contractorsById = new Map(
-      DEFAULT_CONTRACTORS.map((contractor) => [contractor.id, structuredClone(contractor)]),
+      CATALOGUE_CONTRACTORS.map((contractor) => [contractor.id, structuredClone(contractor)]),
     );
     this.proposalsById = new Map(
       DEFAULT_SEED_COLLABORATION_PROPOSALS.map((proposal) => [
@@ -843,6 +855,16 @@ export class InMemoryMatchingRepository implements MatchingRepository {
     this.matchingCandidatesByRunId.clear();
     this.matchingRunOrder.clear();
     this.matchingRunSequence = 0;
+  }
+
+  async listCaseEmbeddings() {
+    const vectors = new Map<string, number[]>();
+    for (const person of DEFAULT_CONTRACTORS)
+      for (const item of person.cases) {
+        const vector = item.matcherCaseMeta?.embedding384;
+        if (vector) vectors.set(item.id, vector);
+      }
+    return vectors;
   }
 
   async listContractors(): Promise<ContractorSummary[]> {

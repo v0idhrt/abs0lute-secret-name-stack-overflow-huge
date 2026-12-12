@@ -1,8 +1,10 @@
 import { config } from '@api/core/config';
 import { checkDatabaseHealth, probeDatabaseDiagnostics } from '@api/core/db';
+import { embeddingGateway } from '@api/core/embeddings';
 import { llmGateway } from '@api/core/llm';
 import {
   classifyEasterEggCaller,
+  getEmbeddingMetricsSummary,
   getMetricsSnapshot,
   recordDomainEvent,
   recordEasterEggDiscovery,
@@ -93,6 +95,12 @@ export async function getSystemDiagnostics(): Promise<SystemDiagnostics> {
       totalRequests: metricsSnapshot.llm.totalRequests,
       totalDurationMs: metricsSnapshot.llm.totalDurationMs,
       byProviderStatus: metricsSnapshot.llm.byProviderStatus,
+    },
+    embeddingGateway: {
+      mode: embeddingGateway.mode,
+      configuredModel: config.EMBEDDING_MODEL,
+      dimensions: embeddingGateway.dimensions,
+      ...getEmbeddingMetricsSummary(),
     },
     domainEvents: metricsSnapshot.domainEvents,
     prometheus,

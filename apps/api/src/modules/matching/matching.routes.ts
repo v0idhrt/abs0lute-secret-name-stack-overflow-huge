@@ -6,6 +6,8 @@ import {
   ContractorProfileDetailResponseSchema,
   CustomerDecideBidRequestSchema,
   CustomerProjectMarketplaceStateSchema,
+  DemoEvaluateMatchingRequestSchema,
+  DemoEvaluateMatchingResponseSchema,
   ExecutorProposalInboxItemSchema,
   GrantFullTzAccessRequestSchema,
   LaunchFastTrackCollaborationRequestSchema,
@@ -40,6 +42,7 @@ import {
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
   decideOrderBid,
+  evaluateMatchingPreview,
   getContractorProfile,
   getCustomerProjectMarketplace,
   getExecutorMarketplaceOrders,
@@ -143,6 +146,26 @@ const conflictError = {
   description: 'Operation is not allowed in the current state',
   content: jsonError,
 };
+
+const evaluatePreviewRoute = createRoute({
+  method: 'post',
+  path: '/evaluate-preview',
+  tags: ['Matching'],
+  summary: 'Демо подбора по синтетическому каталогу без авторизации',
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: DemoEvaluateMatchingRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Кандидаты, исключения и вклад признаков',
+      content: { 'application/json': { schema: DemoEvaluateMatchingResponseSchema } },
+    },
+    400: validationError,
+  },
+});
 
 const getProjectMatchingRoute = createRoute({
   method: 'get',
@@ -806,6 +829,9 @@ export const matchingRoutes = new OpenAPIHono({
     );
   },
 })
+  .openapi(evaluatePreviewRoute, async (c) =>
+    c.json(await evaluateMatchingPreview(c.req.valid('json')), 200),
+  )
   .openapi(getProjectMatchingRoute, async (c) => {
     const { sessionId } = c.req.valid('param');
     const result = await getProjectMatching(c.req.header('authorization'), sessionId);
