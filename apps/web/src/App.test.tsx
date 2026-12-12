@@ -404,5 +404,113 @@ describe('App customer onboarding, executor button & workspace integration', () 
     expect(screen.getByRole('button', { name: 'Экспертные заявки' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Сообщения' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Профиль' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Переключатель роли профиля' })).toBeNull();
+  });
+
+  it('supports Customer/Executor role switcher, second-profile onboarding, instant role switch, and restriction alert', async () => {
+    const restrictedCustomerSession: AuthSessionResponse = {
+      ...customerSessionFixture,
+      token: 'cust-only-token',
+      user: {
+        ...customerSessionFixture.user,
+        hasCustomerProfile: true,
+        hasExecutorProfile: false,
+        hasActiveAccountRestriction: true,
+        accountRestrictionSummary: 'Ограничение по спору: переключение роли не снимает ограничения',
+      },
+    };
+    const dualExecutorSession: AuthSessionResponse = {
+      token: 'dual-exec-token',
+      expiresAt: '2026-12-12T15:00:00.000Z',
+      user: {
+        id: customerSessionFixture.user.id,
+        role: 'executor',
+        email: customerSessionFixture.user.email,
+        fullName: customerSessionFixture.user.fullName,
+        isDemo: true,
+        hasCustomerProfile: true,
+        hasExecutorProfile: true,
+        hasActiveAccountRestriction: true,
+        accountRestrictionSummary: 'Ограничение по спору: переключение роли не снимает ограничения',
+        createdAt: '2026-12-11T15:00:00.000Z',
+        executorProfile: {
+          specialization: 'AI-автоматизация',
+          experienceLevel: 'senior',
+          skills: ['Python', 'RAG'],
+          mentorReady: false,
+          bio: null,
+          verifiedCasesCount: 0,
+        },
+      },
+    };
+    const dualCustomerSession: AuthSessionResponse = {
+      ...restrictedCustomerSession,
+      token: 'dual-cust-token',
+      user: {
+        ...restrictedCustomerSession.user,
+        hasExecutorProfile: true,
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/system/health')) return jsonResponse(healthFixture);
+      if (url.endsWith('/api/v1/auth/demo-accounts')) return jsonResponse(demoAccountsFixture);
+      if (url.endsWith('/api/v1/auth/login/customer')) {
+        return jsonResponse(restrictedCustomerSession);
+      }
+      if (url.endsWith('/api/v1/auth/activate-role/executor') && init?.method === 'POST') {
+        return jsonResponse(dualExecutorSession, 201);
+      }
+      if (url.endsWith('/api/v1/auth/switch-role') && init?.method === 'POST') {
+        return jsonResponse(dualCustomerSession, 200);
+      }
+      if (url.endsWith('/api/v1/organizations/me')) {
+        return jsonResponse({ activeOrganizationId: null, items: [] });
+      }
+      if (url.endsWith('/api/v1/business-profile/me')) {
+        return jsonResponse(customerWorkspaceFixture);
+      }
+      if (url.includes('/api/v1/matching/marketplace/orders')) {
+        return jsonResponse({ orders: [], canSubmitBid: true, bidBlockedReason: null });
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Уже есть аккаунт? Войти' }));
+    const demoButtons = await screen.findAllByRole('button', { name: 'Войти демо' });
+    fireEvent.click(demoButtons[0] as HTMLElement);
+
+    expect(await screen.findByRole('heading', { name: 'АО «ЛогистикПром»' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Переключатель роли профиля' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Ограничение по спору: переключение роли не снимает ограничения'),
+    ).toBeInTheDocument();
+
+    // Missing executor profile -> opens onboarding form
+    fireEvent.click(screen.getByRole('button', { name: 'Исполнитель' }));
+    fireEvent.change(screen.getByLabelText('Специализация'), {
+      target: { value: 'AI-автоматизация' },
+    });
+    fireEvent.change(screen.getByLabelText('Ключевые навыки (через запятую)'), {
+      target: { value: 'Python, RAG' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Активировать профиль исполнителя' }));
+
+    // Transitions to ContractorWorkspace with restriction preserved
+    expect(await screen.findByLabelText('Кабинет исполнителя')).toBeInTheDocument();
+    expect(
+      screen.getByText('Ограничение по спору: переключение роли не снимает ограничения'),
+    ).toBeInTheDocument();
+
+    // Both profiles now exist -> instant switch back to CustomerBusinessWorkspace
+    fireEvent.click(screen.getByRole('button', { name: 'Заказчик' }));
+    expect(await screen.findByRole('heading', { name: 'АО «ЛогистикПром»' })).toBeInTheDocument();
   });
 });

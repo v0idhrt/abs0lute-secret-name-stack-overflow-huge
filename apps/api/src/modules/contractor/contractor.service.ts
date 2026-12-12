@@ -5,6 +5,10 @@ import { recordDomainEvent } from '@api/core/metrics';
 import { objectStorage } from '@api/core/storage';
 import { findExecutorById, updateExecutorContacts } from '@api/modules/auth';
 import {
+  ensureOrganizationForContractorProfile,
+  syncOrganizationDetails,
+} from '@api/modules/organizations';
+import {
   CASE_VERIFICATION_STATUS_LABELS,
   type ContractorFullProfile,
   type ContractorSummary,
@@ -18,6 +22,7 @@ import {
   type OwnReputationDetailResponse,
   type OwnReputationSourceItem,
   type ProposeDictionaryValueRequest,
+  parseRussianInn,
   type RelatedLegalEntitySummary,
   type SubmitContractorVerificationRequest,
   type UpdateContractorAvailabilityRequest,
@@ -64,7 +69,18 @@ export async function ownProfile(user: ExecutorUser) {
   const repo = getContractorRepository();
   const existing = await repo.byOwner(user.id);
   if (existing) return existing;
-  const profile = await repo.provision(draftProfile(randomUUID(), user.fullName, user));
+  const record = draftProfile(randomUUID(), user.fullName, user);
+  const organization = await ensureOrganizationForContractorProfile({
+    userId: user.id,
+    fullName: user.fullName,
+    phone: user.phone ?? null,
+    contractorProfileId: record.profile.id,
+    displayName: record.profile.displayName,
+    legalName: record.profile.legalProfile.legalName,
+    inn: record.profile.legalProfile.inn,
+  });
+  record.profile.organizationId = organization.id;
+  const profile = await repo.provision(record);
   recordDomainEvent('contractor', 'provision', 'ok');
   return profile;
 }
@@ -91,6 +107,11 @@ export async function updateBasic(user: ExecutorUser, input: UpdateContractorBas
           : `От ${input.minBudgetRub.toLocaleString('ru-RU')} ₽`;
     return p;
   });
+  if (profile.organizationId) {
+    await syncOrganizationDetails(profile.organizationId, {
+      displayName: profile.displayName,
+    });
+  }
   await emitMatchingInvalidation({
     trigger: 'ContractorProfileUpdated',
     contractorId: profile.id,
@@ -135,10 +156,31 @@ export function proposeValue(user: ExecutorUser, input: ProposeDictionaryValueRe
 }
 
 export async function updateLegal(user: ExecutorUser, input: UpdateContractorLegalProfileRequest) {
-  const profile = await editOwn(user, (p) => {
+  let profile = await editOwn(user, (p) => {
     setLegal(p, input, user.fullName);
     return p;
   });
+  if (profile.organizationId) {
+    await syncOrganizationDetails(profile.organizationId, {
+      displayName: profile.displayName,
+      legalName: profile.legalProfile.legalName,
+      inn: profile.legalProfile.inn,
+    });
+  } else {
+    const organization = await ensureOrganizationForContractorProfile({
+      userId: user.id,
+      fullName: user.fullName,
+      phone: user.phone ?? null,
+      contractorProfileId: profile.id,
+      displayName: profile.displayName,
+      legalName: profile.legalProfile.legalName,
+      inn: profile.legalProfile.inn,
+    });
+    profile = await getContractorRepository().edit(profile.id, ({ profile: p }) => {
+      p.organizationId = organization.id;
+      return p;
+    });
+  }
   await emitMatchingInvalidation({
     trigger: 'ContractorProfileUpdated',
     contractorId: profile.id,
@@ -559,4 +601,135 @@ export async function inspectDocument(
     presignedDownloadUrl: objectStorage.createPresignedDownloadUrl(key, 300),
     accessLogEntry,
   };
+}
+
+export interface EnsureContractorProfileForRoleActivationInput {
+  userId: string;
+  fullName: string;
+  phone?: string | null;
+  displayName: string;
+  specialization: string;
+  skills: string[];
+  bio?: string | null;
+  city?: string | null;
+  mentorReady?: boolean;
+  inn?: string | null;
+  preferredOrganizationId?: string | null;
+}
+
+/**
+ * FLOW 08 Section 2: provisions a contractor profile in the initial unverified FLOW 01 state
+ * (`verificationStatus: 'draft'`, never auto-approved) and links it to an Organization.
+ */
+export async function ensureContractorProfileForRoleActivation(
+  input: EnsureContractorProfileForRoleActivationInput,
+): Promise<ContractorFullProfile> {
+  const repo = getContractorRepository();
+  const trimmedInn = input.inn?.trim() || null;
+  const parsedInn = trimmedInn ? parseRussianInn(trimmedInn) : null;
+  if (parsedInn && !parsedInn.valid) {
+    throw new AppError('INVALID_INN', parsedInn.error ?? 'Некорректный ИНН', 400);
+  }
+
+  let profile = await repo.byOwner(input.userId);
+  if (!profile) {
+    const displayName = input.displayName.trim() || input.fullName.trim();
+    const record = draftProfile(randomUUID(), displayName);
+    const p = record.profile;
+    p.ownerUserId = input.userId;
+    p.headline = input.specialization.trim();
+    p.technologies = input.skills.map((skill) => skill.trim()).filter(Boolean);
+    p.shortDescription = input.bio?.trim() ?? '';
+    p.city = input.city?.trim() ?? '';
+    p.mentorReady = input.mentorReady ?? false;
+    p.verificationStatus = 'draft';
+
+    if (parsedInn?.valid) {
+      setLegal(
+        p,
+        {
+          legalStatus:
+            parsedInn.legalEntityType === 'legal_entity' ? 'legal_entity' : 'sole_proprietor',
+          inn: parsedInn.normalized,
+        },
+        input.fullName,
+      );
+    }
+
+    const organization = await ensureOrganizationForContractorProfile({
+      userId: input.userId,
+      fullName: input.fullName,
+      phone: input.phone ?? null,
+      contractorProfileId: p.id,
+      displayName: p.displayName,
+      legalName: p.legalProfile.legalName,
+      inn: p.legalProfile.inn ?? parsedInn?.normalized ?? null,
+      preferredOrganizationId: input.preferredOrganizationId ?? null,
+    });
+    p.organizationId = organization.id;
+    profile = await repo.provision(record);
+    recordDomainEvent('contractor', 'role_activation_provision', 'ok');
+    return profile;
+  }
+
+  const organization = await ensureOrganizationForContractorProfile({
+    userId: input.userId,
+    fullName: input.fullName,
+    phone: input.phone ?? null,
+    contractorProfileId: profile.id,
+    displayName: profile.displayName,
+    legalName: profile.legalProfile.legalName,
+    inn: profile.legalProfile.inn ?? parsedInn?.normalized ?? null,
+    preferredOrganizationId: input.preferredOrganizationId ?? profile.organizationId ?? null,
+  });
+
+  if (profile.organizationId !== organization.id) {
+    profile = await repo.edit(profile.id, ({ profile: p }) => {
+      p.organizationId = organization.id;
+      return p;
+    });
+  }
+
+  return profile;
+}
+
+/**
+ * FLOW 08 Section 2: checks whether the user's account carries an active restriction
+ * (suspended contractor admission or active blocking violation) that MUST persist across role switches.
+ */
+export async function getUserAccountRestrictionStatus(
+  userId: string,
+): Promise<{ hasActiveRestriction: boolean; summary: string | null }> {
+  const profile = await getContractorRepository().byOwner(userId);
+  if (!profile) {
+    return { hasActiveRestriction: false, summary: null };
+  }
+
+  if (profile.verificationStatus === 'suspended') {
+    const latestSuspend = [...profile.verificationDecisionHistory]
+      .reverse()
+      .find((record) => record.decision === 'suspended');
+    return {
+      hasActiveRestriction: true,
+      summary: latestSuspend?.comment || 'Допуск исполнителя приостановлен менеджером верификации',
+    };
+  }
+
+  const activeBlockingViolation = (profile.violations ?? []).find(
+    (violation) =>
+      !violation.revokedAt &&
+      violation.severity !== 'revoked' &&
+      (violation.severity === 'blocking_restriction' ||
+        violation.blocksNewInvitations ||
+        violation.blocksNewRecommendations),
+  );
+
+  if (activeBlockingViolation) {
+    return {
+      hasActiveRestriction: true,
+      summary: activeBlockingViolation.publicSummary,
+    };
+  }
+
+  return { hasActiveRestriction: false, summary: null };
 }

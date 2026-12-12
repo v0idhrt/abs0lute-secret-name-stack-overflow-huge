@@ -255,6 +255,7 @@ export function draftProfile(
   const profile: ContractorFullProfile = {
     id,
     ownerUserId: user?.id ?? null,
+    organizationId: null,
     displayName,
     headline: intro?.specialization ?? 'ИТ-специалист',
     organizationFormat: 'individual',

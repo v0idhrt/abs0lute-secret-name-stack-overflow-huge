@@ -220,6 +220,11 @@ function Reputation({ profile: p, token, onOpenProjects }: Props) {
   const [details, setDetails] = useState(false);
   const snapshot = p.reputationSnapshot ?? buildFallbackSnapshot(p);
   const transactional = snapshot.transactional;
+  const repeatSafeDealsCount = transactional.repeatSafeDealsCount ?? 0;
+  const antiFraudExcludedRepeatPositiveCount =
+    transactional.antiFraudExcludedRepeatPositiveCount ?? 0;
+  const showRepeatAntiFraudNote =
+    repeatSafeDealsCount > 0 || antiFraudExcludedRepeatPositiveCount > 0;
   return (
     <section className={panel} id="reputation" aria-label="Репутация">
       <h2>Репутация</h2>
@@ -264,6 +269,14 @@ function Reputation({ profile: p, token, onOpenProjects }: Props) {
             </ul>
           ) : (
             <p>{transactional.emptyHistoryLabel}</p>
+          )}
+          {showRepeatAntiFraudNote && (
+            <p className="mt-2 text-xs text-slate-300">
+              Повторных безопасных сделок — {repeatSafeDealsCount}
+              {antiFraudExcludedRepeatPositiveCount > 0 &&
+                ` (исключено из положительного зачёта: ${antiFraudExcludedRepeatPositiveCount})`}
+              . При расчёте репутации действуют правила антифрода FLOW 06.
+            </p>
           )}
         </div>
       </div>

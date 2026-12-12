@@ -404,10 +404,16 @@ export const ProjectDealSchema = z.object({
   sessionId: z.string().uuid(),
   businessProfileId: z.string().uuid(),
   customerUserId: z.string().uuid(),
+  customerOrganizationId: z.string().uuid().nullable().optional(),
   customerDisplayLabel: z.string(),
   contractorId: z.string(),
   contractorOwnerUserId: z.string().nullable(),
+  contractorOrganizationId: z.string().uuid().nullable().optional(),
   contractorName: z.string(),
+  sourceProjectId: z.string().uuid().nullable().optional(),
+  isRepeatCollaboration: z.boolean().optional(),
+  repeatCollaborationIndex: z.number().int().positive().optional(),
+  previousDealId: z.string().nullable().optional(),
   sourceOrderId: z.string().nullable(),
   sourceProposalId: z.string().nullable(),
   sourceBidId: z.string().nullable(),
@@ -460,6 +466,7 @@ export type ProjectDeal = z.infer<typeof ProjectDealSchema>;
 export const CreateProjectDealRequestSchema = z.object({
   sessionId: z.string().uuid(),
   contractorId: z.string().trim().min(1),
+  sourceProjectId: z.string().uuid().nullable().optional(),
   sourceOrderId: z.string().nullable().optional(),
   sourceProposalId: z.string().nullable().optional(),
   sourceBidId: z.string().nullable().optional(),
@@ -609,6 +616,29 @@ export const ListProjectDealsResponseSchema = z.object({
   deals: z.array(ProjectDealSchema),
 });
 export type ListProjectDealsResponse = z.infer<typeof ListProjectDealsResponseSchema>;
+
+export const FamiliarContractorHistorySummarySchema = z.object({
+  contractorId: z.string(),
+  contractorName: z.string(),
+  contractorOrganizationId: z.string().uuid().nullable(),
+  totalDealsCount: z.number().int().nonnegative(),
+  completedDealsCount: z.number().int().nonnegative(),
+  repeatDealsCount: z.number().int().nonnegative(),
+  lastProjectSessionId: z.string().uuid(),
+  lastProjectTitle: z.string(),
+  lastDealId: z.string(),
+  lastInteractionAt: z.string(),
+});
+export type FamiliarContractorHistorySummary = z.infer<
+  typeof FamiliarContractorHistorySummarySchema
+>;
+
+export const ListCooperationHistoryResponseSchema = z.object({
+  primaryDeals: z.array(ProjectDealSchema),
+  repeatDeals: z.array(ProjectDealSchema),
+  familiarContractors: z.array(FamiliarContractorHistorySummarySchema),
+});
+export type ListCooperationHistoryResponse = z.infer<typeof ListCooperationHistoryResponseSchema>;
 
 export const CuratorWorkspaceResponseSchema = z.object({
   deals: z.array(ProjectDealSchema),

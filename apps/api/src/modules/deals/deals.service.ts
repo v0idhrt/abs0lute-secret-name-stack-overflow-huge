@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
-import { getCustomerWorkspaceForDiagnostic } from '@api/modules/business-profile';
+import {
+  getCustomerWorkspaceForDiagnostic,
+  getCustomerWorkspaceSnapshotByUserId,
+} from '@api/modules/business-profile';
 import {
   findContractorFullProfileById,
   recordSafeDealAcceptedOnContractor,
   recordSafeDealPenaltyOnContractor,
   recordSafeDealVerifiedMetricsOnContractor,
 } from '@api/modules/contractor';
-import { getMyDiagnosticSession } from '@api/modules/diagnostic';
+import { findDiagnosticSessionTzInfo, getMyDiagnosticSession } from '@api/modules/diagnostic';
 import {
   findContractorSummaryById,
   findMarketplaceOrderBySessionId,
@@ -16,6 +19,11 @@ import {
   getContractorOwnerUserId,
   resolveExecutorContext,
 } from '@api/modules/matching';
+import {
+  assertNoCounterpartySelfDealing,
+  resolveCounterpartyIdentityForContractor,
+  resolveCounterpartyIdentityForCustomer,
+} from '@api/modules/organizations';
 import {
   ADDITIONAL_EXPENSES_STATE_LABELS,
   type AuthUser,
@@ -37,6 +45,7 @@ import {
   type DelayFaultParty,
   type DeliverDealWorkRequest,
   type ImplementationEffectState,
+  type ListCooperationHistoryResponse,
   type ListProjectDealsResponse,
   type MetricEvidenceItem,
   PROPOSAL_START_CONDITION_LABELS,
@@ -412,6 +421,41 @@ async function resolveContractorReference(contractorId: string): Promise<{
   };
 }
 
+function dealObligationUnitKey(deal: StoredProjectDeal): string {
+  return deal.obligationUnitId ?? deal.sourceCommercialProposalId ?? deal.id;
+}
+
+function isCancelledDeal(deal: StoredProjectDeal): boolean {
+  return deal.externalStatus === 'cancelled' || deal.safeDealStatus === 'cancelled';
+}
+
+function isSameCustomerDeal(
+  deal: StoredProjectDeal,
+  input: {
+    customerUserId: string;
+    businessProfileId: string;
+    customerOrganizationId: string | null;
+  },
+): boolean {
+  return (
+    (input.customerOrganizationId !== null &&
+      deal.customerOrganizationId === input.customerOrganizationId) ||
+    deal.businessProfileId === input.businessProfileId ||
+    deal.customerUserId === input.customerUserId
+  );
+}
+
+function isSameContractorDeal(
+  deal: StoredProjectDeal,
+  input: { contractorId: string; contractorOrganizationId: string | null },
+): boolean {
+  return (
+    (input.contractorOrganizationId !== null &&
+      deal.contractorOrganizationId === input.contractorOrganizationId) ||
+    deal.contractorId === input.contractorId
+  );
+}
+
 export async function listProjectDeals(
   user: AuthUser,
   query: { sessionId?: string },
@@ -445,6 +489,89 @@ export async function listProjectDeals(
   };
 }
 
+export async function listCooperationHistory(
+  user: AuthUser,
+): Promise<ListCooperationHistoryResponse> {
+  const deals = await getDealsRepository().listDeals();
+  let visible: StoredProjectDeal[];
+
+  if (user.role === 'customer') {
+    visible = deals.filter((deal) => deal.customerUserId === user.id);
+  } else if (user.role === 'executor') {
+    const executor = await resolveExecutorContext(user);
+    visible = deals.filter(
+      (deal) =>
+        deal.contractorOwnerUserId === user.id || deal.contractorId === executor.contractorId,
+    );
+  } else {
+    throw new AppError(
+      'FORBIDDEN_ROLE',
+      'История сотрудничества доступна заказчику или исполнителю',
+      403,
+    );
+  }
+
+  const sorted = [...visible].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const primaryDeals = sorted.filter((deal) => !deal.isRepeatCollaboration);
+  const repeatDeals = sorted.filter((deal) => Boolean(deal.isRepeatCollaboration));
+
+  const familiarContractorMap = new Map<
+    string,
+    {
+      contractorId: string;
+      contractorName: string;
+      contractorOrganizationId: string | null;
+      totalDealsCount: number;
+      completedDealsCount: number;
+      repeatDealsCount: number;
+      lastProjectSessionId: string;
+      lastProjectTitle: string;
+      lastDealId: string;
+      lastInteractionAt: string;
+    }
+  >();
+
+  for (const deal of user.role === 'customer' ? sorted : []) {
+    const existing = familiarContractorMap.get(deal.contractorId);
+    const completed = deal.acceptedAt !== null || deal.externalStatus === 'completed_externally';
+    if (!existing) {
+      familiarContractorMap.set(deal.contractorId, {
+        contractorId: deal.contractorId,
+        contractorName: deal.contractorName,
+        contractorOrganizationId: deal.contractorOrganizationId ?? null,
+        totalDealsCount: 1,
+        completedDealsCount: completed ? 1 : 0,
+        repeatDealsCount: deal.isRepeatCollaboration ? 1 : 0,
+        lastProjectSessionId: deal.sessionId,
+        lastProjectTitle: deal.projectTitle,
+        lastDealId: deal.id,
+        lastInteractionAt: deal.updatedAt,
+      });
+      continue;
+    }
+
+    existing.totalDealsCount += 1;
+    if (completed) existing.completedDealsCount += 1;
+    if (deal.isRepeatCollaboration) existing.repeatDealsCount += 1;
+    existing.contractorOrganizationId ??= deal.contractorOrganizationId ?? null;
+    if (deal.updatedAt > existing.lastInteractionAt) {
+      existing.lastInteractionAt = deal.updatedAt;
+      existing.lastProjectSessionId = deal.sessionId;
+      existing.lastProjectTitle = deal.projectTitle;
+      existing.lastDealId = deal.id;
+    }
+  }
+
+  recordDomainEvent('deals', 'list_cooperation_history', 'ok');
+  return {
+    primaryDeals: primaryDeals.map(toPublicDeal),
+    repeatDeals: repeatDeals.map(toPublicDeal),
+    familiarContractors: [...familiarContractorMap.values()].sort((left, right) =>
+      right.lastInteractionAt.localeCompare(left.lastInteractionAt),
+    ),
+  };
+}
+
 export async function createProjectDeal(
   authHeader: string | undefined,
   user: AuthUser,
@@ -452,6 +579,43 @@ export async function createProjectDeal(
 ): Promise<ProjectDeal> {
   const context = await buildDealCreationContext(authHeader, user, input);
   const contractor = await resolveContractorReference(input.contractorId);
+  const contractorProfile = await findContractorFullProfileById(input.contractorId);
+  const customerSnapshot = await getCustomerWorkspaceSnapshotByUserId(context.customerUserId);
+  const [customerIdentity, contractorIdentity, tzInfo] = await Promise.all([
+    resolveCounterpartyIdentityForCustomer({
+      userId: context.customerUserId,
+      businessProfileId: context.businessProfileId,
+      organizationId: customerSnapshot?.profile.organizationId ?? null,
+      inn: customerSnapshot?.profile.inn ?? null,
+    }),
+    resolveCounterpartyIdentityForContractor({
+      contractorId: input.contractorId,
+      ownerUserId: contractor.ownerUserId,
+      organizationId: contractorProfile?.organizationId ?? null,
+      inn: contractorProfile?.legalProfile.inn ?? null,
+    }),
+    findDiagnosticSessionTzInfo(input.sessionId),
+  ]);
+  await assertNoCounterpartySelfDealing({
+    customer: {
+      userId: context.customerUserId,
+      businessProfileId: context.businessProfileId,
+      organizationId: customerIdentity.organizationId ?? null,
+      inn: customerSnapshot?.profile.inn ?? null,
+    },
+    contractor: {
+      contractorId: input.contractorId,
+      ownerUserId: contractor.ownerUserId,
+      organizationId: contractorIdentity.organizationId ?? null,
+      inn: contractorProfile?.legalProfile.inn ?? null,
+    },
+  });
+
+  const customerOrganizationId = customerIdentity.organizationId ?? null;
+  const contractorOrganizationId = contractorIdentity.organizationId ?? null;
+  const sourceProjectId = input.sourceProjectId ?? tzInfo?.sourceProjectId ?? null;
+  const obligationUnitId = input.obligationUnitId ?? input.sourceCommercialProposalId ?? null;
+
   const now = nowIso();
   const creatorRole = user.role === 'customer' ? 'customer' : 'executor';
   const format: DealFormat = input.format;
@@ -467,21 +631,45 @@ export async function createProjectDeal(
   }));
 
   const dealId = `deal-${randomUUID()}`;
+  const resolvedObligationUnitId = obligationUnitId ?? dealId;
+  const priorDeals = (await getDealsRepository().listDeals()).filter(
+    (deal) =>
+      deal.id !== dealId &&
+      !isCancelledDeal(deal) &&
+      dealObligationUnitKey(deal) !== resolvedObligationUnitId &&
+      isSameCustomerDeal(deal, {
+        customerUserId: context.customerUserId,
+        businessProfileId: context.businessProfileId,
+        customerOrganizationId,
+      }) &&
+      isSameContractorDeal(deal, {
+        contractorId: input.contractorId,
+        contractorOrganizationId,
+      }),
+  );
+  const latestPriorDeal =
+    [...priorDeals].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0] ?? null;
   const baseDeal: StoredProjectDeal = {
     id: dealId,
     sessionId: input.sessionId,
     businessProfileId: context.businessProfileId,
     customerUserId: context.customerUserId,
+    customerOrganizationId,
     customerDisplayLabel: context.customerDisplayLabel,
     contractorId: input.contractorId,
     contractorOwnerUserId: contractor.ownerUserId,
+    contractorOrganizationId,
     contractorName: contractor.name,
+    sourceProjectId,
+    isRepeatCollaboration: priorDeals.length > 0,
+    repeatCollaborationIndex: priorDeals.length + 1,
+    previousDealId: latestPriorDeal?.id ?? null,
     sourceOrderId: input.sourceOrderId ?? null,
     sourceProposalId: input.sourceProposalId ?? null,
     sourceBidId: input.sourceBidId ?? null,
     sourceCommercialProposalId: input.sourceCommercialProposalId ?? null,
     sourceCommercialProposalVersion: input.sourceCommercialProposalVersion ?? null,
-    obligationUnitId: input.obligationUnitId ?? input.sourceCommercialProposalId ?? dealId,
+    obligationUnitId: resolvedObligationUnitId,
     threadId: input.threadId ?? null,
     projectTitle: context.projectTitle,
     recommendedApproach: context.recommendedApproach,
@@ -821,6 +1009,11 @@ function buildSafeDealAcceptedInput(
     contractorId: deal.contractorId,
     safeDealId: deal.id,
     obligationUnitId: dealObligationUnitId(deal),
+    counterpartyKey: deal.customerOrganizationId
+      ? `org:${deal.customerOrganizationId}`
+      : `profile:${deal.businessProfileId}`,
+    isRepeatCollaboration: Boolean(deal.isRepeatCollaboration),
+    sourceProjectId: deal.sourceProjectId ?? null,
     eventKey: `safe-deal-accepted:${deal.id}`,
     projectTitle: deal.projectTitle,
     clientName: deal.hidden.hideClientName ? null : deal.customerDisplayLabel,

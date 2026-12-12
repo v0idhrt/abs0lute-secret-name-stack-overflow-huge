@@ -34,12 +34,21 @@ export const ExecutorProfileSchema = z.object({
 });
 export type ExecutorProfile = z.infer<typeof ExecutorProfileSchema>;
 
+export const SwitchableAccountRoleSchema = z.enum(['customer', 'executor']);
+export type SwitchableAccountRole = z.infer<typeof SwitchableAccountRoleSchema>;
+
 const BaseUserFields = {
   id: z.string().uuid(),
   email: z.string().email(),
   phone: z.string().nullable().optional(),
   fullName: z.string().min(2).max(120),
   isDemo: z.boolean(),
+  availableRoles: z.array(SwitchableAccountRoleSchema).optional(),
+  hasCustomerProfile: z.boolean().optional(),
+  hasExecutorProfile: z.boolean().optional(),
+  activeOrganizationId: z.string().nullable().optional(),
+  hasActiveAccountRestriction: z.boolean().optional(),
+  accountRestrictionSummary: z.string().nullable().optional(),
   createdAt: z.string(),
 };
 
@@ -225,3 +234,34 @@ export const ExecutorPhoneVerifyResponseSchema = AuthSessionResponseSchema.exten
   reusedExistingAccount: z.boolean(),
 });
 export type ExecutorPhoneVerifyResponse = z.infer<typeof ExecutorPhoneVerifyResponseSchema>;
+
+/**
+ * FLOW 08 v2.0 — Role Switching & Initial Second-Profile Onboarding (Section 2).
+ */
+export const SwitchAccountRoleRequestSchema = z.object({
+  targetRole: SwitchableAccountRoleSchema,
+});
+export type SwitchAccountRoleRequest = z.infer<typeof SwitchAccountRoleRequestSchema>;
+
+export const ActivateCustomerRoleRequestSchema = z.object({
+  companyName: z.string().trim().min(2).max(120),
+  companyWebsite: z.string().trim().max(255).optional(),
+  businessDescription: z.string().trim().max(500).optional(),
+  position: z.string().trim().max(120).optional(),
+  industry: z.string().trim().max(120).optional(),
+  businessGoal: z.string().trim().max(500).optional(),
+  inn: z.string().trim().max(16).optional(),
+});
+export type ActivateCustomerRoleRequest = z.infer<typeof ActivateCustomerRoleRequestSchema>;
+
+export const ActivateExecutorRoleRequestSchema = z.object({
+  specialization: z.string().trim().min(2).max(120),
+  experienceLevel: ExperienceLevelSchema,
+  skills: z.array(z.string().trim().min(1).max(50)).min(1).max(20),
+  mentorReady: z.boolean().optional(),
+  bio: z.string().trim().max(500).optional(),
+  displayName: z.string().trim().min(2).max(160).optional(),
+  city: z.string().trim().min(2).max(120).optional(),
+  inn: z.string().trim().max(16).optional(),
+});
+export type ActivateExecutorRoleRequest = z.infer<typeof ActivateExecutorRoleRequestSchema>;

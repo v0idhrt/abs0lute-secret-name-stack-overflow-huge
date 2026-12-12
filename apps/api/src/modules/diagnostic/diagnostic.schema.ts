@@ -54,6 +54,13 @@ export const diagnosticSessions = pgTable(
       .$type<ProblemConfirmationProposal | null>()
       .default(null),
     result: jsonb('result').$type<DiagnosticFinalResult | null>().default(null),
+    sourceProjectId: uuid('source_project_id'),
+    preselectedContractorId: text('preselected_contractor_id'),
+    isFastTrack: boolean('is_fast_track').notNull().default(false),
+    usePreviousContext: boolean('use_previous_context').notNull().default(false),
+    fastTrackTitle: text('fast_track_title'),
+    substantialChangeDetected: boolean('substantial_change_detected').notNull().default(false),
+    substantialChangeReason: text('substantial_change_reason'),
     engineState: jsonb('engine_state').$type<DiagnosticEngineInternalState>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

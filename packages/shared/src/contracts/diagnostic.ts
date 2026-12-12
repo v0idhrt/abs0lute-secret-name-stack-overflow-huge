@@ -508,6 +508,13 @@ export const DiagnosticSessionSchema = z.object({
   deferredRequestIds: z.array(z.string().uuid()).optional(),
   ragRetrieval: DiagnosticRagRetrievalSchema.optional(),
   expertReview: ExpertReviewRecordSchema.nullable().optional(),
+  sourceProjectId: z.string().uuid().nullable().optional(),
+  preselectedContractorId: z.string().nullable().optional(),
+  isFastTrack: z.boolean().optional(),
+  usePreviousContext: z.boolean().optional(),
+  fastTrackTitle: z.string().nullable().optional(),
+  substantialChangeDetected: z.boolean().optional(),
+  substantialChangeReason: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -528,6 +535,10 @@ export const DiagnosticSessionSummarySchema = z.object({
   isAiNeeded: z.boolean().nullable(),
   ragCoverage: RagCoverageLevelSchema.optional(),
   expertReviewStatus: ExpertReviewStatusSchema.nullable().optional(),
+  sourceProjectId: z.string().uuid().nullable().optional(),
+  preselectedContractorId: z.string().nullable().optional(),
+  isFastTrack: z.boolean().optional(),
+  fastTrackTitle: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -604,3 +615,58 @@ export const ListDiagnosticSessionsResponseSchema = z.object({
   sessions: z.array(DiagnosticSessionSummarySchema),
 });
 export type ListDiagnosticSessionsResponse = z.infer<typeof ListDiagnosticSessionsResponseSchema>;
+
+/**
+ * FLOW 08 v2.0 — Repeat Collaboration (Fast-Track) Contracts (Section 1).
+ */
+export const FastTrackStartVariantSchema = z.enum([
+  'existing_approved_project',
+  'from_previous_project',
+  'new_project',
+]);
+export type FastTrackStartVariant = z.infer<typeof FastTrackStartVariantSchema>;
+
+export const FAST_TRACK_START_VARIANT_LABELS: Record<FastTrackStartVariant, string> = {
+  existing_approved_project: 'Выбрать существующий проект с утверждённым ТЗ',
+  from_previous_project: 'Создать проект на основе предыдущего',
+  new_project: 'Создать новый проект',
+};
+
+export const InheritedProjectContextSummarySchema = z.object({
+  sourceProjectId: z.string().uuid(),
+  sourceProjectTitle: z.string(),
+  businessContextInherited: z.boolean(),
+  inheritedSystems: z.array(z.string()),
+  inheritedTechnologies: z.array(z.string()),
+  inheritedMaterialDocumentIds: z.array(z.string().uuid()),
+});
+export type InheritedProjectContextSummary = z.infer<typeof InheritedProjectContextSummarySchema>;
+
+export const CreateFastTrackProjectRequestSchema = z.object({
+  contractorId: z.string().trim().min(1),
+  sourceProjectId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(3).max(200),
+  taskDescription: z.string().trim().min(10).max(4000),
+  documentIds: z.array(z.string().uuid()).max(10).optional(),
+  usePreviousContext: z.boolean().default(false),
+  uploadedTzText: z.string().trim().max(20000).optional(),
+  desiredTimeline: DesiredTimelineSchema.optional(),
+  definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
+  customerNote: z.string().trim().max(2000).optional(),
+});
+export type CreateFastTrackProjectRequest = z.infer<typeof CreateFastTrackProjectRequestSchema>;
+
+export const CreateFastTrackProjectResponseSchema = z.object({
+  session: DiagnosticSessionSchema,
+  requiresClarification: z.boolean(),
+  substantialChangeReason: z.string().nullable(),
+  inheritedContext: InheritedProjectContextSummarySchema.nullable(),
+});
+export type CreateFastTrackProjectResponse = z.infer<typeof CreateFastTrackProjectResponseSchema>;
+
+export const SubmitFastTrackClarificationRequestSchema = z.object({
+  clarificationAnswer: z.string().trim().min(3).max(2000),
+});
+export type SubmitFastTrackClarificationRequest = z.infer<
+  typeof SubmitFastTrackClarificationRequestSchema
+>;

@@ -388,7 +388,8 @@ function setup(routes: Record<string, unknown> = {}, account: ExecutorUser = use
     const handler = responses[path];
     if (handler === undefined)
       return Response.json({ error: { message: `Нет обработчика ${path}` } }, { status: 404 });
-    return Response.json(typeof handler === 'function' ? handler(body) : handler);
+    const result = typeof handler === 'function' ? handler(body) : handler;
+    return result instanceof Response ? result : Response.json(result);
   });
   render(
     <QueryClientProvider client={createQueryClient(false)}>
@@ -1109,5 +1110,155 @@ describe('Кабинет исполнителя', () => {
     expect(screen.getByText(/Демонстрационные синтетические данные/)).toBeInTheDocument();
     expect(within(detail).queryByText(/\/5/)).toBeNull();
     expect(within(detail).queryByText(/\/100/)).toBeNull();
+  });
+
+  it('отдельно отображает повторные сделки (FLOW 08), антифрод-пометку репутации, организацию и блокировку самоторговли', async () => {
+    const orgId = '66666666-6666-4666-8666-666666666666';
+    const snapshotWithRepeats = {
+      ...reputationSnapshot,
+      transactional: {
+        ...reputationSnapshot.transactional,
+        hasPlatformSafeDealHistory: true,
+        completedSafeDealsCount: 3,
+        repeatSafeDealsCount: 2,
+        antiFraudExcludedRepeatPositiveCount: 1,
+      },
+    };
+    const primaryDeal = {
+      id: 'deal-primary-1',
+      format: 'safe_deal',
+      projectTitle: 'Первичный пилот CRM',
+      customerDisplayLabel: 'ООО «Альфа»',
+      safeDealStatus: 'completed',
+      agreedCostRub: 300000,
+      agreedTimelineDays: 21,
+      expectedResultSummary: 'Запуск базовой CRM',
+      agreedTzSnapshot: spec,
+      offerVersions: [],
+      deadlineHistory: [],
+      metrics: [],
+      isRepeatCollaboration: false,
+    };
+    const repeatDeal = {
+      id: 'deal-repeat-2',
+      format: 'safe_deal',
+      projectTitle: 'Расширение CRM модулем аналитики',
+      customerDisplayLabel: 'ООО «Альфа»',
+      safeDealStatus: 'in_progress',
+      agreedCostRub: 450000,
+      agreedTimelineDays: 30,
+      expectedResultSummary: 'Аналитика воронки',
+      agreedTzSnapshot: spec,
+      offerVersions: [],
+      deadlineHistory: [],
+      metrics: [],
+      isRepeatCollaboration: true,
+      repeatCollaborationIndex: 3,
+      sourceProjectId: '77777777-7777-4777-8777-777777777777',
+    };
+
+    setup({
+      [me]: {
+        ...profile,
+        organizationId: orgId,
+        reputationSnapshot: snapshotWithRepeats,
+      },
+      [board]: { orders: [order], canSubmitBid: true, bidBlockedReason: null },
+      'POST /matching/marketplace/orders/order/bids': () =>
+        Response.json(
+          {
+            error: {
+              code: 'SELF_DEALING_FORBIDDEN',
+              message:
+                'Нельзя отправлять приглашения, откликаться или заключать сделки с собственным аккаунтом',
+            },
+          },
+          { status: 409 },
+        ),
+      [deals]: { deals: [primaryDeal, repeatDeal] },
+      'GET /deals/cooperation-history': {
+        primaryDeals: [primaryDeal],
+        repeatDeals: [repeatDeal],
+        familiarContractors: [],
+      },
+      'GET /organizations/me': {
+        activeOrganizationId: orgId,
+        items: [
+          {
+            organization: {
+              id: orgId,
+              displayName: 'Студия «Иван и команда»',
+              legalName: 'ООО «Иван и команда»',
+              inn: '7707083893',
+              createdByUserId: user.id,
+              customerProfileId: null,
+              contractorProfileId: profile.id,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+            membership: {
+              id: '88888888-8888-4888-8888-888888888888',
+              organizationId: orgId,
+              userId: user.id,
+              fullName: user.fullName,
+              phone: null,
+              role: 'owner',
+              status: 'active',
+              position: 'Руководитель',
+              joinedAt: '2026-01-01T00:00:00.000Z',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          },
+        ],
+      },
+    });
+
+    // 1. Self-dealing 409 error shown clearly on bid submission
+    await screen.findByText(order.title);
+    fill('Стоимость, ₽', '100000');
+    fill('Срок в днях', '14');
+    click('Отправить отклик');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Нельзя отправлять приглашения, откликаться или заключать сделки с собственным аккаунтом',
+    );
+    expect(screen.queryByText(/Отклик отправлен/)).toBeNull();
+
+    // 2. Separate primary & repeat deals sections in Projects
+    click('Мои проекты');
+    const primarySection = await screen.findByRole('region', { name: 'Основные сделки' });
+    const repeatSection = screen.getByRole('region', {
+      name: 'Повторные сделки (история повторного сотрудничества)',
+    });
+    expect(within(primarySection).getByText('Первичный пилот CRM')).toBeInTheDocument();
+    expect(within(primarySection).queryByText('Расширение CRM модулем аналитики')).toBeNull();
+    expect(within(repeatSection).getByText('Расширение CRM модулем аналитики')).toBeInTheDocument();
+    expect(within(repeatSection).getByText('Повторное сотрудничество #3')).toBeInTheDocument();
+    expect(
+      within(repeatSection).getByText('Создано на основе предыдущего проекта'),
+    ).toBeInTheDocument();
+
+    // 3. Repeat safe deals & FLOW 06 anti-fraud note in Profile
+    click('Профиль и портфолио');
+    const repSection = await screen.findByRole('region', { name: 'Репутация' });
+    expect(within(repSection).getByText(/Повторных безопасных сделок — 2/)).toBeInTheDocument();
+    expect(
+      within(repSection).getByText(/исключено из положительного зачёта: 1/),
+    ).toBeInTheDocument();
+    expect(
+      within(repSection).getByText(/При расчёте репутации действуют правила антифрода FLOW 06/),
+    ).toBeInTheDocument();
+
+    // 4. Read-only contractor organization section in Settings
+    click('Настройки');
+    const orgSection = await screen.findByRole('region', {
+      name: 'Организация профиля исполнителя',
+    });
+    expect(await within(orgSection).findByText('Студия «Иван и команда»')).toBeInTheDocument();
+    expect(within(orgSection).getByText(/роль: Владелец/)).toBeInTheDocument();
+    expect(
+      within(orgSection).getByText(
+        /Портфолио, верификация и репутация принадлежат профилю организации исполнителя/,
+      ),
+    ).toBeInTheDocument();
   });
 });

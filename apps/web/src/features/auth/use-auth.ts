@@ -1,8 +1,11 @@
 import type {
+  ActivateCustomerRoleRequest,
+  ActivateExecutorRoleRequest,
   ApiError,
   AuthSessionResponse,
   AuthUser,
   DemoAccountsResponse,
+  ListMyOrganizationsResponse,
   LoginRequest,
   RegisterCustomerRequest,
   RegisterExecutorRequest,
@@ -10,6 +13,7 @@ import type {
   SendCustomerPhoneCodeResponse,
   SendExecutorPhoneCodeRequest,
   SendExecutorPhoneCodeResponse,
+  SwitchAccountRoleRequest,
   VerifyCustomerPhoneCodeRequest,
   VerifyExecutorPhoneCodeRequest,
 } from '@app/shared';
@@ -25,19 +29,50 @@ import {
 
 const AUTH_ME_QUERY_KEY = ['auth', 'me'] as const;
 const DEMO_ACCOUNTS_QUERY_KEY = ['auth', 'demo-accounts'] as const;
+const MY_ORGANIZATIONS_QUERY_KEY = ['organizations', 'me'] as const;
 
-async function extractApiErrorMessage(response: Response): Promise<string> {
+export class AuthApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.name = 'AuthApiError';
+    this.code = code;
+    this.status = status;
+  }
+
+  get isRoleOnboardingRequired(): boolean {
+    return this.status === 409 && this.code === 'ROLE_PROFILE_ONBOARDING_REQUIRED';
+  }
+}
+
+export function isRoleOnboardingRequiredError(error: unknown): error is AuthApiError {
+  return error instanceof AuthApiError && error.isRoleOnboardingRequired;
+}
+
+async function extractApiError(response: Response): Promise<AuthApiError> {
   try {
     const body = (await response.json()) as Partial<ApiError> | null;
     const message = body?.error?.message;
+    const code = body?.error?.code;
     if (typeof message === 'string' && message.trim().length > 0) {
-      return message;
+      return new AuthApiError(
+        message,
+        typeof code === 'string' && code.trim().length > 0 ? code : 'REQUEST_FAILED',
+        response.status,
+      );
     }
   } catch {
     // Fallback to default message when response body is not JSON
   }
 
-  return 'Ошибка запроса';
+  return new AuthApiError('Ошибка запроса', 'REQUEST_FAILED', response.status);
+}
+
+async function extractApiErrorMessage(response: Response): Promise<string> {
+  const error = await extractApiError(response);
+  return error.message;
 }
 
 async function fetchDemoAccounts(): Promise<DemoAccountsResponse> {
@@ -104,6 +139,7 @@ export function useAuthSession() {
   const logout = useCallback(() => {
     clearStoredAuthToken();
     queryClient.removeQueries({ queryKey: AUTH_ME_QUERY_KEY });
+    queryClient.removeQueries({ queryKey: MY_ORGANIZATIONS_QUERY_KEY });
   }, [queryClient]);
 
   return {
@@ -251,5 +287,103 @@ export function useVerifyExecutorPhoneCode() {
       throw new Error(await extractApiErrorMessage(response));
     }
     return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+function useRoleTransitionMutation<TInput>(
+  mutationFn: (input: TInput) => Promise<AuthSessionResponse>,
+) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn,
+    onSuccess: (session) => {
+      setStoredAuthToken(session.token);
+      queryClient.setQueryData([...AUTH_ME_QUERY_KEY, session.token], session.user);
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          !(
+            query.queryKey[0] === AUTH_ME_QUERY_KEY[0] &&
+            query.queryKey[1] === AUTH_ME_QUERY_KEY[1] &&
+            query.queryKey[2] === session.token
+          ),
+      });
+    },
+  });
+}
+
+export function useSwitchAccountRole(token: string) {
+  return useRoleTransitionMutation<SwitchAccountRoleRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth['switch-role'].$post(
+      { json: input },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    if (!response.ok) {
+      throw await extractApiError(response);
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+export function useActivateCustomerRole(token: string) {
+  return useRoleTransitionMutation<ActivateCustomerRoleRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth['activate-role'].customer.$post(
+      { json: input },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    if (!response.ok) {
+      throw await extractApiError(response);
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+export function useActivateExecutorRole(token: string) {
+  return useRoleTransitionMutation<ActivateExecutorRoleRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth['activate-role'].executor.$post(
+      { json: input },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+    if (!response.ok) {
+      throw await extractApiError(response);
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+export function useMyOrganizations(token: string | null) {
+  return useQuery({
+    queryKey: [...MY_ORGANIZATIONS_QUERY_KEY, token],
+    queryFn: async (): Promise<ListMyOrganizationsResponse> => {
+      if (!token) {
+        throw new Error('Требуется авторизация');
+      }
+      const response = await apiClient.api.v1.organizations.me.$get(
+        {},
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      );
+      if (!response.ok) {
+        throw await extractApiError(response);
+      }
+      return (await response.json()) as ListMyOrganizationsResponse;
+    },
+    enabled: token !== null && token.length > 0,
+    retry: false,
   });
 }

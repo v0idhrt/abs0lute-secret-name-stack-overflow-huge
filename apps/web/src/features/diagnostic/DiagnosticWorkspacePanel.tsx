@@ -21,12 +21,19 @@ import {
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { formatFileSize } from '@/features/customer-onboarding';
 import { CustomerExpertSupportSection, useProjectExpertRequests } from '@/features/expert-support';
+import {
+  describeFastTrackError,
+  useLaunchFastTrackCollaboration,
+  useSubmitFastTrackClarification,
+} from '@/features/fast-track';
 import { ProjectMatchingWorkspace } from '@/features/project-matching';
 import { MixedPains, RagPrecedents } from './DiagnosticPipeline';
 import { DiagnosticQuestionInput } from './DiagnosticQuestionInput';
 import { DiagnosticStage6Confirmation } from './DiagnosticStage6Confirmation';
 import { DiagnosticStage7TechnicalSpec } from './DiagnosticStage7TechnicalSpec';
 import {
+  isFastTrackClarificationSession,
+  isFastTrackReadyForLaunch,
   useDiagnosticApproval,
   useDiagnosticSession,
   useDiagnosticSessions,
@@ -70,6 +77,70 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Произошла ошибка диагностики';
 }
 
+function FastTrackClarificationCard({
+  token,
+  session,
+}: {
+  token: string;
+  session: DiagnosticSession;
+}) {
+  const [answer, setAnswer] = useState('');
+  const clarify = useSubmitFastTrackClarification(token, session.id);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    try {
+      await clarify.mutateAsync({ clarificationAnswer: answer.trim() });
+    } catch {
+      // The mutation error is rendered below.
+    }
+  };
+
+  return (
+    <form
+      aria-label="Точечное уточнение Fast-Track проекта"
+      className="space-y-3 rounded-md border border-slate-600 bg-slate-950/70 p-3.5 text-sm"
+      onSubmit={(event) => void handleSubmit(event)}
+    >
+      <h4 className="font-medium text-slate-100">Fast-Track: точечное уточнение задачи</h4>
+      {session.substantialChangeReason && (
+        <p className="rounded border border-slate-700 bg-slate-900/70 p-2 text-xs text-slate-300">
+          {session.substantialChangeReason}
+        </p>
+      )}
+      <p className="text-xs text-slate-200">
+        {session.currentQuestion?.title ??
+          'Опишите, что именно изменилось по сравнению с прошлым проектом.'}
+      </p>
+      <label className={LABEL_CLASS}>
+        Ответ на уточняющий вопрос
+        <textarea
+          className={INPUT_CLASS}
+          name="fastTrackClarificationAnswer"
+          rows={3}
+          required
+          minLength={3}
+          maxLength={2000}
+          value={answer}
+          onChange={(event) => setAnswer(event.target.value)}
+        />
+      </label>
+      {clarify.error && (
+        <p role="alert" className="rounded border border-slate-500 bg-slate-900 p-2 text-xs">
+          {describeFastTrackError(clarify.error)}
+        </p>
+      )}
+      <button
+        type="submit"
+        disabled={clarify.isPending}
+        className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {clarify.isPending ? 'Формируем ТЗ…' : 'Отправить уточнение и сформировать ТЗ'}
+      </button>
+    </form>
+  );
+}
+
 interface ActiveSessionViewProps {
   token: string;
   session: DiagnosticSession;
@@ -91,9 +162,12 @@ function ActiveSessionView({
 }: ActiveSessionViewProps) {
   const approval = useDiagnosticApproval(token, session);
   const expertRequestsQuery = useProjectExpertRequests(token, session.id);
+  const fastTrackLaunch = useLaunchFastTrackCollaboration(token, session.id);
   const [expertOriginStage, setExpertOriginStage] = useState<ExpertRequestOriginStage | null>(null);
   const sufficiencyPercent = Math.round(session.sufficiencyScore * 100);
   const approved = session.result?.technicalSpec?.approvedAt;
+  const isFastTrack = session.isFastTrack === true;
+  const showFastTrackClarification = isFastTrackClarificationSession(session);
   const activeExpertRequest = expertRequestsQuery.data?.activeRequest ?? null;
   const showExpertSupport = expertOriginStage !== null;
   const showMatchingTab = approval.showMatching && !showExpertSupport;
@@ -124,6 +198,29 @@ function ActiveSessionView({
 
   return (
     <div className="space-y-4">
+      {isFastTrack && (
+        <section
+          aria-label="Fast-Track проект"
+          className="space-y-1 rounded-md border border-slate-600 bg-slate-900/70 p-3 text-xs text-slate-200"
+        >
+          <p className="font-medium text-slate-100">Fast-Track проект</p>
+          {session.preselectedContractorId && (
+            <p>
+              Предвыбранный исполнитель:{' '}
+              <span className="font-mono">{session.preselectedContractorId}</span>
+            </p>
+          )}
+          {session.sourceProjectId && (
+            <p>
+              На основе предыдущего проекта:{' '}
+              <span className="font-mono">{session.sourceProjectId}</span>
+            </p>
+          )}
+          {session.usePreviousContext && (
+            <p>Использован бизнес-контекст прошлого проекта (старые цены и сроки не перенесены).</p>
+          )}
+        </section>
+      )}
       {session.status === 'completed' && session.result && (
         <nav aria-label="Разделы проекта" className="flex flex-wrap gap-2 text-sm">
           {approved && (
@@ -160,6 +257,44 @@ function ActiveSessionView({
             {expertTabLabel}
           </button>
         </nav>
+      )}
+
+      {isFastTrackReadyForLaunch(session) && (
+        <section
+          aria-label="Согласование с выбранным исполнителем"
+          className="space-y-2 rounded-md border border-slate-600 bg-slate-950/70 p-3 text-xs text-slate-200"
+        >
+          <p>
+            ТЗ утверждено. Предвыбранный исполнитель:{' '}
+            <span className="font-mono">{session.preselectedContractorId}</span>
+          </p>
+          {fastTrackLaunch.isSuccess ? (
+            <p role="status">
+              Предложение отправлено. Переговорный тред FLOW 02:{' '}
+              <span className="font-mono">{fastTrackLaunch.data?.threadId}</span>
+            </p>
+          ) : (
+            <button
+              type="button"
+              disabled={fastTrackLaunch.isPending}
+              className="rounded border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+              onClick={() =>
+                fastTrackLaunch.mutate({
+                  contractorId: session.preselectedContractorId ?? undefined,
+                })
+              }
+            >
+              {fastTrackLaunch.isPending
+                ? 'Отправляем предложение…'
+                : 'Перейти к согласованию с выбранным исполнителем (FLOW 02)'}
+            </button>
+          )}
+          {fastTrackLaunch.error && (
+            <p role="alert" className="rounded border border-slate-500 bg-slate-900 p-2">
+              {describeFastTrackError(fastTrackLaunch.error)}
+            </p>
+          )}
+        </section>
       )}
 
       {showExpertSupport && expertOriginStage && (
@@ -278,7 +413,11 @@ function ActiveSessionView({
             )}
 
           {/* Stage A: Adaptive Questioning */}
+          {showFastTrackClarification && (
+            <FastTrackClarificationCard token={token} session={session} />
+          )}
           {session.currentQuestion &&
+            !showFastTrackClarification &&
             !session.prepopulatedSlotKeys.includes(session.currentQuestion.slotKey) && (
               <DiagnosticQuestionInput
                 key={session.currentQuestion.id}
@@ -747,6 +886,11 @@ export function DiagnosticWorkspacePanel(props: DiagnosticWorkspacePanelProps) {
                       {summary.recommendedApproach && (
                         <span className="rounded border border-slate-600 bg-slate-900 px-2 py-0.5 text-slate-200">
                           {SOLUTION_APPROACH_LABELS[summary.recommendedApproach]}
+                        </span>
+                      )}
+                      {summary.isFastTrack && (
+                        <span className="rounded border border-slate-400 bg-slate-900 px-2 py-0.5 font-medium text-slate-100">
+                          Fast-Track
                         </span>
                       )}
                     </div>

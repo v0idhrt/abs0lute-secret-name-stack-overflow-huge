@@ -185,6 +185,10 @@ export async function recordSafeDealAcceptedOnContractor(
     upsertObligation(profile, {
       obligationUnitId,
       dealIds: unique([...(existingObligation?.dealIds ?? []), input.safeDealId]),
+      counterpartyKey: input.counterpartyKey ?? existingObligation?.counterpartyKey ?? null,
+      isRepeatCollaboration:
+        input.isRepeatCollaboration ?? existingObligation?.isRepeatCollaboration ?? false,
+      sourceProjectId: input.sourceProjectId ?? existingObligation?.sourceProjectId ?? null,
       isCompletedSafeDeal: true,
       acceptanceApplicable: true,
       workAccepted: true,

@@ -13,6 +13,7 @@ import { dealsRoutes } from './modules/deals';
 import { diagnosticRoutes } from './modules/diagnostic';
 import { expertRoutes } from './modules/expert';
 import { matchingRoutes } from './modules/matching';
+import { organizationsRoutes } from './modules/organizations';
 import { systemRoutes } from './modules/system';
 
 export function createApp() {
@@ -36,6 +37,7 @@ export function createApp() {
   const routes = base
     .route('/api/v1/system', systemRoutes)
     .route('/api/v1/auth', authRoutes)
+    .route('/api/v1/organizations', organizationsRoutes)
     .route('/api/v1/business-profile', businessProfileRoutes)
     .route('/api/v1/diagnostic', diagnosticRoutes)
     .route('/api/v1/expert', expertRoutes)

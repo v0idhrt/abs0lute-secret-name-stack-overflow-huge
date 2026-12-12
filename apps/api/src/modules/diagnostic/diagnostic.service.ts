@@ -12,20 +12,29 @@ import {
   syncDiagnosticOutcomeToBusinessProfile,
   validateSafePublicUrl,
 } from '@api/modules/business-profile';
+import { findContractorFullProfileById } from '@api/modules/contractor';
+import { assertNoCounterpartySelfDealing } from '@api/modules/organizations';
 import type {
   ApproveTechnicalSpecRequest,
   ConfirmDiagnosticProblemRequest,
+  CreateFastTrackProjectRequest,
+  CreateFastTrackProjectResponse,
+  DesiredTimeline,
+  DiagnosticQuestion,
   DiagnosticSession,
   FocusMixedPainRequest,
+  InheritedProjectContextSummary,
   ListDiagnosticSessionsResponse,
   RequestExpertReviewInput,
   ResolveExpertReviewInput,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
+  SubmitFastTrackClarificationRequest,
+  TechnicalSpecification,
   UpdateDiagnosticConfirmationDraftRequest,
   UpdateDiagnosticCustomerNoteRequest,
 } from '@app/shared';
-import { SOLUTION_APPROACH_LABELS } from '@app/shared';
+import { DIAGNOSTIC_FUNCTION_L0_LABELS, SOLUTION_APPROACH_LABELS } from '@app/shared';
 import {
   buildDiagnosticRequestSyncSummary,
   buildVersionedSpecification,
@@ -743,6 +752,9 @@ export interface DiagnosticSessionTzInfo {
   projectTitle: string;
   tzVersion: number;
   approvedAt: string | null;
+  sourceProjectId: string | null;
+  preselectedContractorId: string | null;
+  isFastTrack: boolean;
 }
 
 export async function findDiagnosticSessionTzInfo(
@@ -764,5 +776,475 @@ export async function findDiagnosticSessionTzInfo(
       'Проект автоматизации',
     tzVersion,
     approvedAt: spec?.approvedAt ?? null,
+    sourceProjectId: session.sourceProjectId ?? null,
+    preselectedContractorId: session.preselectedContractorId ?? null,
+    isFastTrack: session.isFastTrack ?? false,
   };
+}
+
+type DiagnosticWorkspaceProfile = Awaited<
+  ReturnType<typeof getCustomerWorkspaceForDiagnostic>
+>['workspace']['profile'];
+
+const FAST_TRACK_CLARIFICATION_QUESTION_ID = 'fast_track_substantial_clarification';
+
+function hasExplicitTargetOrVolume(text: string): boolean {
+  return /(целев|результат|сократ|снизить|уменьш|увелич|ускор|%|₽|руб|в\s+(неделю|месяц|день|час)|заявок|документов|операций|сотрудник|интеграц|внедр|автоматизир)/i.test(
+    text,
+  );
+}
+
+function derivePreviousTechnologies(session: StoredDiagnosticSession): string[] {
+  const technologies = session.facts
+    .filter((fact) => /технолог|систем/i.test(`${fact.key} ${fact.label}`))
+    .flatMap((fact) => fact.value.split(/[,;]/))
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return Array.from(new Set(technologies));
+}
+
+function buildInheritedContext(
+  sourceSession: StoredDiagnosticSession,
+  systems: ReadonlyArray<{ name: string }>,
+): InheritedProjectContextSummary {
+  const spec = sourceSession.result?.technicalSpec ?? null;
+  return {
+    sourceProjectId: sourceSession.id,
+    sourceProjectTitle:
+      spec?.title ??
+      sourceSession.fastTrackTitle ??
+      sourceSession.result?.taskCard.confirmedProblem.slice(0, 120) ??
+      sourceSession.rawQuery.slice(0, 120),
+    businessContextInherited: true,
+    inheritedSystems: systems.map((system) => system.name),
+    inheritedTechnologies: derivePreviousTechnologies(sourceSession),
+    inheritedMaterialDocumentIds: [...sourceSession.attachedDocumentIds],
+  };
+}
+
+function buildFastTrackChangeReason(
+  newL0Label: string,
+  originalL0Label: string,
+  newApproachLabel: string | null,
+  originalApproachLabel: string | null,
+): string {
+  const parts: string[] = [];
+  if (newL0Label !== originalL0Label) {
+    parts.push(`новая задача относится к контуру «${newL0Label}» вместо «${originalL0Label}»`);
+  }
+  if (newApproachLabel && originalApproachLabel && newApproachLabel !== originalApproachLabel) {
+    parts.push(
+      `изменяется рекомендуемый класс решения: «${newApproachLabel}» вместо «${originalApproachLabel}»`,
+    );
+  }
+  return `Задача существенно отличается от исходного проекта: ${parts.join('; ')}. Уточните целевой результат, объём работ и ожидаемый эффект, чтобы сформировать корректное ТЗ.`;
+}
+
+function buildFastTrackClarificationQuestion(
+  reason: string,
+  scenarioId: string,
+): DiagnosticQuestion {
+  return {
+    id: FAST_TRACK_CLARIFICATION_QUESTION_ID,
+    slotKey: FAST_TRACK_CLARIFICATION_QUESTION_ID,
+    scenarioId,
+    moduleId: null,
+    title:
+      'Опишите, что именно изменилось по сравнению с прошлым проектом: целевой результат, объём и ожидаемый эффект новой задачи.',
+    rationale: reason,
+    answerFormat: 'free_text',
+    options: [],
+    numberConfig: null,
+    allowSkip: false,
+    phase: 'enrichment',
+  };
+}
+
+function applyFastTrackSpecification(input: {
+  spec: TechnicalSpecification;
+  title: string;
+  uploadedTzText?: string;
+  inheritedContext: InheritedProjectContextSummary | null;
+  desiredTimeline: DesiredTimeline;
+  definedBudgetRub: number | null;
+}): TechnicalSpecification {
+  const timelineSection = input.spec.sections.find((section) => section.id === 'timeline_budget');
+  const sections = input.spec.sections
+    .filter((section) => section.id !== 'timeline_budget')
+    .map((section) => ({ ...section }));
+
+  if (input.uploadedTzText) {
+    sections.push({
+      id: 'uploaded_tz',
+      title: 'Загруженное ТЗ заказчика',
+      content: input.uploadedTzText.trim(),
+    });
+  }
+
+  if (input.inheritedContext) {
+    const inheritedLines = [
+      input.inheritedContext.inheritedSystems.length > 0
+        ? `Системы из прошлого проекта: ${input.inheritedContext.inheritedSystems.join(', ')}.`
+        : null,
+      input.inheritedContext.inheritedTechnologies.length > 0
+        ? `Технологии из прошлого проекта: ${input.inheritedContext.inheritedTechnologies.join(', ')}.`
+        : null,
+    ].filter((line): line is string => Boolean(line));
+    if (inheritedLines.length > 0) {
+      sections.push({
+        id: 'inherited_context',
+        title: 'Контекст прошлого проекта',
+        content: inheritedLines.join(' '),
+      });
+    }
+  }
+
+  if (timelineSection) {
+    sections.push({ ...timelineSection });
+  }
+
+  return {
+    ...input.spec,
+    title: input.title,
+    approvedAt: null,
+    desiredTimeline: input.desiredTimeline,
+    definedBudgetRub: input.definedBudgetRub,
+    sections,
+  };
+}
+
+async function completeFastTrackSnapshot(input: {
+  snapshot: Awaited<ReturnType<typeof initializeDiagnosticSession>>;
+  rawQuery: string;
+  profile: DiagnosticWorkspaceProfile;
+  desiredTimeline?: DesiredTimeline;
+  definedBudgetRub?: number | null;
+  customerNote?: string;
+}): Promise<Awaited<ReturnType<typeof processDiagnosticConfirmation>>> {
+  const current =
+    input.snapshot.status === 'awaiting_confirmation'
+      ? input.snapshot
+      : {
+          ...input.snapshot,
+          status: 'awaiting_confirmation' as const,
+          currentQuestion: null,
+        };
+  return processDiagnosticConfirmation({
+    current,
+    requestType: 'knows_problem',
+    rawQuery: input.rawQuery,
+    profile: input.profile,
+    decision: 'confirm',
+    desiredTimeline: input.desiredTimeline,
+    definedBudgetRub: input.definedBudgetRub,
+    customerNote: input.customerNote,
+    turnsCount: 0,
+  });
+}
+
+function assertContractorAdmitted(
+  contractor: NonNullable<Awaited<ReturnType<typeof findContractorFullProfileById>>>,
+): void {
+  if (contractor.verificationStatus !== 'approved') {
+    throw new AppError('CONTRACTOR_NOT_ELIGIBLE', 'Допуск исполнителя не подтверждён', 409);
+  }
+  const hasBlockingRestriction =
+    contractor.reputationSnapshot?.transactional.hasActiveBlockingRestriction === true ||
+    (contractor.violations ?? []).some(
+      (violation) =>
+        !violation.revokedAt &&
+        (violation.severity === 'blocking_restriction' || violation.blocksNewInvitations),
+    );
+  if (hasBlockingRestriction) {
+    throw new AppError(
+      'CONTRACTOR_RESTRICTED',
+      'У исполнителя действует блокирующее ограничение на новые приглашения и сделки',
+      409,
+    );
+  }
+}
+
+export async function createMyFastTrackProject(
+  authHeader: string | undefined,
+  input: CreateFastTrackProjectRequest,
+): Promise<CreateFastTrackProjectResponse> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+
+  const contractor = await findContractorFullProfileById(input.contractorId);
+  if (!contractor) {
+    throw new AppError('CONTRACTOR_NOT_FOUND', 'Исполнитель не найден', 404);
+  }
+  assertContractorAdmitted(contractor);
+  await assertNoCounterpartySelfDealing({
+    customer: {
+      userId: user.id,
+      businessProfileId: workspace.profile.id,
+      organizationId: workspace.profile.organizationId ?? null,
+      inn: workspace.profile.inn,
+    },
+    contractor: {
+      contractorId: contractor.id,
+      ownerUserId: contractor.ownerUserId ?? null,
+      organizationId: contractor.organizationId ?? null,
+      inn: contractor.legalProfile.inn,
+    },
+  });
+
+  let sourceSession: StoredDiagnosticSession | null = null;
+  if (input.sourceProjectId) {
+    sourceSession = await getOwnedSessionOrThrow(workspace.profile.id, input.sourceProjectId);
+  }
+
+  const usePreviousContext = input.usePreviousContext === true && sourceSession !== null;
+  const inheritedDocumentIds =
+    usePreviousContext && sourceSession ? sourceSession.attachedDocumentIds : [];
+  const mergedDocumentIds = Array.from(
+    new Set([...(input.documentIds ?? []), ...inheritedDocumentIds]),
+  );
+  const attachedDocuments = await resolveSelectedProfileDocuments(user.id, mergedDocumentIds);
+
+  const rawQuery = `${input.title}. ${input.taskDescription}`;
+  const snapshot = await initializeDiagnosticSession({
+    profile: workspace.profile,
+    systems: workspace.systems,
+    documents: attachedDocuments,
+    requestType: 'knows_problem',
+    rawQuery,
+    websiteUrl: workspace.profile.website,
+    ragRetrieval: await retrieveCases(rawQuery),
+  });
+
+  const completed = await completeFastTrackSnapshot({
+    snapshot,
+    rawQuery,
+    profile: workspace.profile,
+    desiredTimeline: input.desiredTimeline,
+    definedBudgetRub: input.definedBudgetRub,
+    customerNote: input.customerNote,
+  });
+
+  const inheritedContext =
+    usePreviousContext && sourceSession
+      ? buildInheritedContext(sourceSession, workspace.systems)
+      : null;
+
+  const originalApproach =
+    sourceSession?.result?.aiAssessment.recommendedApproach ??
+    sourceSession?.problemProposal?.proposedSolution ??
+    null;
+  const newApproach = completed.result?.aiAssessment.recommendedApproach ?? null;
+  const functionChanged =
+    sourceSession !== null &&
+    completed.classification.businessFunctionL0 !== sourceSession.classification.businessFunctionL0;
+  const approachChanged =
+    sourceSession !== null && originalApproach !== null && newApproach !== originalApproach;
+  const requiresClarification =
+    Boolean(sourceSession) &&
+    !input.uploadedTzText &&
+    (functionChanged || approachChanged) &&
+    input.taskDescription.trim().length < 220 &&
+    !hasExplicitTargetOrVolume(`${input.title} ${input.taskDescription}`);
+
+  const substantialChangeReason =
+    requiresClarification && sourceSession
+      ? buildFastTrackChangeReason(
+          DIAGNOSTIC_FUNCTION_L0_LABELS[completed.classification.businessFunctionL0],
+          DIAGNOSTIC_FUNCTION_L0_LABELS[sourceSession.classification.businessFunctionL0],
+          newApproach ? SOLUTION_APPROACH_LABELS[newApproach] : null,
+          originalApproach ? SOLUTION_APPROACH_LABELS[originalApproach] : null,
+        )
+      : null;
+
+  const businessRequest = await ensureDiagnosticBusinessRequest({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    requestType: 'knows_problem',
+    rawQuery,
+  });
+
+  const completedResult = completed.result;
+  if (!completedResult) {
+    throw new Error('Fast-Track diagnostic completion is missing final result');
+  }
+  const technicalSpec = applyFastTrackSpecification({
+    spec:
+      completedResult.technicalSpec ??
+      buildVersionedSpecification(workspace.profile, completed.engineState, completedResult),
+    title: input.title,
+    uploadedTzText: input.uploadedTzText,
+    inheritedContext,
+    desiredTimeline: input.desiredTimeline ?? '1_2_months',
+    definedBudgetRub: input.definedBudgetRub ?? null,
+  });
+  const result = { ...completedResult, technicalSpec };
+
+  const repository = getDiagnosticRepository();
+  const created = await repository.createSession({
+    businessProfileId: workspace.profile.id,
+    businessRequestId: businessRequest.id,
+    createdByUserId: user.id,
+    kbVersion: snapshot.kbVersion,
+    requestType: 'knows_problem',
+    rawQuery,
+    websiteUrl: workspace.profile.website,
+    attachedDocumentIds: attachedDocuments.map((document) => document.id),
+    status: requiresClarification ? 'questioning' : 'completed',
+    sufficiencyScore: requiresClarification ? Math.min(completed.sufficiencyScore, 0.82) : 1,
+    prepopulatedSlotKeys: snapshot.prepopulatedSlotKeys,
+    classification: completed.classification,
+    activeScenarios: snapshot.activeScenarios,
+    symptoms: completed.symptoms,
+    facts: completed.facts,
+    hypotheses: completed.hypotheses,
+    currentQuestion: requiresClarification
+      ? buildFastTrackClarificationQuestion(
+          substantialChangeReason ?? 'Требуется уточнение новой задачи',
+          completed.engineState.primaryScenarioId,
+        )
+      : null,
+    problemProposal: completed.problemProposal,
+    result: requiresClarification ? null : result,
+    sourceProjectId: input.sourceProjectId ?? null,
+    preselectedContractorId: input.contractorId,
+    isFastTrack: true,
+    usePreviousContext,
+    fastTrackTitle: input.title,
+    substantialChangeDetected: requiresClarification,
+    substantialChangeReason,
+    engineState: completed.engineState,
+  });
+
+  await syncDiagnosticOutcomeToBusinessProfile({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    businessRequestId: businessRequest.id,
+    actionType: 'diagnostic_completed',
+    summary: requiresClarification
+      ? `Fast-Track проект «${input.title}» требует уточнения существенного изменения задачи`
+      : `Fast-Track проект «${input.title}» сформирован по контексту повторного сотрудничества`,
+    payload: {
+      sessionId: created.id,
+      isFastTrack: true,
+      requiresClarification,
+      sourceProjectId: input.sourceProjectId ?? null,
+      contractorId: input.contractorId,
+    },
+    requestPatch: requiresClarification ? undefined : { status: 'solution_matched' },
+  });
+
+  recordDomainEvent(
+    'diagnostic',
+    'fast_track_created',
+    requiresClarification ? 'clarification_needed' : 'tz_draft_ready',
+  );
+
+  return {
+    session: toPublicDiagnosticSession(created),
+    requiresClarification,
+    substantialChangeReason,
+    inheritedContext,
+  };
+}
+
+export async function submitMyFastTrackClarification(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: SubmitFastTrackClarificationRequest,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  if (!session.isFastTrack) {
+    throw new AppError('INVALID_SESSION_STATE', 'Сессия не является Fast-Track проектом', 409);
+  }
+  if (session.status !== 'questioning') {
+    throw new AppError(
+      'INVALID_SESSION_STATE',
+      'Уточнение доступно только для Fast-Track сессии в статусе вопроса',
+      409,
+    );
+  }
+
+  const question = session.currentQuestion;
+  const rawQuery = `${session.rawQuery}\nУточнение: ${input.clarificationAnswer}`;
+  await getDiagnosticRepository().appendTurn({
+    sessionId: session.id,
+    stepNumber: session.turns.length + 1,
+    question:
+      question ??
+      buildFastTrackClarificationQuestion(
+        session.substantialChangeReason ?? 'Требуется уточнение новой задачи',
+        session.engineState.primaryScenarioId,
+      ),
+    answerDisplay: input.clarificationAnswer,
+    answeredFormat: 'free_text',
+    skipped: false,
+    attachedDocumentIds: [],
+    rawAnswerPayload: { clarificationAnswer: input.clarificationAnswer },
+  });
+
+  const completed = await completeFastTrackSnapshot({
+    snapshot: {
+      ...session,
+      status: 'awaiting_confirmation',
+      currentQuestion: null,
+    },
+    rawQuery,
+    profile: workspace.profile,
+    desiredTimeline: session.engineState.desiredTimeline,
+    definedBudgetRub: session.engineState.definedBudgetRub,
+    customerNote: session.engineState.customerNote ?? undefined,
+  });
+
+  const sourceSession = session.sourceProjectId
+    ? await getDiagnosticRepository().findSessionById(session.sourceProjectId)
+    : null;
+  const inheritedContext =
+    session.usePreviousContext && sourceSession
+      ? buildInheritedContext(sourceSession, workspace.systems)
+      : null;
+
+  const completedResult = completed.result;
+  if (!completedResult) {
+    throw new Error('Fast-Track clarification is missing final result');
+  }
+  const technicalSpec = applyFastTrackSpecification({
+    spec:
+      completedResult.technicalSpec ??
+      buildVersionedSpecification(workspace.profile, completed.engineState, completedResult),
+    title: session.fastTrackTitle ?? session.rawQuery.slice(0, 120),
+    inheritedContext,
+    desiredTimeline: session.engineState.desiredTimeline ?? '1_2_months',
+    definedBudgetRub: session.engineState.definedBudgetRub ?? null,
+  });
+  const result = { ...completedResult, technicalSpec };
+
+  const updated = await getDiagnosticRepository().updateSession(session.id, {
+    status: 'completed',
+    sufficiencyScore: 1,
+    classification: completed.classification,
+    activeScenarios: completed.activeScenarios,
+    symptoms: completed.symptoms,
+    facts: completed.facts,
+    hypotheses: completed.hypotheses,
+    currentQuestion: null,
+    problemProposal: completed.problemProposal,
+    result,
+    engineState: completed.engineState,
+  });
+
+  await syncDiagnosticOutcomeToBusinessProfile({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    businessRequestId: session.businessRequestId,
+    actionType: 'diagnostic_completed',
+    summary: `Fast-Track проект «${session.fastTrackTitle ?? input.clarificationAnswer.slice(0, 80)}» уточнён и готов к утверждению ТЗ`,
+    payload: {
+      sessionId: session.id,
+      clarificationAnswer: input.clarificationAnswer,
+    },
+    requestPatch: { status: 'solution_matched' },
+  });
+
+  recordDomainEvent('diagnostic', 'fast_track_clarified', 'ok');
+  return toPublicDiagnosticSession(updated);
 }

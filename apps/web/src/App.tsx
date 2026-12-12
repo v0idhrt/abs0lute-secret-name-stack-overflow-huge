@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AuthPortal, useAuthSession } from '@/features/auth';
+import { AuthPortal, RoleSwitcherBar, useAuthSession } from '@/features/auth';
 import { ContractorWorkspace } from '@/features/contractor';
 import { CustomerBusinessWorkspace, CustomerGuestFlow } from '@/features/customer-onboarding';
 import { ExpertWorkspace } from '@/features/expert-workspace';
@@ -61,9 +61,15 @@ export function App() {
         </section>
       ) : user && token ? (
         user.role === 'customer' ? (
-          <CustomerBusinessWorkspace user={user} token={token} onLogout={handleLogout} />
+          <>
+            <RoleSwitcherBar user={user} token={token} />
+            <CustomerBusinessWorkspace user={user} token={token} onLogout={handleLogout} />
+          </>
         ) : user.role === 'executor' ? (
-          <ContractorWorkspace user={user} token={token} onLogout={handleLogout} />
+          <>
+            <RoleSwitcherBar user={user} token={token} />
+            <ContractorWorkspace user={user} token={token} onLogout={handleLogout} />
+          </>
         ) : user.role === 'manager' ? (
           <ManagerWorkspace user={user} token={token} onLogout={handleLogout} />
         ) : user.role === 'curator' ? (

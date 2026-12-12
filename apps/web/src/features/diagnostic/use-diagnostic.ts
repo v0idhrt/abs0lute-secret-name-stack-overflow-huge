@@ -332,3 +332,24 @@ export function usePainSelection(token: string, sessionId: string, firstPainId: 
     error: focus.error,
   };
 }
+
+/** FLOW 08 v2.0: the single substantial-change question of a Fast-Track project. */
+export const FAST_TRACK_CLARIFICATION_QUESTION_ID = 'fast_track_substantial_clarification';
+
+export function isFastTrackClarificationSession(
+  session: DiagnosticSession | null | undefined,
+): boolean {
+  return Boolean(
+    session?.isFastTrack &&
+      session.status === 'questioning' &&
+      session.currentQuestion?.id === FAST_TRACK_CLARIFICATION_QUESTION_ID,
+  );
+}
+
+export function isFastTrackReadyForLaunch(session: DiagnosticSession | null | undefined): boolean {
+  return Boolean(
+    session?.isFastTrack &&
+      session.result?.technicalSpec?.approvedAt &&
+      session.preselectedContractorId,
+  );
+}

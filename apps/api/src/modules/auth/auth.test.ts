@@ -1,5 +1,18 @@
 import { createApp } from '@api/app';
-import { findExpertById, listExpertUsers, resetAuthRepository } from '@api/modules/auth';
+import {
+  findExecutorById,
+  findExpertById,
+  listExpertUsers,
+  resetAuthRepository,
+} from '@api/modules/auth';
+import { resetBusinessProfileRepository } from '@api/modules/business-profile';
+import {
+  findContractorFullProfileByOwnerUserId,
+  findPublicContractorById,
+  recordSafeDealPenaltyOnContractor,
+  resetContractorRepository,
+} from '@api/modules/contractor';
+import { resetOrganizationsRepository } from '@api/modules/organizations';
 import {
   AuthSessionResponseSchema,
   AuthUserSchema,
@@ -72,6 +85,9 @@ describe('auth module', () => {
 
   beforeEach(() => {
     resetAuthRepository();
+    resetOrganizationsRepository();
+    resetBusinessProfileRepository();
+    resetContractorRepository();
   });
 
   const identity = { phone: '8 (999) 123-45-67', fullName: 'Иван Иванов' };
@@ -507,5 +523,265 @@ describe('auth module', () => {
     expect(spec.paths['/api/v1/auth/executor/phone/send-code']).toBeDefined();
     expect(spec.paths['/api/v1/auth/executor/phone/verify-code']).toBeDefined();
     expect(spec.paths['/api/v1/auth/me']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/switch-role']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/activate-role/customer']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/activate-role/executor']).toBeDefined();
+  });
+
+  it('requires profile onboarding (409) before switching role and blocks staff accounts (403)', async () => {
+    const customerLogin = await login(app, 'customer', DEMO_CUSTOMER.email, DEMO_CUSTOMER.password);
+    const customerSession = AuthSessionResponseSchema.parse(await customerLogin.json());
+
+    expect(customerSession.user.hasCustomerProfile).toBe(true);
+    expect(customerSession.user.hasExecutorProfile).toBe(false);
+    expect(customerSession.user.availableRoles).toEqual(['customer']);
+    expect(customerSession.user.activeOrganizationId).toBeTruthy();
+
+    // Switching to executor without executorProfile -> 409 ROLE_PROFILE_ONBOARDING_REQUIRED
+    const switchRes = await requestJson(app, '/api/v1/auth/switch-role', {
+      method: 'POST',
+      token: customerSession.token,
+      body: { targetRole: 'executor' },
+    });
+    expect(switchRes.status).toBe(409);
+    expect(await switchRes.json()).toMatchObject({
+      error: { code: 'ROLE_PROFILE_ONBOARDING_REQUIRED' },
+    });
+
+    // Staff account (manager) cannot switch or activate customer/executor roles -> 403
+    const managerLogin = await login(
+      app,
+      'manager',
+      'manager@demo.platform.ru',
+      'ManagerDemo2026!',
+    );
+    const managerSession = AuthSessionResponseSchema.parse(await managerLogin.json());
+
+    const staffSwitch = await requestJson(app, '/api/v1/auth/switch-role', {
+      method: 'POST',
+      token: managerSession.token,
+      body: { targetRole: 'customer' },
+    });
+    expect(staffSwitch.status).toBe(403);
+    expect(await staffSwitch.json()).toMatchObject({
+      error: { code: 'ROLE_SWITCH_FORBIDDEN' },
+    });
+
+    const staffActivate = await requestJson(app, '/api/v1/auth/activate-role/customer', {
+      method: 'POST',
+      token: managerSession.token,
+      body: { companyName: 'ООО «Тест»' },
+    });
+    expect(staffActivate.status).toBe(403);
+  });
+
+  it('activates executor role from customer with unverified FLOW 01 status, switches roles freely, and keeps findExecutorById & listByRole working', async () => {
+    const customerReg = await requestJson(app, '/api/v1/auth/register/customer', {
+      method: 'POST',
+      body: {
+        email: 'dual.role@example.ru',
+        password: 'DualRolePass2026!',
+        fullName: 'Сергей Двойной',
+        companyName: 'ООО «Двойная Роль»',
+      },
+    });
+    expect(customerReg.status).toBe(201);
+    const initialSession = AuthSessionResponseSchema.parse(await customerReg.json());
+
+    // Activate executor role
+    const activateRes = await requestJson(app, '/api/v1/auth/activate-role/executor', {
+      method: 'POST',
+      token: initialSession.token,
+      body: {
+        specialization: 'Интегратор 1С и CRM',
+        experienceLevel: 'senior',
+        skills: ['1С', 'Битрикс24', 'REST API'],
+        bio: 'Внедряю интеграции для торговых компаний.',
+        city: 'Москва',
+        inn: '7710140679',
+      },
+    });
+    expect(activateRes.status).toBe(201);
+
+    const executorSession = AuthSessionResponseSchema.parse(await activateRes.json());
+    expect(executorSession.user.role).toBe('executor');
+    expect(executorSession.user.hasCustomerProfile).toBe(true);
+    expect(executorSession.user.hasExecutorProfile).toBe(true);
+    expect(executorSession.user.availableRoles).toEqual(['customer', 'executor']);
+    expect(executorSession.user.activeOrganizationId).toBeTruthy();
+    if (executorSession.user.role === 'executor') {
+      expect(executorSession.user.executorProfile.verifiedCasesCount).toBe(0);
+    }
+
+    // ContractorProfile is provisioned in unverified FLOW 01 initial status ('draft', NOT 'approved')
+    const contractorProfile = await findContractorFullProfileByOwnerUserId(executorSession.user.id);
+    expect(contractorProfile).not.toBeNull();
+    expect(contractorProfile?.verificationStatus).toBe('draft');
+    expect(contractorProfile?.organizationId).toBeTruthy();
+    expect(await findPublicContractorById(contractorProfile?.id ?? '')).toBeNull();
+
+    // Switch back to customer
+    const backToCustomerRes = await requestJson(app, '/api/v1/auth/switch-role', {
+      method: 'POST',
+      token: executorSession.token,
+      body: { targetRole: 'customer' },
+    });
+    expect(backToCustomerRes.status).toBe(200);
+    const customerSession = AuthSessionResponseSchema.parse(await backToCustomerRes.json());
+    expect(customerSession.user.role).toBe('customer');
+    expect(customerSession.user.availableRoles).toEqual(['customer', 'executor']);
+
+    // /me respects the switched JWT role
+    const meCustomerRes = await requestJson(app, '/api/v1/auth/me', {
+      token: customerSession.token,
+    });
+    expect(meCustomerRes.status).toBe(200);
+    expect(AuthUserSchema.parse(await meCustomerRes.json()).role).toBe('customer');
+
+    // CRITICAL FLOW 08 invariant: findExecutorById & listByRole('executor') STILL find the user
+    // even when active role is switched to 'customer'!
+    const executorFacade = await findExecutorById(customerSession.user.id);
+    expect(executorFacade).not.toBeNull();
+    expect(executorFacade?.role).toBe('executor');
+    expect(executorFacade?.id).toBe(customerSession.user.id);
+
+    const allExecutors = await getAuthRepository().listByRole('executor');
+    expect(allExecutors.some((u) => u.id === customerSession.user.id)).toBe(true);
+
+    // Direct email login into either role works seamlessly once both profiles exist
+    const directExecutorLogin = await login(
+      app,
+      'executor',
+      'dual.role@example.ru',
+      'DualRolePass2026!',
+    );
+    expect(directExecutorLogin.status).toBe(200);
+    expect(AuthSessionResponseSchema.parse(await directExecutorLogin.json()).user.role).toBe(
+      'executor',
+    );
+  });
+
+  it('activates customer role from executor and preserves active account restrictions across role switches', async () => {
+    const executorLogin = await login(app, 'executor', DEMO_EXECUTOR.email, DEMO_EXECUTOR.password);
+    const executorSession = AuthSessionResponseSchema.parse(await executorLogin.json());
+    expect(executorSession.user.hasActiveAccountRestriction).toBe(false);
+
+    // Record a blocking violation on Maria's contractor profile
+    const mariaContractor = await findContractorFullProfileByOwnerUserId(executorSession.user.id);
+    expect(mariaContractor).not.toBeNull();
+    await recordSafeDealPenaltyOnContractor({
+      contractorId: mariaContractor?.id ?? '',
+      eventKey: 'test-restriction-persist-1',
+      violationDecision: {
+        id: 'viol-blocking-test',
+        dealId: 'deal-test-1',
+        obligationUnitId: 'deal-test-1',
+        severity: 'blocking_restriction',
+        publicSummary: 'Временное ограничение на новые сделки по решению куратора',
+        internalDetails: 'Нарушение обязательств по этапу',
+        blocksNewRecommendations: true,
+        blocksNewInvitations: true,
+        publiclyDisclosable: true,
+        decidedAt: new Date().toISOString(),
+        revokedAt: null,
+        version: 1,
+      },
+    });
+
+    // Activate customer role on the restricted account
+    const activateCustomerRes = await requestJson(app, '/api/v1/auth/activate-role/customer', {
+      method: 'POST',
+      token: executorSession.token,
+      body: {
+        companyName: 'ИП Ковалёва — Заказчик',
+        industry: 'ИТ, SaaS и цифровые сервисы',
+        inn: '500100732259',
+      },
+    });
+    expect(activateCustomerRes.status).toBe(201);
+
+    const customerSession = AuthSessionResponseSchema.parse(await activateCustomerRes.json());
+    expect(customerSession.user.role).toBe('customer');
+    expect(customerSession.user.availableRoles).toEqual(['customer', 'executor']);
+    // Account restriction MUST NOT be lifted by switching to customer role
+    expect(customerSession.user.hasActiveAccountRestriction).toBe(true);
+    expect(customerSession.user.accountRestrictionSummary).toContain(
+      'Временное ограничение на новые сделки',
+    );
+
+    // /me in customer mode still reports the active restriction
+    const meRes = await requestJson(app, '/api/v1/auth/me', { token: customerSession.token });
+    expect(meRes.status).toBe(200);
+    const meUser = AuthUserSchema.parse(await meRes.json());
+    expect(meUser.role).toBe('customer');
+    expect(meUser.hasActiveAccountRestriction).toBe(true);
+
+    // Switching back to executor keeps the restriction and both profiles intact
+    const backToExecutorRes = await requestJson(app, '/api/v1/auth/switch-role', {
+      method: 'POST',
+      token: customerSession.token,
+      body: { targetRole: 'executor' },
+    });
+    expect(backToExecutorRes.status).toBe(200);
+    const backExecutorSession = AuthSessionResponseSchema.parse(await backToExecutorRes.json());
+    expect(backExecutorSession.user.role).toBe('executor');
+    expect(backExecutorSession.user.hasActiveAccountRestriction).toBe(true);
+  });
+
+  it('persists manager suspension across role switches and supports dual-role phone OTP login', async () => {
+    // Register customer by phone, then activate executor role
+    await send();
+    const customerOtp = CustomerPhoneVerifyResponseSchema.parse(
+      await (await verify('123456', { companyName: 'ООО «Телефонный Бизнес»' })).json(),
+    );
+
+    const activateExecRes = await requestJson(app, '/api/v1/auth/activate-role/executor', {
+      method: 'POST',
+      token: customerOtp.token,
+      body: {
+        specialization: 'Backend-разработчик',
+        experienceLevel: 'middle',
+        skills: ['TypeScript', 'PostgreSQL'],
+      },
+    });
+    expect(activateExecRes.status).toBe(201);
+    const execSession = AuthSessionResponseSchema.parse(await activateExecRes.json());
+    const contractor = await findContractorFullProfileByOwnerUserId(execSession.user.id);
+    expect(contractor).not.toBeNull();
+
+    // Manager suspends the contractor profile
+    const managerLogin = await login(
+      app,
+      'manager',
+      'manager@demo.platform.ru',
+      'ManagerDemo2026!',
+    );
+    const managerSession = AuthSessionResponseSchema.parse(await managerLogin.json());
+    const suspendRes = await requestJson(
+      app,
+      `/api/v1/contractor/manager/applications/${contractor?.id}/decide`,
+      {
+        method: 'POST',
+        token: managerSession.token,
+        body: {
+          decision: 'suspended',
+          comment: 'Приостановка допуска на время проверки документов',
+        },
+      },
+    );
+    expect(suspendRes.status).toBe(200);
+
+    // Switch back to customer via phone OTP — works for dual-role account and preserves suspension restriction
+    const sendAgain = await send();
+    expect(sendAgain.status).toBe(200);
+    const phoneCustomerRelogin = CustomerPhoneVerifyResponseSchema.parse(
+      await (await verify('123456')).json(),
+    );
+    expect(phoneCustomerRelogin.reusedExistingAccount).toBe(true);
+    expect(phoneCustomerRelogin.user.role).toBe('customer');
+    expect(phoneCustomerRelogin.user.hasActiveAccountRestriction).toBe(true);
+    expect(phoneCustomerRelogin.user.accountRestrictionSummary).toContain(
+      'Приостановка допуска на время проверки документов',
+    );
   });
 });

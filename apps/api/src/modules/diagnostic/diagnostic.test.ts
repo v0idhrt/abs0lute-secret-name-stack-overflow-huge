@@ -12,13 +12,16 @@ import {
   applyExpertConclusionToDiagnosticSession,
   resetDiagnosticRepository,
 } from '@api/modules/diagnostic';
+import { DEMO_CONTRACTOR_ID, resetMatchingRepository } from '@api/modules/matching';
 import {
   AuthSessionResponseSchema,
   BusinessDocumentSchema,
   BusinessWorkspaceResponseSchema,
+  CreateFastTrackProjectResponseSchema,
   type DiagnosticSession,
   DiagnosticSessionSchema,
   isExpertVerificationBadgeActive,
+  LaunchFastTrackCollaborationResponseSchema,
   ListDiagnosticSessionsResponseSchema,
 } from '@app/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -128,6 +131,7 @@ describe('diagnostic module', () => {
     resetBusinessProfileRepository();
     resetDeepSearchQuotaForTests();
     resetDiagnosticRepository();
+    resetMatchingRepository();
   });
 
   it('enforces auth (401), customer role (403), profile existence (404), SSRF guard (400), and cross-tenant isolation (404)', async () => {
@@ -1681,5 +1685,148 @@ describe('diagnostic module', () => {
     expect(isExpertVerificationBadgeActive(novelExpertResult.session.result?.technicalSpec)).toBe(
       true,
     );
+  });
+
+  it('creates a repeat-collaboration Fast-Track project without inheriting old prices or timelines and launches FLOW 02 after TZ approval', async () => {
+    const { token } = await registerCustomerWithProfile(
+      app,
+      'fast-track-repeat@example.ru',
+      'ООО Повторный Проект',
+    );
+
+    const sourceDraft = await answerAll(token, await start(token, invoices));
+    await change(token, sourceDraft.id, 'confirmation-draft', {
+      systems: [
+        { name: '1С', category: 'ERP' },
+        { name: 'CRM', category: 'CRM' },
+      ],
+    });
+    const source = await change(token, sourceDraft.id, 'confirm', {
+      decision: 'confirm',
+      desiredTimeline: '6_plus_months',
+      definedBudgetRub: 999_999,
+    });
+    const sourceApproved = await change(token, source.id, 'approve-tz', {});
+    expect(sourceApproved.result?.technicalSpec?.approvedAt).toBeTruthy();
+
+    const taskDescription =
+      'Нужно автоматизировать сверку сканов счетов и накладных с 1С, сократить ручной ввод документов не менее чем на 60% в месяц и снизить количество ошибок.';
+    const createRes = await requestJson(app, '/api/v1/diagnostic/fast-track', {
+      method: 'POST',
+      token,
+      body: {
+        contractorId: DEMO_CONTRACTOR_ID,
+        sourceProjectId: source.id,
+        title: 'Повторная автоматизация сверки документов',
+        taskDescription,
+        usePreviousContext: true,
+        desiredTimeline: '1_2_months',
+        definedBudgetRub: 250_000,
+      },
+    });
+    expect(createRes.status).toBe(201);
+    const created = CreateFastTrackProjectResponseSchema.parse(await createRes.json());
+    expect(created.requiresClarification).toBe(false);
+    expect(created.substantialChangeReason).toBeNull();
+    expect(created.inheritedContext).toMatchObject({
+      sourceProjectId: source.id,
+      businessContextInherited: true,
+      inheritedSystems: ['1С', 'CRM'],
+    });
+    expect(created.session).toMatchObject({
+      isFastTrack: true,
+      sourceProjectId: source.id,
+      preselectedContractorId: DEMO_CONTRACTOR_ID,
+      usePreviousContext: true,
+      status: 'completed',
+    });
+    const spec = created.session.result?.technicalSpec;
+    expect(spec).toMatchObject({
+      title: 'Повторная автоматизация сверки документов',
+      approvedAt: null,
+      desiredTimeline: '1_2_months',
+      definedBudgetRub: 250_000,
+    });
+    expect(spec?.desiredTimeline).not.toBe(source.result?.technicalSpec?.desiredTimeline);
+    expect(spec?.definedBudgetRub).not.toBe(source.result?.technicalSpec?.definedBudgetRub);
+    const specText = spec?.sections.map((section) => section.content).join(' ') ?? '';
+    expect(specText).toContain('1С');
+    expect(specText).toContain('CRM');
+
+    const launchEarly = await requestJson(
+      app,
+      `/api/v1/matching/projects/${created.session.id}/fast-track-launch`,
+      {
+        method: 'POST',
+        token,
+        body: { contractorId: DEMO_CONTRACTOR_ID },
+      },
+    );
+    expect(launchEarly.status).toBe(409);
+    expect(((await launchEarly.json()) as { error: { code: string } }).error.code).toBe(
+      'TZ_APPROVAL_REQUIRED',
+    );
+
+    const approved = await change(token, created.session.id, 'approve-tz', {});
+    expect(approved.result?.technicalSpec?.approvedAt).toBeTruthy();
+
+    const launchRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${created.session.id}/fast-track-launch`,
+      {
+        method: 'POST',
+        token,
+        body: { contractorId: DEMO_CONTRACTOR_ID },
+      },
+    );
+    expect(launchRes.status).toBe(201);
+    const launched = LaunchFastTrackCollaborationResponseSchema.parse(await launchRes.json());
+    expect(launched).toMatchObject({
+      sessionId: created.session.id,
+      contractorId: DEMO_CONTRACTOR_ID,
+    });
+    expect(launched.threadId.length).toBeGreaterThan(0);
+    expect(launched.proposal.contractorId).toBe(DEMO_CONTRACTOR_ID);
+  });
+
+  it('asks one targeted clarification when a Fast-Track task substantially changes the functional contour', async () => {
+    const { token } = await registerCustomerWithProfile(
+      app,
+      'fast-track-clarify@example.ru',
+      'ООО Смена Контура',
+    );
+    const sourceDraft = await answerAll(token, await start(token, invoices));
+    const source = await change(token, sourceDraft.id, 'confirm', { decision: 'confirm' });
+
+    const createRes = await requestJson(app, '/api/v1/diagnostic/fast-track', {
+      method: 'POST',
+      token,
+      body: {
+        contractorId: DEMO_CONTRACTOR_ID,
+        sourceProjectId: source.id,
+        title: 'Новый контур продаж',
+        taskDescription: leads,
+        usePreviousContext: true,
+      },
+    });
+    expect(createRes.status).toBe(201);
+    const created = CreateFastTrackProjectResponseSchema.parse(await createRes.json());
+    expect(created.requiresClarification).toBe(true);
+    expect(created.substantialChangeReason).toBeTruthy();
+    expect(created.session.status).toBe('questioning');
+    expect(created.session.result).toBeNull();
+    expect(created.session.currentQuestion).toMatchObject({
+      id: 'fast_track_substantial_clarification',
+      answerFormat: 'free_text',
+    });
+
+    const clarified = await change(token, created.session.id, 'fast-track-clarify', {
+      clarificationAnswer:
+        'Нужно автоматизировать обработку заявок из Telegram в amoCRM, целевой результат — сократить потери лидов на 50% в месяц.',
+    });
+    expect(clarified.status).toBe('completed');
+    expect(clarified.currentQuestion).toBeNull();
+    expect(clarified.result?.technicalSpec?.approvedAt).toBeNull();
+    expect(clarified.result?.technicalSpec?.title).toBe('Новый контур продаж');
   });
 });

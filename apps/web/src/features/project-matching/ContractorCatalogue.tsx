@@ -25,6 +25,7 @@ import {
   type ProjectMatchingResponse,
 } from '@app/shared';
 import { useEffect, useState } from 'react';
+import { FastTrackProjectModal } from '@/features/fast-track';
 import { BADGE, BUTTON, ContractorInfo, ContractorProfile, PANEL } from './ContractorProfile';
 import {
   clearPendingContractorInvite,
@@ -113,6 +114,17 @@ function CompatibilityFeedback({
           ? 'исполнитель допущен к приглашению'
           : 'обнаружены ограничения или несоответствия'}
       </p>
+      {compatibility.isSelfConflict && (
+        <div role="alert" className="space-y-1 rounded border-2 border-slate-400 bg-slate-950 p-2">
+          <p className="font-medium text-slate-100">
+            Заблокировано: самоторговля (SELF_DEALING_FORBIDDEN)
+          </p>
+          <p className="text-slate-300">
+            Нельзя предложить проект самому себе или своей организации. Выберите другого
+            исполнителя.
+          </p>
+        </div>
+      )}
       {compatibility.blockingReasons.length > 0 && (
         <div role="alert" className="space-y-1 rounded border border-slate-500 bg-slate-950 p-2">
           <p className="font-medium text-slate-100">Приглашение заблокировано</p>
@@ -450,6 +462,10 @@ export function ContractorCatalogue({
   const [profileId, setProfileId] = useState<string | null>(null);
   const [inviteId, setInviteId] = useState<string | null>(initialInviteContractorId);
   const [invitedNotice, setInvitedNotice] = useState<string | null>(null);
+  const [fastTrackContractor, setFastTrackContractor] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
 
   const isGuest = !token;
   const isStandaloneAuth = Boolean(token) && !project;
@@ -784,6 +800,18 @@ export function ContractorCatalogue({
                 >
                   {project ? 'Пригласить в проект' : 'Предложить сотрудничество'}
                 </button>
+                {token && (
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    aria-expanded={fastTrackContractor?.id === contractor.id}
+                    onClick={() =>
+                      setFastTrackContractor({ id: contractor.id, name: contractor.name })
+                    }
+                  >
+                    Предложить новый проект (Fast-Track)
+                  </button>
+                )}
               </div>
 
               {profileId === contractor.id && (
@@ -799,6 +827,14 @@ export function ContractorCatalogue({
                     setProfileId(null);
                     handleOfferCollaboration(item);
                   }}
+                  onFastTrackPropose={
+                    token
+                      ? () => {
+                          setProfileId(null);
+                          setFastTrackContractor({ id: contractor.id, name: contractor.name });
+                        }
+                      : undefined
+                  }
                 />
               )}
 
@@ -865,6 +901,16 @@ export function ContractorCatalogue({
             Вперёд
           </button>
         </nav>
+      )}
+
+      {fastTrackContractor && token && (
+        <FastTrackProjectModal
+          token={token}
+          contractorId={fastTrackContractor.id}
+          contractorName={fastTrackContractor.name}
+          sessions={completedProjects}
+          onClose={() => setFastTrackContractor(null)}
+        />
       )}
     </section>
   );

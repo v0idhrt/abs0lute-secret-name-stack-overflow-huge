@@ -12,6 +12,7 @@ import {
   type AuthUser,
   type DiagnosticSession,
   DiagnosticSessionSchema,
+  ListCooperationHistoryResponseSchema,
   ProjectDealSchema,
 } from '@app/shared';
 import { OpenAPIHono } from '@hono/zod-openapi';
@@ -60,7 +61,12 @@ async function requestJson(
   });
 }
 
-async function registerCustomerWithProfile(app: TestApp, email: string, companyName: string) {
+async function registerCustomerWithProfile(
+  app: TestApp,
+  email: string,
+  companyName: string,
+  inn?: string,
+) {
   const regRes = await requestJson(app, '/api/v1/auth/register/customer', {
     method: 'POST',
     body: {
@@ -76,7 +82,7 @@ async function registerCustomerWithProfile(app: TestApp, email: string, companyN
   const onboardRes = await requestJson(app, '/api/v1/business-profile/onboarding/complete', {
     method: 'POST',
     token: auth.token,
-    body: { customerTrack: 'knows_problem', companyName },
+    body: { customerTrack: 'knows_problem', companyName, ...(inn ? { inn } : {}) },
   });
   expect(onboardRes.status).toBe(200);
   return auth;
@@ -784,6 +790,120 @@ describe('deals module', () => {
     expect(disputed?.transactionalReputation.contractorFaultDelaysCount).toBe(beforeDelays);
     expect(disputed?.reputationSnapshot?.transactional.acceptedWorks.numerator).toBe(
       (before?.reputationSnapshot?.transactional.acceptedWorks.numerator ?? 0) + 1,
+    );
+  });
+
+  it('marks repeat deals, splits cooperation history by primary/repeat, and feeds FLOW 06 anti-fraud context', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'deals-repeat@example.ru',
+      'ООО Повторная Сделка',
+    );
+    const executor = await loginDemoExecutor(app);
+    const firstSession = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+    const firstDeal = await driveSafeDealToAcceptance(
+      app,
+      customer.token,
+      executor.token,
+      firstSession.id,
+      {
+        obligationUnitId: 'repeat-unit-1',
+      },
+    );
+    expect(firstDeal.isRepeatCollaboration).toBe(false);
+    expect(firstDeal.repeatCollaborationIndex).toBe(1);
+    expect(firstDeal.previousDealId).toBeNull();
+
+    const secondSession = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+    const secondDeal = await driveSafeDealToAcceptance(
+      app,
+      customer.token,
+      executor.token,
+      secondSession.id,
+      {
+        obligationUnitId: 'repeat-unit-2',
+      },
+    );
+    expect(secondDeal.isRepeatCollaboration).toBe(true);
+    expect(secondDeal.repeatCollaborationIndex).toBe(2);
+    expect(secondDeal.previousDealId).toBe(firstDeal.id);
+    expect(secondDeal.sourceProjectId).toBeNull();
+
+    const historyRes = await requestJson(app, '/api/v1/deals/cooperation-history', {
+      token: customer.token,
+    });
+    expect(historyRes.status).toBe(200);
+    const history = ListCooperationHistoryResponseSchema.parse(await historyRes.json());
+    expect(history.primaryDeals.map((deal) => deal.id)).toEqual([firstDeal.id]);
+    expect(history.repeatDeals.map((deal) => deal.id)).toEqual([secondDeal.id]);
+    expect(history.familiarContractors).toHaveLength(1);
+    expect(history.familiarContractors[0]).toMatchObject({
+      contractorId: DEMO_DEAL_CONTRACTOR_ID,
+      totalDealsCount: 2,
+      completedDealsCount: 2,
+      repeatDealsCount: 1,
+      lastDealId: secondDeal.id,
+      lastProjectSessionId: secondSession.id,
+    });
+
+    const executorHistoryRes = await requestJson(app, '/api/v1/deals/cooperation-history', {
+      token: executor.token,
+    });
+    expect(executorHistoryRes.status).toBe(200);
+    const executorHistory = ListCooperationHistoryResponseSchema.parse(
+      await executorHistoryRes.json(),
+    );
+    expect(executorHistory.repeatDeals.map((deal) => deal.id)).toEqual([secondDeal.id]);
+    expect(executorHistory.familiarContractors).toEqual([]);
+
+    const contractor = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    const repeatObligation = contractor?.obligations?.find(
+      (obligation) => obligation.obligationUnitId === 'repeat-unit-2',
+    );
+    expect(repeatObligation).toMatchObject({
+      counterpartyKey: secondDeal.customerOrganizationId
+        ? `org:${secondDeal.customerOrganizationId}`
+        : `profile:${secondDeal.businessProfileId}`,
+      isRepeatCollaboration: true,
+    });
+  });
+
+  it('forbids creating a deal with a contractor that shares the customer INN', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'deals-self-dealing@example.ru',
+      'ООО Совпадающий ИНН Сделки',
+      '500100732259',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+
+    const res = await requestJson(app, '/api/v1/deals', {
+      method: 'POST',
+      token: customer.token,
+      body: {
+        sessionId: session.id,
+        contractorId: DEMO_DEAL_CONTRACTOR_ID,
+        format: 'external',
+        agreedCostRub: 180_000,
+        agreedTimelineDays: 30,
+        expectedResultSummary: 'Автоматизировать обработку первичных документов.',
+      },
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+      'SELF_DEALING_FORBIDDEN',
     );
   });
 });

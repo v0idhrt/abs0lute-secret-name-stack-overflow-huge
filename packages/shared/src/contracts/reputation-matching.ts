@@ -308,6 +308,9 @@ export type PublicRiskWarning = z.infer<typeof PublicRiskWarningSchema>;
 export const ObligationOutcomeRecordSchema = z.object({
   obligationUnitId: z.string(),
   dealIds: z.array(z.string()),
+  counterpartyKey: z.string().nullable().optional(),
+  isRepeatCollaboration: z.boolean().optional(),
+  sourceProjectId: z.string().nullable().optional(),
   isCompletedSafeDeal: z.boolean(),
   acceptanceApplicable: z.boolean(),
   workAccepted: z.boolean().nullable(),
@@ -349,6 +352,9 @@ export const Flow06TransactionalReputationSnapshotSchema = z.object({
   hasPlatformSafeDealHistory: z.boolean(),
   emptyHistoryLabel: z.string(),
   completedSafeDealsCount: z.number().int().nonnegative(),
+  repeatSafeDealsCount: z.number().int().nonnegative().optional(),
+  uniqueCounterpartiesSafeDealsCount: z.number().int().nonnegative().optional(),
+  antiFraudExcludedRepeatPositiveCount: z.number().int().nonnegative().optional(),
   acceptedWorks: ReputationFractionSchema,
   onTimeWithoutContractorFault: ReputationFractionSchema,
   metricsVerifiedWhenDue: ReputationFractionSchema,
@@ -593,6 +599,8 @@ export function deriveCompetencyEvidenceItems(
   return { confirmedCompetencies, declaredCompetencies };
 }
 
+export const MAX_CREDITED_POSITIVE_DEALS_PER_COUNTERPARTY = 2;
+
 export function computeFlow06ReputationSnapshot(
   input: ComputeFlow06ReputationInput,
 ): ReputationSnapshot {
@@ -633,15 +641,66 @@ export function computeFlow06ReputationSnapshot(
       obligationsByUnit.set(ob.obligationUnitId, ob);
     }
   }
-  const uniqueObligations = Array.from(obligationsByUnit.values());
+  const uniqueObligations = Array.from(obligationsByUnit.values()).sort((a, b) =>
+    a.updatedAt.localeCompare(b.updatedAt),
+  );
 
-  const completedSafeDealsCount = uniqueObligations.filter((o) => o.isCompletedSafeDeal).length;
-  const acceptancePool = uniqueObligations.filter(
+  // FLOW 08 Section 1 + FLOW 06 Anti-Fraud Rule:
+  // Separate repeat collaborations in history and cap positive reputation credit per same counterparty
+  // to MAX_CREDITED_POSITIVE_DEALS_PER_COUNTERPARTY, while negative outcomes & violations are ALWAYS counted.
+  const seenCounterparties = new Set<string>();
+  const positiveCreditedByCounterparty = new Map<string, number>();
+  let repeatSafeDealsCount = 0;
+  let antiFraudExcludedRepeatPositiveCount = 0;
+
+  const creditedObligations: ObligationOutcomeRecord[] = [];
+  for (const ob of uniqueObligations) {
+    const cpKey = ob.counterpartyKey?.trim() || null;
+    const isRepeat =
+      Boolean(ob.isRepeatCollaboration) || (cpKey !== null && seenCounterparties.has(cpKey));
+    if (cpKey) {
+      seenCounterparties.add(cpKey);
+    }
+    if (isRepeat && ob.isCompletedSafeDeal) {
+      repeatSafeDealsCount++;
+    }
+
+    const hasContractorNegativeOutcome =
+      (ob.acceptanceApplicable && ob.workAccepted === false) ||
+      (ob.deadlineAssessmentApplicable &&
+        ob.onTimeByContractor === false &&
+        ob.delayFaultParty === 'executor') ||
+      ob.hasOpenDispute;
+
+    if (!cpKey || hasContractorNegativeOutcome) {
+      creditedObligations.push(ob);
+      if (cpKey && ob.isCompletedSafeDeal && !hasContractorNegativeOutcome) {
+        positiveCreditedByCounterparty.set(
+          cpKey,
+          (positiveCreditedByCounterparty.get(cpKey) ?? 0) + 1,
+        );
+      }
+      continue;
+    }
+
+    const alreadyCredited = positiveCreditedByCounterparty.get(cpKey) ?? 0;
+    if (alreadyCredited >= MAX_CREDITED_POSITIVE_DEALS_PER_COUNTERPARTY) {
+      antiFraudExcludedRepeatPositiveCount++;
+      continue;
+    }
+    if (ob.isCompletedSafeDeal) {
+      positiveCreditedByCounterparty.set(cpKey, alreadyCredited + 1);
+    }
+    creditedObligations.push(ob);
+  }
+
+  const completedSafeDealsCount = creditedObligations.filter((o) => o.isCompletedSafeDeal).length;
+  const acceptancePool = creditedObligations.filter(
     (o) => o.acceptanceApplicable && o.workAccepted !== null,
   );
   const acceptedCount = acceptancePool.filter((o) => o.workAccepted === true).length;
 
-  const deadlinePool = uniqueObligations.filter(
+  const deadlinePool = creditedObligations.filter(
     (o) =>
       o.deadlineAssessmentApplicable &&
       o.delayFaultParty !== 'unknown' &&
@@ -651,12 +710,12 @@ export function computeFlow06ReputationSnapshot(
     (o) => o.onTimeByContractor === true || o.delayFaultParty !== 'executor',
   ).length;
 
-  const metricsDuePool = uniqueObligations.filter(
+  const metricsDuePool = creditedObligations.filter(
     (o) => o.metricsEvaluationApplicable && o.metricsEvaluationDue,
   );
   const metricsVerifiedCount = metricsDuePool.filter((o) => o.hasVerifiedMetrics).length;
 
-  const uncertainOrNotApplicableCount = uniqueObligations.filter(
+  const uncertainOrNotApplicableCount = creditedObligations.filter(
     (o) =>
       !o.acceptanceApplicable ||
       o.workAccepted === null ||
@@ -729,6 +788,9 @@ export function computeFlow06ReputationSnapshot(
       hasPlatformSafeDealHistory,
       emptyHistoryLabel: NO_SAFE_DEAL_HISTORY_LABEL,
       completedSafeDealsCount,
+      repeatSafeDealsCount,
+      uniqueCounterpartiesSafeDealsCount: seenCounterparties.size,
+      antiFraudExcludedRepeatPositiveCount,
       acceptedWorks: buildReputationFraction(acceptedCount, acceptancePool.length),
       onTimeWithoutContractorFault: buildReputationFraction(
         onTimeWithoutFaultCount,
@@ -1004,6 +1066,7 @@ export const ManualInviteCompatibilityResponseSchema = z.object({
   sessionId: z.string().uuid(),
   specificationVersion: z.number().int().positive(),
   isEligible: z.boolean(),
+  isSelfConflict: z.boolean().optional(),
   blockingReasons: z.array(z.string()),
   warnings: z.array(z.string()),
   unknownConditions: z.array(z.string()),

@@ -4,6 +4,10 @@ import { recordDomainEvent } from '@api/core/metrics';
 import { objectStorage } from '@api/core/storage';
 import { getCurrentUserFromHeader } from '@api/modules/auth';
 import {
+  ensureOrganizationForCustomerProfile,
+  syncOrganizationDetails,
+} from '@api/modules/organizations';
+import {
   type AuthUser,
   type BusinessDocument,
   type BusinessDocumentKind,
@@ -234,6 +238,20 @@ export async function completeCustomerOnboarding(
     ownerPosition: user.customerProfile.position ?? null,
   });
 
+  const organization = await ensureOrganizationForCustomerProfile({
+    userId: user.id,
+    fullName: user.fullName,
+    phone: user.phone ?? null,
+    businessProfileId: profile.id,
+    companyName: profile.companyName,
+    inn: profile.inn,
+    position: user.customerProfile.position ?? null,
+    preferredOrganizationId: profile.organizationId ?? null,
+  });
+  if (profile.organizationId !== organization.id) {
+    await repository.updateProfile(profile.id, { organizationId: organization.id });
+  }
+
   const interactions: CreateInteractionRecordInput[] = [
     {
       businessProfileId: profile.id,
@@ -350,7 +368,25 @@ export async function enrichMyBusinessProfile(
     lastDeepSearch: deepSearch.summary,
   };
 
-  await repository.updateProfile(existing.id, patch);
+  const updatedProfile = await repository.updateProfile(existing.id, patch);
+
+  if (updatedProfile.organizationId) {
+    await syncOrganizationDetails(updatedProfile.organizationId, {
+      displayName: updatedProfile.companyName,
+      inn: updatedProfile.inn,
+    });
+  } else {
+    const org = await ensureOrganizationForCustomerProfile({
+      userId: user.id,
+      fullName: user.fullName,
+      phone: user.phone ?? null,
+      businessProfileId: updatedProfile.id,
+      companyName: updatedProfile.companyName,
+      inn: updatedProfile.inn,
+      position: user.customerProfile.position ?? null,
+    });
+    await repository.updateProfile(updatedProfile.id, { organizationId: org.id });
+  }
 
   await repository.appendInteractions([
     {
@@ -481,7 +517,12 @@ export async function verifyMyBusinessProfileFields(
   }
 
   if (Object.keys(patch).length > 0) {
-    await repository.updateProfile(existing.id, patch);
+    const updatedProfile = await repository.updateProfile(existing.id, patch);
+    if (patch.companyName && updatedProfile.organizationId) {
+      await syncOrganizationDetails(updatedProfile.organizationId, {
+        displayName: updatedProfile.companyName,
+      });
+    }
   }
   if (interactions.length > 0) {
     await repository.appendInteractions(interactions);
@@ -512,7 +553,12 @@ export async function upsertMyAdaptiveContext(
     patch.locationsCount = input.locationsCount;
   }
   if (Object.keys(patch).length > 0) {
-    await repository.updateProfile(existing.id, patch);
+    const updatedProfile = await repository.updateProfile(existing.id, patch);
+    if (patch.companyName && updatedProfile.organizationId) {
+      await syncOrganizationDetails(updatedProfile.organizationId, {
+        displayName: updatedProfile.companyName,
+      });
+    }
   }
 
   if (input.representativePosition !== undefined) {
@@ -932,6 +978,8 @@ export interface EnsureDiagnosticBusinessRequestInput {
   userId: string;
   profileId: string;
   businessRequestId?: string;
+  sourceProjectId?: string | null;
+  preselectedContractorId?: string | null;
   requestType: RequestType;
   rawQuery: string;
 }
@@ -946,8 +994,15 @@ export async function ensureDiagnosticBusinessRequest(
     if (!existing || existing.businessProfileId !== input.profileId) {
       throw new AppError('BUSINESS_REQUEST_NOT_FOUND', 'Указанное обращение не найдено', 404);
     }
-    const updated = await repository.updateRequest(existing.id, { status: 'diagnosing' });
-    return updated ?? { ...existing, status: 'diagnosing' };
+    const patch: UpdateBusinessRequestPatch = {
+      status: 'diagnosing',
+      ...(input.sourceProjectId !== undefined ? { sourceProjectId: input.sourceProjectId } : {}),
+      ...(input.preselectedContractorId !== undefined
+        ? { preselectedContractorId: input.preselectedContractorId }
+        : {}),
+    };
+    const updated = await repository.updateRequest(existing.id, patch);
+    return updated ?? { ...existing, ...patch };
   }
 
   return createDiagnosticRequest(input, 'diagnosing');
@@ -967,6 +1022,8 @@ async function createDiagnosticRequest(
   const created = await repository.createRequest({
     businessProfileId: input.profileId,
     createdByUserId: input.userId,
+    sourceProjectId: input.sourceProjectId ?? null,
+    preselectedContractorId: input.preselectedContractorId ?? null,
     rawQuery: input.rawQuery,
     requestType: input.requestType,
     desiredOutcome: null,
@@ -1038,6 +1095,11 @@ export async function applyStage6ProfileDraftEdits(
   const updated = Object.keys(patch).length
     ? await repository.updateProfile(profile.id, patch)
     : profile;
+  if (patch.companyName && updated.organizationId) {
+    await syncOrganizationDetails(updated.organizationId, {
+      displayName: updated.companyName,
+    });
+  }
   if (edits.systems !== undefined) {
     await repository.replaceSystems(
       profile.id,
@@ -1185,4 +1247,127 @@ export async function syncDiagnosticOutcomeToBusinessProfile(
   ];
 
   await repository.appendInteractions(interactions);
+}
+
+export interface EnsureCustomerBusinessProfileForRoleActivationInput {
+  userId: string;
+  fullName: string;
+  phone?: string | null;
+  companyName: string;
+  website?: string | null;
+  businessDescription?: string | null;
+  industry?: string | null;
+  position?: string | null;
+  inn?: string | null;
+  preferredOrganizationId?: string | null;
+}
+
+/**
+ * FLOW 08 Section 2: provisions or links a BusinessProfile & Organization when an existing
+ * user activates the customer role from the role switcher without requiring full re-onboarding.
+ */
+export async function ensureCustomerBusinessProfileForRoleActivation(
+  input: EnsureCustomerBusinessProfileForRoleActivationInput,
+): Promise<BusinessProfile> {
+  const repository = getBusinessProfileRepository();
+  const nowIso = new Date().toISOString();
+
+  const trimmedInn = input.inn?.trim() || null;
+  const parsedInn = trimmedInn ? parseRussianInn(trimmedInn) : null;
+  if (parsedInn && !parsedInn.valid) {
+    throw new AppError('INVALID_INN', parsedInn.error ?? 'Некорректный ИНН', 400);
+  }
+
+  const trimmedWebsite = input.website?.trim() || null;
+  let validatedWebsite: string | null = null;
+  if (trimmedWebsite) {
+    validatedWebsite = (
+      await validateSafePublicUrl(trimmedWebsite, { skipDnsLookup: true })
+    ).toString();
+  }
+
+  const existing = await repository.findProfileByOwnerUserId(input.userId);
+  const companyName = input.companyName.trim() || existing?.companyName || 'Компания заказчика';
+  const trimmedDescription = input.businessDescription?.trim() || null;
+  const trimmedIndustry = input.industry?.trim() || null;
+  const trimmedPosition = input.position?.trim() || null;
+
+  let profile: BusinessProfile;
+  if (existing) {
+    const patch: UpdateProfilePatch = {};
+    if (companyName !== existing.companyName) {
+      patch.companyName = companyName;
+    }
+    if (parsedInn?.valid && parsedInn.normalized !== existing.inn) {
+      patch.inn = parsedInn.normalized;
+      patch.legalEntityType = parsedInn.legalEntityType;
+    }
+    if (validatedWebsite && !existing.website) {
+      patch.website = validatedWebsite;
+    }
+    if (trimmedDescription && !existing.businessDescription.value) {
+      patch.businessDescription = {
+        value: trimmedDescription,
+        source: 'user_input',
+        status: 'confirmed',
+        updatedAt: nowIso,
+      };
+    }
+    if (trimmedIndustry && !existing.industry.value) {
+      patch.industry = {
+        value: trimmedIndustry,
+        source: 'user_input',
+        status: 'confirmed',
+        updatedAt: nowIso,
+      };
+    }
+    profile =
+      Object.keys(patch).length > 0 ? await repository.updateProfile(existing.id, patch) : existing;
+  } else {
+    profile = await repository.upsertProfileWithOwner({
+      ownerUserId: input.userId,
+      organizationId: input.preferredOrganizationId ?? null,
+      customerTrack: 'knows_problem',
+      companyName,
+      inn: parsedInn?.valid ? parsedInn.normalized : null,
+      legalEntityType: parsedInn?.valid ? parsedInn.legalEntityType : null,
+      website: validatedWebsite,
+      industry: trimmedIndustry
+        ? { value: trimmedIndustry, source: 'user_input', status: 'confirmed', updatedAt: nowIso }
+        : emptyScalarField(nowIso),
+      businessDescription: trimmedDescription
+        ? {
+            value: trimmedDescription,
+            source: 'user_input',
+            status: 'confirmed',
+            updatedAt: nowIso,
+          }
+        : emptyScalarField(nowIso),
+      businessModel: emptyScalarField(nowIso),
+      activities: emptyListField(nowIso),
+      productsAndServices: emptyListField(nowIso),
+      clientCategories: emptyListField(nowIso),
+      geography: emptyScalarField(nowIso),
+      lastDeepSearch: null,
+      ownerPosition: trimmedPosition,
+    });
+  }
+
+  const organization = await ensureOrganizationForCustomerProfile({
+    userId: input.userId,
+    fullName: input.fullName,
+    phone: input.phone ?? null,
+    businessProfileId: profile.id,
+    companyName: profile.companyName,
+    inn: profile.inn ?? parsedInn?.normalized ?? null,
+    position: trimmedPosition,
+    preferredOrganizationId: input.preferredOrganizationId ?? profile.organizationId ?? null,
+  });
+
+  if (profile.organizationId !== organization.id) {
+    profile = await repository.updateProfile(profile.id, { organizationId: organization.id });
+  }
+
+  recordDomainEvent('business_profile', 'role_activation_provision', 'ok');
+  return profile;
 }

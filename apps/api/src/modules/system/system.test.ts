@@ -368,7 +368,7 @@ describe('system module', () => {
       headers: { 'user-agent': 'Codex-Audit-Agent/1.0' },
     });
     expect(coffeeRes.status).toBe(418);
-    expect(coffeeRes.headers.get('x-greeting')).toBe('Privet s Region 93!');
+    expect(coffeeRes.headers.get('x-greeting')).toBe('Privet ot stack!');
     expect(coffeeRes.headers.get('x-teapot-status')).toBe('short-and-stout');
     expect(coffeeRes.headers.get('x-next-clue')).toBe('/api/v1/system/teapot?drink=tea');
 
@@ -376,7 +376,7 @@ describe('system module', () => {
     expect(coffeeBody.status).toBe(418);
     expect(coffeeBody.served).toBe(false);
     expect(coffeeBody.drinkRequested).toBe('coffee');
-    expect(coffeeBody.message).toContain('Регион 93');
+    expect(coffeeBody.message).toContain('стак (stack)');
     expect(coffeeBody.note).toContain('Воронки Инноваций');
     expect(coffeeBody.discoveriesTotal).toBe(1);
     expect(coffeeBody.nextClue).toBe('/api/v1/system/teapot?drink=tea');
@@ -385,13 +385,14 @@ describe('system module', () => {
       headers: { 'user-agent': 'curl/8.7.1' },
     });
     expect(teaRes.status).toBe(200);
-    expect(teaRes.headers.get('x-greeting')).toBe('Privet s Region 93!');
+    expect(teaRes.headers.get('x-greeting')).toBe('Privet ot stack!');
     expect(teaRes.headers.get('x-achievement-unlocked')).toBe('curious-reviewer');
 
     const teaBody = SystemTeapotResponseSchema.parse(await teaRes.json());
     expect(teaBody.status).toBe(200);
     expect(teaBody.served).toBe(true);
-    expect(teaBody.message).toContain('Регион 93');
+    expect(teaBody.message).toContain('стак (stack)');
+    expect(teaBody.note).toContain('bun run stack');
     expect(teaBody.achievement).toContain('Curious Reviewer');
     expect(teaBody.discoveriesTotal).toBe(2);
 

@@ -390,6 +390,28 @@ export type SendCollaborationProposalsResponse = z.infer<
   typeof SendCollaborationProposalsResponseSchema
 >;
 
+export const LaunchFastTrackCollaborationRequestSchema = z.object({
+  contractorId: z.string().trim().min(1).optional(),
+  coverLetter: z.string().trim().max(2000).optional(),
+  desiredTimeline: DesiredTimelineSchema.optional(),
+  definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
+  allowedDealFormat: AllowedDealFormatSchema.optional(),
+  grantFullTzAccess: z.boolean().optional(),
+});
+export type LaunchFastTrackCollaborationRequest = z.infer<
+  typeof LaunchFastTrackCollaborationRequestSchema
+>;
+
+export const LaunchFastTrackCollaborationResponseSchema = z.object({
+  proposal: CollaborationProposalSchema,
+  threadId: z.string(),
+  contractorId: z.string(),
+  sessionId: z.string().uuid(),
+});
+export type LaunchFastTrackCollaborationResponse = z.infer<
+  typeof LaunchFastTrackCollaborationResponseSchema
+>;
+
 export const ListCollaborationProposalsResponseSchema = z.object({
   proposals: z.array(CollaborationProposalSchema),
 });

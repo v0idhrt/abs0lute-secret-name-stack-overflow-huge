@@ -1,7 +1,12 @@
 import type {
+  ActivateCustomerRoleRequest,
+  ActivateExecutorRoleRequest,
   ApiError,
   AuthSessionResponse,
+  CustomerUser,
   DemoAccountsResponse,
+  ExecutorUser,
+  ListMyOrganizationsResponse,
   RegisterCustomerRequest,
   RegisterExecutorRequest,
 } from '@app/shared';
@@ -11,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from '@/core/query-client';
 import { AuthPortal } from './AuthPortal';
 import { clearStoredAuthToken, getStoredAuthToken, setStoredAuthToken } from './auth-storage';
+import { RoleSwitcherBar } from './RoleSwitcherBar';
 import { useAuthSession } from './use-auth';
 
 const demoAccountsPayload: DemoAccountsResponse = {
@@ -520,5 +526,241 @@ describe('Дополнительные способы входа', () => {
     expect(
       screen.getByRole('button', { name: 'Войти как профильный эксперт ассоциации' }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('RoleSwitcherBar (FLOW 08)', () => {
+  const baseCustomerUser = customerSession.user as CustomerUser;
+  const baseExecutorUser = executorSession.user as ExecutorUser;
+
+  afterEach(() => {
+    cleanup();
+    clearStoredAuthToken();
+    vi.restoreAllMocks();
+  });
+
+  const organizationsPayload: ListMyOrganizationsResponse = {
+    activeOrganizationId: '33333333-3333-4333-8333-333333333333',
+    items: [
+      {
+        organization: {
+          id: '33333333-3333-4333-8333-333333333333',
+          displayName: 'ООО «Вектор»',
+          legalName: 'Общество с ограниченной ответственностью «Вектор»',
+          inn: '7707083893',
+          createdByUserId: customerSession.user.id,
+          customerProfileId: '44444444-4444-4444-8444-444444444444',
+          contractorProfileId: null,
+          createdAt: '2026-12-10T10:00:00.000Z',
+          updatedAt: '2026-12-10T10:00:00.000Z',
+        },
+        membership: {
+          id: '55555555-5555-4555-8555-555555555555',
+          organizationId: '33333333-3333-4333-8333-333333333333',
+          userId: customerSession.user.id,
+          fullName: 'Анна Смирнова',
+          phone: '+79991112233',
+          role: 'owner',
+          status: 'active',
+          position: 'Директор по цифровизации',
+          joinedAt: '2026-12-10T10:00:00.000Z',
+          createdAt: '2026-12-10T10:00:00.000Z',
+        },
+      },
+    ],
+  };
+
+  it('opens executor onboarding form when hasExecutorProfile is false, shows FLOW 01 rule and submits activation', async () => {
+    let capturedPayload: ActivateExecutorRoleRequest | null = null;
+    const activatedSession: AuthSessionResponse = {
+      ...executorSession,
+      token: 'dual-role-executor-token',
+      user: {
+        ...executorSession.user,
+        id: customerSession.user.id,
+        fullName: customerSession.user.fullName,
+        hasCustomerProfile: true,
+        hasExecutorProfile: true,
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/api/v1/organizations/me')) {
+        return jsonResponse(organizationsPayload, 200);
+      }
+      if (url.endsWith('/api/v1/auth/activate-role/executor') && init?.method === 'POST') {
+        capturedPayload = JSON.parse(String(init.body)) as ActivateExecutorRoleRequest;
+        return jsonResponse(activatedSession, 201);
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    const userWithRestriction: CustomerUser = {
+      ...baseCustomerUser,
+      hasCustomerProfile: true,
+      hasExecutorProfile: false,
+      activeOrganizationId: organizationsPayload.activeOrganizationId,
+      hasActiveAccountRestriction: true,
+      accountRestrictionSummary: 'Временное ограничение аккаунта до проверки куратором',
+    };
+
+    const client = createQueryClient(false);
+    render(
+      <QueryClientProvider client={client}>
+        <RoleSwitcherBar user={userWithRestriction} token="customer-token" />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('ООО «Вектор» (Владелец)')).toBeInTheDocument();
+    expect(
+      screen.getByText('Профили, активные проекты и репутация заказчика и исполнителя разделены'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Временное ограничение аккаунта до проверки куратором',
+    );
+    expect(screen.getByRole('button', { name: 'Заказчик' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Исполнитель' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Исполнитель' }));
+
+    const form = screen.getByRole('form', { name: 'Первичное заполнение профиля исполнителя' });
+    expect(
+      within(form).getByText(/Верификация нового профиля исполнителя наследуется из FLOW 01/),
+    ).toBeInTheDocument();
+
+    fireEvent.change(within(form).getByLabelText('Специализация'), {
+      target: { value: 'ML / RAG-интеграции' },
+    });
+    fireEvent.change(within(form).getByLabelText('Уровень опыта'), {
+      target: { value: 'studio' },
+    });
+    fireEvent.change(within(form).getByLabelText('Ключевые навыки (через запятую)'), {
+      target: { value: 'Python, LangGraph, PostgreSQL' },
+    });
+    fireEvent.change(within(form).getByLabelText('Название профиля / студии (необязательно)'), {
+      target: { value: 'Студия Вектор AI' },
+    });
+    fireEvent.change(within(form).getByLabelText('Город (необязательно)'), {
+      target: { value: 'Москва' },
+    });
+
+    fireEvent.click(within(form).getByRole('button', { name: 'Активировать профиль исполнителя' }));
+
+    await waitFor(() => {
+      expect(getStoredAuthToken()).toBe('dual-role-executor-token');
+    });
+    expect(capturedPayload).toEqual({
+      specialization: 'ML / RAG-интеграции',
+      experienceLevel: 'studio',
+      skills: ['Python', 'LangGraph', 'PostgreSQL'],
+      displayName: 'Студия Вектор AI',
+      city: 'Москва',
+    });
+  });
+
+  it('opens customer onboarding form on 409 ROLE_PROFILE_ONBOARDING_REQUIRED and switches instantly when both profiles exist', async () => {
+    let switchPayload: unknown = null;
+    let activateCustomerPayload: ActivateCustomerRoleRequest | null = null;
+    let allowInstantSwitch = false;
+
+    const switchedCustomerSession: AuthSessionResponse = {
+      ...customerSession,
+      token: 'switched-customer-token',
+      user: {
+        ...customerSession.user,
+        hasCustomerProfile: true,
+        hasExecutorProfile: true,
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/api/v1/organizations/me')) {
+        return jsonResponse({ activeOrganizationId: null, items: [] }, 200);
+      }
+      if (url.endsWith('/api/v1/auth/switch-role') && init?.method === 'POST') {
+        switchPayload = JSON.parse(String(init.body));
+        if (!allowInstantSwitch) {
+          return jsonResponse(
+            {
+              error: {
+                code: 'ROLE_PROFILE_ONBOARDING_REQUIRED',
+                message: 'Для переключения на роль заказчика сначала заполните профиль компании',
+              },
+            },
+            409,
+          );
+        }
+        return jsonResponse(switchedCustomerSession, 200);
+      }
+      if (url.endsWith('/api/v1/auth/activate-role/customer') && init?.method === 'POST') {
+        activateCustomerPayload = JSON.parse(String(init.body)) as ActivateCustomerRoleRequest;
+        return jsonResponse(switchedCustomerSession, 201);
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    const client = createQueryClient(false);
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <RoleSwitcherBar user={baseExecutorUser} token="exec-token" />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Заказчик' }));
+    const customerForm = await screen.findByRole('form', {
+      name: 'Первичное заполнение профиля заказчика',
+    });
+    expect(switchPayload).toEqual({ targetRole: 'customer' });
+
+    fireEvent.change(within(customerForm).getByLabelText('Название компании'), {
+      target: { value: 'ООО «Импульс»' },
+    });
+    fireEvent.change(within(customerForm).getByLabelText('Отрасль (необязательно)'), {
+      target: { value: 'Логистика' },
+    });
+    fireEvent.click(
+      within(customerForm).getByRole('button', { name: 'Активировать профиль заказчика' }),
+    );
+
+    await waitFor(() => {
+      expect(getStoredAuthToken()).toBe('switched-customer-token');
+    });
+    expect(activateCustomerPayload).toEqual({
+      companyName: 'ООО «Импульс»',
+      industry: 'Логистика',
+    });
+
+    // Now simulate dual-role user switching instantly without onboarding form
+    allowInstantSwitch = true;
+    clearStoredAuthToken();
+    rerender(
+      <QueryClientProvider client={client}>
+        <RoleSwitcherBar
+          user={{
+            ...baseExecutorUser,
+            hasCustomerProfile: true,
+            hasExecutorProfile: true,
+          }}
+          token="dual-exec-token"
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Заказчик' }));
+
+    await waitFor(() => {
+      expect(getStoredAuthToken()).toBe('switched-customer-token');
+    });
+    expect(
+      screen.queryByRole('form', { name: 'Первичное заполнение профиля заказчика' }),
+    ).toBeNull();
   });
 });

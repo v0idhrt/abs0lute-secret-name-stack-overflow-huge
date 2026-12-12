@@ -66,6 +66,7 @@ export interface CreateBusinessDocumentRecordInput {
 
 export interface UpsertProfileInput {
   ownerUserId: string;
+  organizationId?: string | null;
   customerTrack: CustomerTrack;
   companyName: string;
   inn: string | null;
@@ -85,6 +86,7 @@ export interface UpsertProfileInput {
 }
 
 export interface UpdateProfilePatch {
+  organizationId?: string | null;
   customerTrack?: CustomerTrack;
   companyName?: string;
   inn?: string | null;
@@ -112,6 +114,8 @@ export interface ReplaceSystemInput {
 export interface CreateBusinessRequestRecordInput {
   businessProfileId: string;
   createdByUserId: string;
+  sourceProjectId?: string | null;
+  preselectedContractorId?: string | null;
   rawQuery: string;
   requestType: RequestType;
   desiredOutcome: string | null;
@@ -120,6 +124,8 @@ export interface CreateBusinessRequestRecordInput {
 
 export interface UpdateBusinessRequestPatch {
   status?: RequestStatus;
+  sourceProjectId?: string | null;
+  preselectedContractorId?: string | null;
   identifiedProblem?: string | null;
   rootCauses?: string | null;
   desiredOutcome?: string | null;
@@ -174,6 +180,7 @@ function mapProfileRow(row: BusinessProfileRow): BusinessProfile {
   return {
     id: row.id,
     ownerUserId: row.ownerUserId,
+    organizationId: row.organizationId ?? null,
     customerTrack: normalizeCustomerTrack(row.customerTrack),
     companyName: row.companyName,
     inn: row.inn ?? null,
@@ -222,6 +229,8 @@ function mapRequestRow(row: BusinessRequestRow): BusinessRequest {
     id: row.id,
     businessProfileId: row.businessProfileId,
     createdByUserId: row.createdByUserId,
+    sourceProjectId: row.sourceProjectId ?? null,
+    preselectedContractorId: row.preselectedContractorId ?? null,
     rawQuery: row.rawQuery,
     requestType: row.requestType,
     identifiedProblem: row.identifiedProblem ?? null,
@@ -350,6 +359,7 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
       const [updated] = await db
         .update(businessProfiles)
         .set({
+          ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
           customerTrack: input.customerTrack,
           companyName: input.companyName,
           inn: input.inn,
@@ -380,6 +390,7 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
       .insert(businessProfiles)
       .values({
         ownerUserId: input.ownerUserId,
+        organizationId: input.organizationId ?? null,
         customerTrack: input.customerTrack,
         companyName: input.companyName,
         inn: input.inn,
@@ -504,6 +515,8 @@ export class DrizzleBusinessProfileRepository implements BusinessProfileReposito
       .values({
         businessProfileId: input.businessProfileId,
         createdByUserId: input.createdByUserId,
+        sourceProjectId: input.sourceProjectId ?? null,
+        preselectedContractorId: input.preselectedContractorId ?? null,
         rawQuery: input.rawQuery,
         requestType: input.requestType,
         desiredOutcome: input.desiredOutcome,
@@ -657,6 +670,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
     const profile: BusinessProfile = {
       id: seed.profile.id,
       ownerUserId: seed.profile.ownerUserId,
+      organizationId: seed.profile.organizationId ?? null,
       customerTrack: normalizeCustomerTrack(seed.profile.customerTrack),
       companyName: seed.profile.companyName,
       inn: seed.profile.inn ?? null,
@@ -708,6 +722,8 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
         id: req.id,
         businessProfileId: req.businessProfileId,
         createdByUserId: req.createdByUserId,
+        sourceProjectId: req.sourceProjectId ?? null,
+        preselectedContractorId: req.preselectedContractorId ?? null,
         rawQuery: req.rawQuery,
         requestType: req.requestType,
         identifiedProblem: req.identifiedProblem ?? null,
@@ -789,6 +805,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
       }
       const updated: BusinessProfile = {
         ...existing,
+        ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
         customerTrack: input.customerTrack,
         companyName: input.companyName,
         inn: input.inn,
@@ -814,6 +831,7 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
     const profile: BusinessProfile = {
       id: profileId,
       ownerUserId: input.ownerUserId,
+      organizationId: input.organizationId ?? null,
       customerTrack: input.customerTrack,
       companyName: input.companyName,
       inn: input.inn,
@@ -920,6 +938,8 @@ export class InMemoryBusinessProfileRepository implements BusinessProfileReposit
       id: randomUUID(),
       businessProfileId: input.businessProfileId,
       createdByUserId: input.createdByUserId,
+      sourceProjectId: input.sourceProjectId ?? null,
+      preselectedContractorId: input.preselectedContractorId ?? null,
       rawQuery: input.rawQuery,
       requestType: input.requestType,
       identifiedProblem: null,

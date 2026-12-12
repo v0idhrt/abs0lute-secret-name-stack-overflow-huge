@@ -10,6 +10,7 @@ import {
   CuratorWorkspaceResponseSchema,
   CustomerReviewDeliveryRequestSchema,
   DeliverDealWorkRequestSchema,
+  ListCooperationHistoryResponseSchema,
   ListProjectDealsResponseSchema,
   ProjectDealSchema,
   ProposeSafeDealOfferRevisionRequestSchema,
@@ -26,6 +27,7 @@ import {
   curatorValidateMetrics,
   deliverDealWork,
   getCuratorWorkspace,
+  listCooperationHistory,
   listProjectDeals,
   proposeSafeDealOfferRevision,
   requestDealDeadlineChange,
@@ -65,6 +67,21 @@ const listDealsRoute = createRoute({
       content: { 'application/json': { schema: ListProjectDealsResponseSchema } },
     },
     400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+  },
+});
+
+const cooperationHistoryRoute = createRoute({
+  method: 'get',
+  path: '/cooperation-history',
+  tags: ['Deals'],
+  summary: 'Repeat-collaboration history with familiar contractors for Fast-Track preselection',
+  responses: {
+    200: {
+      description: 'Primary and repeat deals plus aggregated familiar contractors',
+      content: { 'application/json': { schema: ListCooperationHistoryResponseSchema } },
+    },
     401: unauthorizedError,
     403: forbiddenError,
   },
@@ -393,6 +410,11 @@ export const dealsRoutes = new OpenAPIHono({
   .openapi(listDealsRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     const result = await listProjectDeals(user, c.req.valid('query'));
+    return c.json(result, 200);
+  })
+  .openapi(cooperationHistoryRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const result = await listCooperationHistory(user);
     return c.json(result, 200);
   })
   .openapi(createDealRoute, async (c) => {

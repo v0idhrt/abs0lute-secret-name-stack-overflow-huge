@@ -8,6 +8,8 @@ import {
   CustomerProjectMarketplaceStateSchema,
   ExecutorProposalInboxItemSchema,
   GrantFullTzAccessRequestSchema,
+  LaunchFastTrackCollaborationRequestSchema,
+  LaunchFastTrackCollaborationResponseSchema,
   ListCollaborationProposalsResponseSchema,
   ListContractorCatalogueResponseSchema,
   ListExecutorProposalsResponseSchema,
@@ -48,6 +50,7 @@ import {
   getProjectMatching,
   getPublicCaseDetail,
   getPublicContractorReputation,
+  launchFastTrackCollaboration,
   listCollaborationProposals,
   listContractorCatalogue,
   listExecutorProposals,
@@ -386,6 +389,36 @@ const sendProposalsRoute = createRoute({
     201: {
       description: 'Created or refreshed collaboration proposals',
       content: { 'application/json': { schema: SendCollaborationProposalsResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const launchFastTrackRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/fast-track-launch',
+  tags: ['Matching'],
+  summary:
+    'Launch FLOW 02 collaboration for an approved Fast-Track project without re-running matching',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: {
+        'application/json': { schema: LaunchFastTrackCollaborationRequestSchema },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Collaboration proposal and negotiation thread for the preselected contractor',
+      content: {
+        'application/json': { schema: LaunchFastTrackCollaborationResponseSchema },
+      },
     },
     400: validationError,
     401: unauthorizedError,
@@ -860,6 +893,15 @@ export const matchingRoutes = new OpenAPIHono({
       c.req.valid('json'),
     );
     return c.json(result, 200);
+  })
+  .openapi(launchFastTrackRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const result = await launchFastTrackCollaboration(
+      c.req.header('authorization'),
+      sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 201);
   })
   .openapi(setContractorFullTzAccessRoute, async (c) => {
     const { sessionId } = c.req.valid('param');

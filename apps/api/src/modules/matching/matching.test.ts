@@ -86,7 +86,12 @@ async function requestJson(
   });
 }
 
-async function registerCustomerWithProfile(app: TestApp, email: string, companyName: string) {
+async function registerCustomerWithProfile(
+  app: TestApp,
+  email: string,
+  companyName: string,
+  inn?: string,
+) {
   const regRes = await requestJson(app, '/api/v1/auth/register/customer', {
     method: 'POST',
     body: {
@@ -105,6 +110,7 @@ async function registerCustomerWithProfile(app: TestApp, email: string, companyN
     body: {
       customerTrack: 'knows_problem',
       companyName,
+      ...(inn ? { inn } : {}),
     },
   });
   expect(onboardRes.status).toBe(200);
@@ -2680,5 +2686,72 @@ describe('matching module', () => {
     });
     expect(zeroSnap.transactional.hasPlatformSafeDealHistory).toBe(false);
     expect(zeroSnap.transactional.emptyHistoryLabel).toContain('отсутствует');
+  });
+
+  it('blocks self-dealing with the same INN on compatibility, invite and marketplace bid (FLOW 08 Section 2)', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'matching-self-dealing@example.ru',
+      'ООО Совпадающий ИНН',
+      '500100732259',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+
+    const compatibilityRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/contractors/${DEMO_CONTRACTOR_ID}/compatibility`,
+      { token: customer.token },
+    );
+    expect(compatibilityRes.status).toBe(200);
+    const compatibility = ManualInviteCompatibilityResponseSchema.parse(
+      await compatibilityRes.json(),
+    );
+    expect(compatibility.isEligible).toBe(false);
+    expect(compatibility.isSelfConflict).toBe(true);
+    expect(compatibility.blockingReasons.join(' ')).toContain('ИНН');
+
+    const inviteRes = await requestJson(app, `/api/v1/matching/projects/${session.id}/proposals`, {
+      method: 'POST',
+      token: customer.token,
+      body: { contractorIds: [DEMO_CONTRACTOR_ID] },
+    });
+    expect(inviteRes.status).toBe(409);
+    expect(((await inviteRes.json()) as { error: { code: string } }).error.code).toBe(
+      'SELF_DEALING_FORBIDDEN',
+    );
+
+    const publishRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/marketplace`,
+      {
+        method: 'POST',
+        token: customer.token,
+        body: {
+          hideCompanyName: true,
+          hideWebsite: true,
+          solutionType: 'Интеграция информационных систем',
+          requiredServices: ['Интеграция информационных систем'],
+          technologies: ['1С'],
+          customerNote: 'Готовы выделить ответственного за данные.',
+        },
+      },
+    );
+    expect(publishRes.status).toBe(201);
+    const order = MarketplaceOrderSchema.parse(await publishRes.json());
+
+    const executor = await loginDemoExecutor(app);
+    const bidRes = await requestJson(app, `/api/v1/matching/marketplace/orders/${order.id}/bids`, {
+      method: 'POST',
+      token: executor.token,
+      body: { mode: 'estimate', proposedCostRub: 500_000, costType: 'fixed' },
+    });
+    expect(bidRes.status).toBe(409);
+    expect(((await bidRes.json()) as { error: { code: string } }).error.code).toBe(
+      'SELF_DEALING_FORBIDDEN',
+    );
   });
 });

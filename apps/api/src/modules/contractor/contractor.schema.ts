@@ -9,6 +9,7 @@ import type { ContractorRecord } from './contractor.profile';
 export const contractorProfiles = pgTable('contractor_profiles', {
   id: text('id').primaryKey(),
   ownerUserId: uuid('owner_user_id').unique(),
+  organizationId: uuid('organization_id'),
   verificationStatus: text('verification_status')
     .$type<ContractorFullProfile['verificationStatus']>()
     .notNull(),
@@ -42,6 +43,7 @@ export function toRow({
   return {
     id: p.id,
     ownerUserId: p.ownerUserId,
+    organizationId: p.organizationId ?? null,
     verificationStatus: p.verificationStatus,
     details,
     txStats: stats,

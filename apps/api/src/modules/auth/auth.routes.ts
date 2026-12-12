@@ -1,5 +1,7 @@
 import { recordErrorEvent } from '@api/core/metrics';
 import {
+  ActivateCustomerRoleRequestSchema,
+  ActivateExecutorRoleRequestSchema,
   ApiErrorSchema,
   AuthSessionResponseSchema,
   AuthUserSchema,
@@ -13,11 +15,14 @@ import {
   SendCustomerPhoneCodeResponseSchema,
   SendExecutorPhoneCodeRequestSchema,
   SendExecutorPhoneCodeResponseSchema,
+  SwitchAccountRoleRequestSchema,
   VerifyCustomerPhoneCodeRequestSchema,
   VerifyExecutorPhoneCodeRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import {
+  activateCustomerRole,
+  activateExecutorRole,
   getCurrentUserFromHeader,
   listDemoAccounts,
   loginCurator,
@@ -29,6 +34,7 @@ import {
   registerExecutor,
   sendCustomerPhoneCode,
   sendExecutorPhoneCode,
+  switchAccountRole,
   verifyCustomerPhoneCode,
   verifyExecutorPhoneCode,
 } from './auth.service';
@@ -274,6 +280,168 @@ const meRoute = createRoute({
   },
 });
 
+const switchRoleRoute = createRoute({
+  method: 'post',
+  path: '/switch-role',
+  tags: ['Auth'],
+  summary: 'Switch active role between customer and executor for a dual-role account (FLOW 08)',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: SwitchAccountRoleRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated session with switched active role',
+      content: {
+        'application/json': {
+          schema: AuthSessionResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid request payload',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    401: {
+      description: 'Missing or invalid access token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Role switching is not available for staff accounts',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    409: {
+      description: 'Target role profile onboarding is required first',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+const activateCustomerRoleRoute = createRoute({
+  method: 'post',
+  path: '/activate-role/customer',
+  tags: ['Auth'],
+  summary: 'Activate the customer role and provision BusinessProfile + Organization (FLOW 08)',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: ActivateCustomerRoleRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Activated customer role session',
+      content: {
+        'application/json': {
+          schema: AuthSessionResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid request payload or INN/website',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    401: {
+      description: 'Missing or invalid access token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Role activation is not available for staff accounts',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+const activateExecutorRoleRoute = createRoute({
+  method: 'post',
+  path: '/activate-role/executor',
+  tags: ['Auth'],
+  summary:
+    'Activate the executor role and provision unverified FLOW 01 ContractorProfile + Organization (FLOW 08)',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: ActivateExecutorRoleRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Activated executor role session',
+      content: {
+        'application/json': {
+          schema: AuthSessionResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid request payload or INN',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    401: {
+      description: 'Missing or invalid access token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    403: {
+      description: 'Role activation is not available for staff accounts',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
 export const authRoutes = new OpenAPIHono({
   defaultHook: (result, c) => {
     if (result.success) {
@@ -445,4 +613,16 @@ export const authRoutes = new OpenAPIHono({
   .openapi(meRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     return c.json(user, 200);
+  })
+  .openapi(switchRoleRoute, async (c) => {
+    const session = await switchAccountRole(c.req.header('authorization'), c.req.valid('json'));
+    return c.json(session, 200);
+  })
+  .openapi(activateCustomerRoleRoute, async (c) => {
+    const session = await activateCustomerRole(c.req.header('authorization'), c.req.valid('json'));
+    return c.json(session, 201);
+  })
+  .openapi(activateExecutorRoleRoute, async (c) => {
+    const session = await activateExecutorRole(c.req.header('authorization'), c.req.valid('json'));
+    return c.json(session, 201);
   });

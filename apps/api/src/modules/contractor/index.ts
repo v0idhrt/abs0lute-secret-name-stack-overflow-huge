@@ -8,6 +8,9 @@ export interface RecordSafeDealAcceptedInput {
   contractorId: string;
   safeDealId: string;
   obligationUnitId?: string;
+  counterpartyKey?: string | null;
+  isRepeatCollaboration?: boolean;
+  sourceProjectId?: string | null;
   eventKey?: string;
   projectTitle: string;
   clientName: string | null;
@@ -73,9 +76,12 @@ export { resetContractorRepository } from './contractor.repository';
 export { contractorRoutes } from './contractor.routes';
 export { seedContractors } from './contractor.seed';
 export {
+  type EnsureContractorProfileForRoleActivationInput,
+  ensureContractorProfileForRoleActivation,
   findContractorFullProfileById,
   findContractorFullProfileByOwnerUserId,
   findPublicContractorById,
+  getUserAccountRestrictionStatus,
   listAllContractorFullProfiles,
   listPublicVerifiedContractors,
 } from './contractor.service';

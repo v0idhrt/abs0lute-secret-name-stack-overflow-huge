@@ -3,6 +3,7 @@ export { diagnosticRoutes } from './diagnostic.routes';
 export {
   approveMyTechnicalSpec,
   confirmMyDiagnosticProblem,
+  createMyFastTrackProject,
   type DiagnosticSessionTzInfo,
   findDiagnosticSessionTzInfo,
   getMyDiagnosticSession,
@@ -10,6 +11,7 @@ export {
   reopenMyDiagnosticConfirmation,
   startMyDiagnosticSession,
   submitMyDiagnosticAnswer,
+  submitMyFastTrackClarification,
   updateMyDiagnosticConfirmationDraft,
 } from './diagnostic.service';
 export {

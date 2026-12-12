@@ -1,4 +1,12 @@
 import { objectStorage } from '@api/core/storage';
+import {
+  DEMO_CONTRACTOR_MARIA_ORGANIZATION_ID,
+  DEMO_CONTRACTOR_PENDING_ORGANIZATION_ID,
+  DEMO_CONTRACTOR_RANK_A_ORGANIZATION_ID,
+  DEMO_CONTRACTOR_RANK_B_ORGANIZATION_ID,
+  DEMO_CONTRACTOR_RANK_C_ORGANIZATION_ID,
+  DEMO_CONTRACTOR_YOUNG_ORGANIZATION_ID,
+} from '@api/modules/organizations';
 import type {
   ContractorPortfolioCase,
   ContractorViolationRecord,
@@ -6,6 +14,7 @@ import type {
   SupportingDocumentKind,
   VerifiedImplementationMetricPublic,
 } from '@app/shared';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { prepareDocument, storageKey, storeDocument } from './contractor.documents';
 import {
@@ -249,13 +258,16 @@ export function contractorSeeds(): ContractorRecord[] {
     '7710140679',
     'Москва',
   );
+  a.profile.organizationId = DEMO_CONTRACTOR_RANK_A_ORGANIZATION_ID;
   const b = company(
     'contractor-rank-b-proven-external',
     'Интегратор «Системный Контур»',
     '7812014560',
     'Санкт-Петербург',
   );
+  b.profile.organizationId = DEMO_CONTRACTOR_RANK_B_ORGANIZATION_ID;
   const c = company('contractor-rank-c-delayed', 'Студия «БетаСофт»', '7707049388', 'Москва');
+  c.profile.organizationId = DEMO_CONTRACTOR_RANK_C_ORGANIZATION_ID;
   for (const record of [a, b, c]) {
     leads.forEach(([title, problem, solution, result, industry], i) => {
       const item = project(record, title, problem, solution, result, {
@@ -267,6 +279,7 @@ export function contractorSeeds(): ContractorRecord[] {
     });
   }
   const pending = company(pendingId, 'ООО «ТехноВектор Групп»', '7707083893', 'Москва');
+  pending.profile.organizationId = DEMO_CONTRACTOR_PENDING_ORGANIZATION_ID;
   pending.profile.verificationStatus = 'pending_review';
   pending.profile.additionalInfoForManager =
     'Перенесли команду и действующие договоры из сестринской компании с ИНН 7736207543. Часть выручки отражена в её отчётности.';
@@ -286,6 +299,7 @@ export function contractorSeeds(): ContractorRecord[] {
   const maria = specialist('contractor-demo-maria-kovaleva', 'Мария Ковалёва', '500100732259');
   const m = maria.profile;
   m.ownerUserId = '00000000-0000-4000-8000-000000000002';
+  m.organizationId = DEMO_CONTRACTOR_MARIA_ORGANIZATION_ID;
   m.headline = 'ML / LLM-инженер · RAG и OCR для документооборота';
   m.shortDescription =
     'Создаю поиск по регламентам и автоматизирую распознавание первичных документов для логистики.';
@@ -356,6 +370,7 @@ export function contractorSeeds(): ContractorRecord[] {
 
   const young = specialist('contractor-young-specialist', 'Артём Лебедев', '770123456703');
   const y = young.profile;
+  y.organizationId = DEMO_CONTRACTOR_YOUNG_ORGANIZATION_ID;
   y.headline = 'Начинающий разработчик веб-приложений';
   y.shortDescription = 'Разрабатываю небольшие веб-сервисы и готов работать с наставником.';
   y.solutionTypes = ['Веб-приложение', 'Аналитическая система'];
@@ -492,5 +507,14 @@ export function contractorSeeds(): ContractorRecord[] {
 
 export async function seedContractors(db: PostgresJsDatabase): Promise<void> {
   await ensureSeedDocuments();
-  await db.insert(contractorProfiles).values(contractorSeeds().map(toRow)).onConflictDoNothing();
+  const rows = contractorSeeds().map(toRow);
+  await db.insert(contractorProfiles).values(rows).onConflictDoNothing();
+  for (const row of rows) {
+    if (row.organizationId) {
+      await db
+        .update(contractorProfiles)
+        .set({ organizationId: row.organizationId })
+        .where(and(eq(contractorProfiles.id, row.id), isNull(contractorProfiles.organizationId)));
+    }
+  }
 }

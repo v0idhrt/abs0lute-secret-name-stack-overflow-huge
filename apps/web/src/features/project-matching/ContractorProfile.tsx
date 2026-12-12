@@ -253,6 +253,7 @@ export interface ContractorProfileProps {
   disabled?: boolean;
   actionLabel?: string;
   onSelect?: () => void;
+  onFastTrackPropose?: () => void;
   onClose: () => void;
 }
 
@@ -269,6 +270,7 @@ export function ContractorProfile({
   disabled = false,
   actionLabel,
   onSelect,
+  onFastTrackPropose,
   onClose,
 }: ContractorProfileProps) {
   const { data, isPending, error } = useContractorProfile(token, contractorId, sessionId);
@@ -550,6 +552,17 @@ export function ContractorProfile({
           {onSelect && (
             <button type="button" className={BUTTON} disabled={disabled} onClick={onSelect}>
               {resolvedActionLabel}
+            </button>
+          )}
+
+          {onFastTrackPropose && (
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={disabled}
+              onClick={onFastTrackPropose}
+            >
+              Предложить новый проект (Fast-Track)
             </button>
           )}
         </div>

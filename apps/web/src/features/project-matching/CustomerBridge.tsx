@@ -21,6 +21,7 @@ import {
   TRANSACTIONAL_RELIABILITY_LABELS,
 } from '@app/shared';
 import { useState } from 'react';
+import { FastTrackProjectModal } from '@/features/fast-track';
 import { Area, Check, Field, Form, Select } from './bridge-controls';
 import { BADGE, BUTTON, PANEL } from './ContractorProfile';
 import {
@@ -567,6 +568,7 @@ function DealCard({
   const review = useReviewDelivery(token, sessionId, deal.id);
   const submitMetrics = useSubmitMetrics(token, sessionId, deal);
   const confirmMetrics = useConfirmMetrics(token, sessionId, deal.id);
+  const [fastTrackOpen, setFastTrackOpen] = useState(false);
   const status = deal.safeDealStatus
     ? SAFE_DEAL_STATUS_LABELS[deal.safeDealStatus]
     : deal.externalStatus
@@ -756,6 +758,21 @@ function DealCard({
           </div>
         </Form>
       )}
+
+      <div className="space-y-2">
+        <button type="button" className={BUTTON} onClick={() => setFastTrackOpen(true)}>
+          Предложить новый проект
+        </button>
+        {fastTrackOpen && (
+          <FastTrackProjectModal
+            token={token}
+            contractorId={deal.contractorId}
+            contractorName={deal.contractorName}
+            defaultSourceProjectId={deal.sessionId}
+            onClose={() => setFastTrackOpen(false)}
+          />
+        )}
+      </div>
     </div>
   );
 }

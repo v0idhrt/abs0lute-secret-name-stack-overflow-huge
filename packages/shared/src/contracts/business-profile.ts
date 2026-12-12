@@ -341,6 +341,7 @@ export type DeepSearchSummary = z.infer<typeof DeepSearchSummarySchema>;
 export const BusinessProfileSchema = z.object({
   id: z.string().uuid(),
   ownerUserId: z.string().uuid(),
+  organizationId: z.string().uuid().nullable().optional(),
   customerTrack: CustomerTrackSchema,
   companyName: z.string(),
   inn: z.string().nullable(),
@@ -386,6 +387,8 @@ export const BusinessRequestSchema = z.object({
   id: z.string().uuid(),
   businessProfileId: z.string().uuid(),
   createdByUserId: z.string().uuid(),
+  sourceProjectId: z.string().uuid().nullable().optional(),
+  preselectedContractorId: z.string().nullable().optional(),
   rawQuery: z.string(),
   requestType: RequestTypeSchema,
   identifiedProblem: z.string().nullable(),

@@ -62,6 +62,13 @@ export interface CreateDiagnosticSessionRecordInput {
   currentQuestion: DiagnosticQuestion | null;
   problemProposal: ProblemConfirmationProposal | null;
   result: DiagnosticFinalResult | null;
+  sourceProjectId?: string | null;
+  preselectedContractorId?: string | null;
+  isFastTrack?: boolean;
+  usePreviousContext?: boolean;
+  fastTrackTitle?: string | null;
+  substantialChangeDetected?: boolean;
+  substantialChangeReason?: string | null;
   engineState: DiagnosticEngineInternalState;
 }
 
@@ -79,6 +86,13 @@ export interface UpdateDiagnosticSessionRecordPatch {
   currentQuestion?: DiagnosticQuestion | null;
   problemProposal?: ProblemConfirmationProposal | null;
   result?: DiagnosticFinalResult | null;
+  sourceProjectId?: string | null;
+  preselectedContractorId?: string | null;
+  isFastTrack?: boolean;
+  usePreviousContext?: boolean;
+  fastTrackTitle?: string | null;
+  substantialChangeDetected?: boolean;
+  substantialChangeReason?: string | null;
   engineState?: DiagnosticEngineInternalState;
 }
 
@@ -168,6 +182,13 @@ function mapSessionRow(
     currentQuestion: row.currentQuestion ?? null,
     problemProposal: row.problemProposal ?? null,
     result: row.status === 'completed' ? (row.result ?? null) : null,
+    sourceProjectId: row.sourceProjectId ?? null,
+    preselectedContractorId: row.preselectedContractorId ?? null,
+    isFastTrack: row.isFastTrack,
+    usePreviousContext: row.usePreviousContext,
+    fastTrackTitle: row.fastTrackTitle ?? null,
+    substantialChangeDetected: row.substantialChangeDetected,
+    substantialChangeReason: row.substantialChangeReason ?? null,
     engineState: row.engineState,
     ...projectEngineState(row.engineState),
     createdAt: row.createdAt.toISOString(),
@@ -187,6 +208,10 @@ function toSummary(
     | 'engineState'
     | 'classification'
     | 'result'
+    | 'sourceProjectId'
+    | 'preselectedContractorId'
+    | 'isFastTrack'
+    | 'fastTrackTitle'
     | 'createdAt'
     | 'updatedAt'
   >,
@@ -203,6 +228,10 @@ function toSummary(
     turnsCount,
     ragCoverage: session.engineState.ragRetrieval?.coverage,
     expertReviewStatus: session.engineState.expertReview?.status ?? null,
+    sourceProjectId: session.sourceProjectId ?? null,
+    preselectedContractorId: session.preselectedContractorId ?? null,
+    isFastTrack: session.isFastTrack ?? false,
+    fastTrackTitle: session.fastTrackTitle ?? null,
     businessFunctionL0: session.classification.businessFunctionL0,
     processFamilyL1: session.classification.processFamilyL1,
     confirmedProblem: completedResult?.taskCard.confirmedProblem ?? null,
@@ -304,6 +333,13 @@ export class DrizzleDiagnosticRepository implements DiagnosticRepository {
         currentQuestion: input.currentQuestion,
         problemProposal: input.problemProposal,
         result: input.status === 'completed' ? input.result : null,
+        sourceProjectId: input.sourceProjectId ?? null,
+        preselectedContractorId: input.preselectedContractorId ?? null,
+        isFastTrack: input.isFastTrack ?? false,
+        usePreviousContext: input.usePreviousContext ?? false,
+        fastTrackTitle: input.fastTrackTitle ?? null,
+        substantialChangeDetected: input.substantialChangeDetected ?? false,
+        substantialChangeReason: input.substantialChangeReason ?? null,
         engineState: input.engineState,
         createdAt: now,
         updatedAt: now,
@@ -434,6 +470,13 @@ export class InMemoryDiagnosticRepository implements DiagnosticRepository {
       currentQuestion: structuredClone(input.currentQuestion),
       problemProposal: structuredClone(input.problemProposal),
       result: input.status === 'completed' ? structuredClone(input.result) : null,
+      sourceProjectId: input.sourceProjectId ?? null,
+      preselectedContractorId: input.preselectedContractorId ?? null,
+      isFastTrack: input.isFastTrack ?? false,
+      usePreviousContext: input.usePreviousContext ?? false,
+      fastTrackTitle: input.fastTrackTitle ?? null,
+      substantialChangeDetected: input.substantialChangeDetected ?? false,
+      substantialChangeReason: input.substantialChangeReason ?? null,
       engineState: structuredClone(input.engineState),
       createdAt: nowIso,
       updatedAt: nowIso,

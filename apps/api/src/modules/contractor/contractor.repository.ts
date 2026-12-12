@@ -89,17 +89,28 @@ export class DrizzleContractorRepository implements ContractorRepository {
   }
   async list() {
     const db = await this.db();
-    return (await db.select().from(profiles)).map((row) => row.details.profile);
+    return (await db.select().from(profiles)).map((row) => ({
+      ...row.details.profile,
+      organizationId: row.details.profile.organizationId ?? row.organizationId ?? null,
+    }));
   }
   async find(id: string) {
     const db = await this.db();
     const [row] = await db.select().from(profiles).where(eq(profiles.id, id));
-    return row?.details.profile ?? null;
+    if (!row) return null;
+    return {
+      ...row.details.profile,
+      organizationId: row.details.profile.organizationId ?? row.organizationId ?? null,
+    };
   }
   async byOwner(userId: string) {
     const db = await this.db();
     const [row] = await db.select().from(profiles).where(eq(profiles.ownerUserId, userId));
-    return row?.details.profile ?? null;
+    if (!row) return null;
+    return {
+      ...row.details.profile,
+      organizationId: row.details.profile.organizationId ?? row.organizationId ?? null,
+    };
   }
   async provision(record: ContractorRecord) {
     const db = await this.db();

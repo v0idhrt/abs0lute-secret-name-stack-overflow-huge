@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
 import type { CustomerProfile, ExecutorProfile, UserRole } from '@app/shared';
-import { eq } from 'drizzle-orm';
+import { eq, isNotNull, or } from 'drizzle-orm';
 import { hashPassword } from './auth.crypto';
 import { users } from './auth.schema';
 import { demoUserSeeds, normalizeEmail } from './auth.seed';
@@ -32,12 +32,22 @@ export interface CreateAuthUserInput {
   executorProfile?: ExecutorProfile | null;
 }
 
+export interface UpdateAuthRolesAndProfilesPatch {
+  role?: UserRole;
+  customerProfile?: CustomerProfile | null;
+  executorProfile?: ExecutorProfile | null;
+}
+
 export interface AuthRepository {
   findByPhone(phone: string): Promise<StoredAuthUser | null>;
   findByEmail(email: string): Promise<StoredAuthUser | null>;
   findById(id: string): Promise<StoredAuthUser | null>;
   listByRole(role: UserRole): Promise<StoredAuthUser[]>;
   updateContacts(id: string, fullName: string, email: string): Promise<void>;
+  updateRolesAndProfiles(
+    id: string,
+    patch: UpdateAuthRolesAndProfilesPatch,
+  ): Promise<StoredAuthUser>;
   create(input: CreateAuthUserInput): Promise<StoredAuthUser>;
 }
 
@@ -63,11 +73,44 @@ export class DrizzleAuthRepository implements AuthRepository {
   }
 
   async listByRole(role: UserRole): Promise<StoredAuthUser[]> {
+    if (role === 'executor') {
+      return getDb()
+        .select()
+        .from(users)
+        .where(or(eq(users.role, 'executor'), isNotNull(users.executorProfile)));
+    }
+    if (role === 'customer') {
+      return getDb()
+        .select()
+        .from(users)
+        .where(or(eq(users.role, 'customer'), isNotNull(users.customerProfile)));
+    }
     return getDb().select().from(users).where(eq(users.role, role));
   }
 
   async updateContacts(id: string, fullName: string, email: string) {
     await getDb().update(users).set({ fullName, email }).where(eq(users.id, id));
+  }
+
+  async updateRolesAndProfiles(
+    id: string,
+    patch: UpdateAuthRolesAndProfilesPatch,
+  ): Promise<StoredAuthUser> {
+    const [row] = await getDb()
+      .update(users)
+      .set({
+        ...(patch.role !== undefined ? { role: patch.role } : {}),
+        ...(patch.customerProfile !== undefined ? { customerProfile: patch.customerProfile } : {}),
+        ...(patch.executorProfile !== undefined ? { executorProfile: patch.executorProfile } : {}),
+      })
+      .where(eq(users.id, id))
+      .returning();
+
+    if (!row) {
+      throw new Error('Failed to update auth user role/profile');
+    }
+
+    return row;
   }
   async create(input: CreateAuthUserInput): Promise<StoredAuthUser> {
     const [row] = await getDb()
@@ -152,8 +195,14 @@ export class InMemoryAuthRepository implements AuthRepository {
   async listByRole(role: UserRole): Promise<StoredAuthUser[]> {
     const result: StoredAuthUser[] = [];
     for (const user of this.store.values()) {
-      if (user.role === role) {
-        result.push({ ...user });
+      const matches =
+        role === 'executor'
+          ? user.role === 'executor' || user.executorProfile !== null
+          : role === 'customer'
+            ? user.role === 'customer' || user.customerProfile !== null
+            : user.role === role;
+      if (matches) {
+        result.push(structuredClone(user));
       }
     }
     return result;
@@ -162,6 +211,28 @@ export class InMemoryAuthRepository implements AuthRepository {
   async updateContacts(id: string, fullName: string, email: string) {
     const user = this.store.get(id);
     if (user) this.store.set(id, { ...user, fullName, email });
+  }
+
+  async updateRolesAndProfiles(
+    id: string,
+    patch: UpdateAuthRolesAndProfilesPatch,
+  ): Promise<StoredAuthUser> {
+    const existing = this.store.get(id);
+    if (!existing) {
+      throw new Error('Auth user not found');
+    }
+    const updated: StoredAuthUser = {
+      ...existing,
+      ...(patch.role !== undefined ? { role: patch.role } : {}),
+      ...(patch.customerProfile !== undefined
+        ? { customerProfile: structuredClone(patch.customerProfile) }
+        : {}),
+      ...(patch.executorProfile !== undefined
+        ? { executorProfile: structuredClone(patch.executorProfile) }
+        : {}),
+    };
+    this.store.set(id, updated);
+    return structuredClone(updated);
   }
   async create(input: CreateAuthUserInput): Promise<StoredAuthUser> {
     const user: StoredAuthUser = {

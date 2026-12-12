@@ -1,97 +1,175 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
-import type {
-  AuthSessionResponse,
-  AuthUser,
-  CustomerPhoneVerifyResponse,
-  DemoAccountsResponse,
-  ExecutorPhoneVerifyResponse,
-  ExecutorUser,
-  ExpertUser,
-  LoginRequest,
-  RegisterCustomerRequest,
-  RegisterExecutorRequest,
-  SendCustomerPhoneCodeRequest,
-  SendCustomerPhoneCodeResponse,
-  SendExecutorPhoneCodeRequest,
-  SendExecutorPhoneCodeResponse,
-  UserRole,
-  VerifyCustomerPhoneCodeRequest,
-  VerifyExecutorPhoneCodeRequest,
+import { ensureCustomerBusinessProfileForRoleActivation } from '@api/modules/business-profile';
+import {
+  ensureContractorProfileForRoleActivation,
+  getUserAccountRestrictionStatus,
+} from '@api/modules/contractor';
+import { listActiveOrganizationsForUser } from '@api/modules/organizations';
+import {
+  type ActivateCustomerRoleRequest,
+  type ActivateExecutorRoleRequest,
+  type AuthSessionResponse,
+  type AuthUser,
+  type CustomerPhoneVerifyResponse,
+  type CustomerProfile,
+  type DemoAccountsResponse,
+  type ExecutorPhoneVerifyResponse,
+  type ExecutorProfile,
+  type ExecutorUser,
+  type ExpertUser,
+  type LoginRequest,
+  normalizeCounterpartyInn,
+  type RegisterCustomerRequest,
+  type RegisterExecutorRequest,
+  type SendCustomerPhoneCodeRequest,
+  type SendCustomerPhoneCodeResponse,
+  type SendExecutorPhoneCodeRequest,
+  type SendExecutorPhoneCodeResponse,
+  type SwitchAccountRoleRequest,
+  type SwitchableAccountRole,
+  type UserRole,
+  type VerifyCustomerPhoneCodeRequest,
+  type VerifyExecutorPhoneCodeRequest,
 } from '@app/shared';
 import { hashPassword, issueAccessToken, verifyAccessToken, verifyPassword } from './auth.crypto';
 import { getAuthRepository, type StoredAuthUser } from './auth.repository';
 import { getDemoAccountsPreview, normalizeEmail } from './auth.seed';
 import { consumePhoneCode, issuePhoneCode, PHONE_CODE_TTL_SECONDS } from './phone-codes';
 
-function toAuthUser(user: StoredAuthUser): AuthUser {
+function isSwitchableAccount(user: StoredAuthUser): boolean {
+  return user.role === 'customer' || user.role === 'executor';
+}
+
+function resolveEffectiveRole(user: StoredAuthUser, activeRoleOverride?: UserRole): UserRole {
+  if (activeRoleOverride === 'customer' && user.customerProfile !== null) {
+    return 'customer';
+  }
+  if (activeRoleOverride === 'executor' && user.executorProfile !== null) {
+    return 'executor';
+  }
+  return user.role;
+}
+
+async function toAuthUser(user: StoredAuthUser, activeRoleOverride?: UserRole): Promise<AuthUser> {
+  const hasCustomerProfile = user.customerProfile !== null;
+  const hasExecutorProfile = user.executorProfile !== null;
+  const availableRoles: SwitchableAccountRole[] = [];
+  if (hasCustomerProfile) availableRoles.push('customer');
+  if (hasExecutorProfile) availableRoles.push('executor');
+
+  const effectiveRole = resolveEffectiveRole(user, activeRoleOverride);
+
+  const [activeOrganizations, restriction] = await Promise.all([
+    listActiveOrganizationsForUser(user.id),
+    getUserAccountRestrictionStatus(user.id),
+  ]);
+
+  const matchedOrganization =
+    effectiveRole === 'customer'
+      ? (activeOrganizations.find((ctx) => ctx.organization.customerProfileId !== null) ??
+        activeOrganizations[0])
+      : effectiveRole === 'executor'
+        ? (activeOrganizations.find((ctx) => ctx.organization.contractorProfileId !== null) ??
+          activeOrganizations[0])
+        : activeOrganizations[0];
+
   const base = {
     id: user.id,
     email: user.email,
     phone: user.phone ?? null,
     fullName: user.fullName,
     isDemo: user.isDemo,
+    availableRoles,
+    hasCustomerProfile,
+    hasExecutorProfile,
+    activeOrganizationId: matchedOrganization?.organization.id ?? null,
+    hasActiveAccountRestriction: restriction.hasActiveRestriction,
+    accountRestrictionSummary: restriction.summary,
     createdAt: user.createdAt.toISOString(),
   };
 
-  if (user.role === 'customer') {
+  if (effectiveRole === 'customer') {
     if (!user.customerProfile) {
       throw new AppError('USER_PROFILE_MISSING', 'Профиль пользователя повреждён', 500);
     }
     return { ...base, role: 'customer', customerProfile: user.customerProfile };
   }
 
-  if (user.role === 'executor') {
+  if (effectiveRole === 'executor') {
     if (!user.executorProfile) {
       throw new AppError('USER_PROFILE_MISSING', 'Профиль пользователя повреждён', 500);
     }
     return { ...base, role: 'executor', executorProfile: user.executorProfile };
   }
 
-  if (user.role === 'manager') {
+  if (effectiveRole === 'manager') {
     return { ...base, role: 'manager' };
   }
 
-  if (user.role === 'expert') {
+  if (effectiveRole === 'expert') {
     return { ...base, role: 'expert' };
   }
 
   return { ...base, role: 'curator' };
 }
 
-async function createSession(user: StoredAuthUser): Promise<AuthSessionResponse> {
-  const { token, expiresAt } = await issueAccessToken(user);
+async function createSession(
+  user: StoredAuthUser,
+  activeRoleOverride?: UserRole,
+): Promise<AuthSessionResponse> {
+  const effectiveRole = resolveEffectiveRole(user, activeRoleOverride);
+  const { token, expiresAt } = await issueAccessToken({
+    id: user.id,
+    role: effectiveRole,
+    email: user.email,
+  });
   return {
     token,
     expiresAt,
-    user: toAuthUser(user),
+    user: await toAuthUser(user, effectiveRole),
   };
 }
 
 async function loginAs(expectedRole: UserRole, input: LoginRequest): Promise<AuthSessionResponse> {
   const action = `login_${expectedRole}`;
-  const user = await getAuthRepository().findByEmail(input.email);
+  const repository = getAuthRepository();
+  const user = await repository.findByEmail(input.email);
 
   if (!user || !verifyPassword(input.password, user.passwordHash)) {
     recordDomainEvent('auth', action, 'invalid_credentials');
     throw new AppError('INVALID_CREDENTIALS', 'Неверный email или пароль', 401);
   }
 
+  let activeUser = user;
   if (user.role !== expectedRole) {
-    recordDomainEvent('auth', action, 'role_mismatch');
-    throw new AppError(
-      'ROLE_MISMATCH',
-      user.role === 'executor'
-        ? 'Этот аккаунт зарегистрирован как исполнитель. Используйте вход для исполнителей.'
-        : user.role !== 'customer'
-          ? 'Этот аккаунт зарегистрирован для другой роли.'
-          : 'Этот аккаунт зарегистрирован как заказчик. Используйте вход для заказчиков.',
-      403,
-    );
+    const canSwitchToCustomer =
+      expectedRole === 'customer' && isSwitchableAccount(user) && user.customerProfile !== null;
+    const canSwitchToExecutor =
+      expectedRole === 'executor' && isSwitchableAccount(user) && user.executorProfile !== null;
+
+    if (canSwitchToCustomer || canSwitchToExecutor) {
+      activeUser = await repository.updateRolesAndProfiles(user.id, { role: expectedRole });
+    } else {
+      recordDomainEvent('auth', action, 'role_mismatch');
+      throw new AppError(
+        'ROLE_MISMATCH',
+        user.role === 'executor' && expectedRole === 'customer'
+          ? 'Этот аккаунт зарегистрирован как исполнитель. Войдите в аккаунт исполнителя и включите роль заказчика в переключателе профиля.'
+          : user.role === 'customer' && expectedRole === 'executor'
+            ? 'Этот аккаунт зарегистрирован как заказчик. Войдите в аккаунт заказчика и включите роль исполнителя в переключателе профиля.'
+            : user.role === 'executor'
+              ? 'Этот аккаунт зарегистрирован как исполнитель. Используйте вход для исполнителей.'
+              : user.role !== 'customer'
+                ? 'Этот аккаунт зарегистрирован для другой роли.'
+                : 'Этот аккаунт зарегистрирован как заказчик. Используйте вход для заказчиков.',
+        403,
+      );
+    }
   }
 
-  const session = await createSession(user);
+  const session = await createSession(activeUser, expectedRole);
   recordDomainEvent('auth', action, 'ok');
   return session;
 }
@@ -186,16 +264,16 @@ export async function loginExecutor(input: LoginRequest): Promise<AuthSessionRes
   return loginAs('executor', input);
 }
 
-export async function getCurrentUserFromHeader(authHeader: string | undefined): Promise<AuthUser> {
+async function resolveAuthenticatedTokenAndUser(
+  authHeader: string | undefined,
+): Promise<{ user: StoredAuthUser; tokenRole: UserRole }> {
   if (!authHeader) {
-    recordDomainEvent('auth', 'me', 'unauthorized');
     throw unauthorized();
   }
 
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   const token = match?.[1];
   if (!token) {
-    recordDomainEvent('auth', 'me', 'unauthorized');
     throw unauthorized();
   }
 
@@ -203,17 +281,28 @@ export async function getCurrentUserFromHeader(authHeader: string | undefined): 
     const payload = await verifyAccessToken(token);
     const user = await getAuthRepository().findById(payload.sub);
     if (!user) {
-      recordDomainEvent('auth', 'me', 'unauthorized');
       throw unauthorized();
     }
-    const authUser = toAuthUser(user);
-    recordDomainEvent('auth', 'me', 'ok');
-    return authUser;
+    return { user, tokenRole: payload.role };
   } catch (error) {
     if (error instanceof AppError) {
       throw error;
     }
+    throw unauthorized();
+  }
+}
+
+export async function getCurrentUserFromHeader(authHeader: string | undefined): Promise<AuthUser> {
+  try {
+    const { user, tokenRole } = await resolveAuthenticatedTokenAndUser(authHeader);
+    const authUser = await toAuthUser(user, tokenRole);
+    recordDomainEvent('auth', 'me', 'ok');
+    return authUser;
+  } catch (error) {
     recordDomainEvent('auth', 'me', 'unauthorized');
+    if (error instanceof AppError) {
+      throw error;
+    }
     throw unauthorized();
   }
 }
@@ -221,6 +310,9 @@ export async function getCurrentUserFromHeader(authHeader: string | undefined): 
 async function findCustomerByPhone(phone: string) {
   const user = await getAuthRepository().findByPhone(phone);
   if (user && user.role !== 'customer') {
+    if (isSwitchableAccount(user) && user.customerProfile !== null) {
+      return user;
+    }
     recordDomainEvent('auth', 'customer_phone', 'role_mismatch');
     throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
   }
@@ -246,24 +338,27 @@ export async function verifyCustomerPhoneCode(
 ): Promise<CustomerPhoneVerifyResponse> {
   consumePhoneCode(input.phone, input.code);
   const existing = await findCustomerByPhone(input.phone);
-  const user =
-    existing ??
-    (await getAuthRepository().create({
-      phone: input.phone,
-      email: `phone-${input.phone.replace(/\D+/g, '')}-${randomUUID().slice(0, 8)}@customer.local`,
-      passwordHash: hashPassword(randomUUID()),
-      role: 'customer',
-      fullName: input.fullName.trim(),
-      customerProfile: {
-        companyName: input.companyName?.trim() || 'Компания заказчика',
-        companyWebsite: input.companyWebsite?.trim() || null,
-        businessDescription: input.businessDescription?.trim() || null,
-        position: null,
-        industry: null,
-        businessGoal: null,
-      },
-    }));
-  const session = await createSession(user);
+  const repository = getAuthRepository();
+  const user = existing
+    ? existing.role === 'customer'
+      ? existing
+      : await repository.updateRolesAndProfiles(existing.id, { role: 'customer' })
+    : await repository.create({
+        phone: input.phone,
+        email: `phone-${input.phone.replace(/\D+/g, '')}-${randomUUID().slice(0, 8)}@customer.local`,
+        passwordHash: hashPassword(randomUUID()),
+        role: 'customer',
+        fullName: input.fullName.trim(),
+        customerProfile: {
+          companyName: input.companyName?.trim() || 'Компания заказчика',
+          companyWebsite: input.companyWebsite?.trim() || null,
+          businessDescription: input.businessDescription?.trim() || null,
+          position: null,
+          industry: null,
+          businessGoal: null,
+        },
+      });
+  const session = await createSession(user, 'customer');
   recordDomainEvent('auth', existing ? 'customer_phone_login' : 'customer_phone_registered', 'ok');
   return { ...session, reusedExistingAccount: existing !== null };
 }
@@ -284,7 +379,7 @@ export async function findExpertById(id: string): Promise<ExpertUser | null> {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return null;
   const stored = await getAuthRepository().findById(id);
   if (stored?.role !== 'expert') return null;
-  const user = toAuthUser(stored);
+  const user = await toAuthUser(stored);
   return user.role === 'expert' ? user : null;
 }
 
@@ -292,7 +387,7 @@ export async function listExpertUsers(): Promise<ExpertUser[]> {
   const rows = await getAuthRepository().listByRole('expert');
   const experts: ExpertUser[] = [];
   for (const row of rows) {
-    const user = toAuthUser(row);
+    const user = await toAuthUser(row);
     if (user.role === 'expert') {
       experts.push(user);
     }
@@ -303,14 +398,17 @@ export async function listExpertUsers(): Promise<ExpertUser[]> {
 export async function findExecutorById(id: string): Promise<ExecutorUser | null> {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return null;
   const stored = await getAuthRepository().findById(id);
-  if (stored?.role !== 'executor') return null;
-  const user = toAuthUser(stored);
+  if (!stored?.executorProfile) return null;
+  const user = await toAuthUser(stored, 'executor');
   return user.role === 'executor' ? user : null;
 }
 
 async function findExecutorByPhone(phone: string) {
   const user = await getAuthRepository().findByPhone(phone);
   if (user && user.role !== 'executor') {
+    if (isSwitchableAccount(user) && user.executorProfile !== null) {
+      return user;
+    }
     recordDomainEvent('auth', 'executor_phone', 'role_mismatch');
     throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
   }
@@ -349,8 +447,12 @@ export async function verifyExecutorPhoneCode(
   const existing = await findExecutorByPhone(input.phone);
   consumePhoneCode(`executor:${input.phone}`, input.code);
   if (existing) {
+    const activeExecutor =
+      existing.role === 'executor'
+        ? existing
+        : await getAuthRepository().updateRolesAndProfiles(existing.id, { role: 'executor' });
     recordDomainEvent('auth', 'executor_phone_login', 'ok');
-    return { ...(await createSession(existing)), reusedExistingAccount: true };
+    return { ...(await createSession(activeExecutor, 'executor')), reusedExistingAccount: true };
   }
   const email = input.email
     ? normalizeEmail(input.email)
@@ -392,4 +494,154 @@ export async function updateExecutorContacts(
   await ensureAvailableEmail(nextEmail, user.id);
   await getAuthRepository().updateContacts(user.id, fullName ?? user.fullName, nextEmail);
   recordDomainEvent('auth', 'executor_contacts', 'ok');
+}
+
+export async function switchAccountRole(
+  authHeader: string | undefined,
+  input: SwitchAccountRoleRequest,
+): Promise<AuthSessionResponse> {
+  const { user } = await resolveAuthenticatedTokenAndUser(authHeader);
+
+  if (!isSwitchableAccount(user)) {
+    recordDomainEvent('auth', 'switch_role', 'forbidden_staff');
+    throw new AppError(
+      'ROLE_SWITCH_FORBIDDEN',
+      'Переключение ролей Заказчик / Исполнитель недоступно для служебных аккаунтов',
+      403,
+    );
+  }
+
+  if (input.targetRole === 'customer' && !user.customerProfile) {
+    recordDomainEvent('auth', 'switch_role', 'onboarding_required');
+    throw new AppError(
+      'ROLE_PROFILE_ONBOARDING_REQUIRED',
+      'Для переключения на роль заказчика сначала заполните профиль компании',
+      409,
+    );
+  }
+
+  if (input.targetRole === 'executor' && !user.executorProfile) {
+    recordDomainEvent('auth', 'switch_role', 'onboarding_required');
+    throw new AppError(
+      'ROLE_PROFILE_ONBOARDING_REQUIRED',
+      'Для переключения на роль исполнителя сначала заполните профиль исполнителя',
+      409,
+    );
+  }
+
+  const updated =
+    user.role === input.targetRole
+      ? user
+      : await getAuthRepository().updateRolesAndProfiles(user.id, { role: input.targetRole });
+
+  const session = await createSession(updated, input.targetRole);
+  recordDomainEvent('auth', 'switch_role', input.targetRole);
+  return session;
+}
+
+export async function activateCustomerRole(
+  authHeader: string | undefined,
+  input: ActivateCustomerRoleRequest,
+): Promise<AuthSessionResponse> {
+  const { user } = await resolveAuthenticatedTokenAndUser(authHeader);
+
+  if (!isSwitchableAccount(user)) {
+    recordDomainEvent('auth', 'activate_customer_role', 'forbidden_staff');
+    throw new AppError(
+      'ROLE_SWITCH_FORBIDDEN',
+      'Активация роли заказчика недоступна для служебных аккаунтов',
+      403,
+    );
+  }
+
+  const customerProfile: CustomerProfile = user.customerProfile ?? {
+    companyName: input.companyName.trim(),
+    companyWebsite: input.companyWebsite?.trim() || null,
+    businessDescription: input.businessDescription?.trim() || null,
+    position: input.position?.trim() || null,
+    industry: input.industry?.trim() || null,
+    businessGoal: input.businessGoal?.trim() || null,
+  };
+
+  const normalizedInn = normalizeCounterpartyInn(input.inn);
+  const existingOrganizations = await listActiveOrganizationsForUser(user.id);
+  const matchingOrg = normalizedInn
+    ? existingOrganizations.find((ctx) => ctx.organization.inn === normalizedInn)
+    : undefined;
+
+  await ensureCustomerBusinessProfileForRoleActivation({
+    userId: user.id,
+    fullName: user.fullName,
+    phone: user.phone,
+    companyName: customerProfile.companyName,
+    website: customerProfile.companyWebsite,
+    businessDescription: customerProfile.businessDescription,
+    industry: customerProfile.industry,
+    position: customerProfile.position,
+    inn: input.inn?.trim() || null,
+    preferredOrganizationId: matchingOrg?.organization.id ?? null,
+  });
+
+  const updated = await getAuthRepository().updateRolesAndProfiles(user.id, {
+    role: 'customer',
+    customerProfile,
+  });
+
+  const session = await createSession(updated, 'customer');
+  recordDomainEvent('auth', 'activate_customer_role', 'ok');
+  return session;
+}
+
+export async function activateExecutorRole(
+  authHeader: string | undefined,
+  input: ActivateExecutorRoleRequest,
+): Promise<AuthSessionResponse> {
+  const { user } = await resolveAuthenticatedTokenAndUser(authHeader);
+
+  if (!isSwitchableAccount(user)) {
+    recordDomainEvent('auth', 'activate_executor_role', 'forbidden_staff');
+    throw new AppError(
+      'ROLE_SWITCH_FORBIDDEN',
+      'Активация роли исполнителя недоступна для служебных аккаунтов',
+      403,
+    );
+  }
+
+  const executorProfile: ExecutorProfile = user.executorProfile ?? {
+    specialization: input.specialization.trim(),
+    experienceLevel: input.experienceLevel,
+    skills: input.skills.map((skill) => skill.trim()).filter(Boolean),
+    mentorReady: input.mentorReady ?? false,
+    bio: input.bio?.trim() || null,
+    verifiedCasesCount: 0,
+  };
+
+  const normalizedInn = normalizeCounterpartyInn(input.inn);
+  const existingOrganizations = await listActiveOrganizationsForUser(user.id);
+  const matchingOrg = normalizedInn
+    ? existingOrganizations.find((ctx) => ctx.organization.inn === normalizedInn)
+    : undefined;
+
+  await ensureContractorProfileForRoleActivation({
+    userId: user.id,
+    fullName: user.fullName,
+    phone: user.phone,
+    displayName: input.displayName?.trim() || user.fullName,
+    specialization: executorProfile.specialization,
+    skills: executorProfile.skills,
+    bio: executorProfile.bio,
+    city: input.city?.trim() || null,
+    mentorReady: executorProfile.mentorReady,
+    inn: input.inn?.trim() || null,
+    preferredOrganizationId: matchingOrg?.organization.id ?? null,
+  });
+
+  const updated = await getAuthRepository().updateRolesAndProfiles(user.id, {
+    role: 'executor',
+    executorProfile,
+  });
+
+  const session = await createSession(updated, 'executor');
+  recordDomainEvent('auth', 'activate_executor_role', 'ok');
+  return session;
 }

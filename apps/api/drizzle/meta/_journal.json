@@ -78,6 +78,13 @@
       "when": 1797085314741,
       "tag": "0010_large_pretty_boy",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797090148419,
+      "tag": "0011_colossal_blue_shield",
+      "breakpoints": true
     }
   ]
 }

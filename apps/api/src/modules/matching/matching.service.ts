@@ -3,7 +3,10 @@ import { AppError } from '@api/core/errors';
 import { emitMatchingInvalidation } from '@api/core/matching-invalidation';
 import { recordDomainEvent } from '@api/core/metrics';
 import { getCurrentUserFromHeader } from '@api/modules/auth';
-import { getCustomerWorkspaceForDiagnostic } from '@api/modules/business-profile';
+import {
+  getCustomerWorkspaceForDiagnostic,
+  getCustomerWorkspaceSnapshotByUserId,
+} from '@api/modules/business-profile';
 import {
   findContractorFullProfileById,
   findContractorFullProfileByOwnerUserId,
@@ -12,6 +15,10 @@ import {
   listPublicVerifiedContractors,
 } from '@api/modules/contractor';
 import { getMyDiagnosticSession } from '@api/modules/diagnostic';
+import {
+  assertNoCounterpartySelfDealing,
+  checkCounterpartySelfDealing,
+} from '@api/modules/organizations';
 import {
   AI_SUITABILITY_VERDICT_LABELS,
   type AllowedDealFormat,
@@ -40,6 +47,8 @@ import {
   type ExecutorProposalInboxItem,
   type FullTzAccessMode,
   type GrantFullTzAccessRequest,
+  type LaunchFastTrackCollaborationRequest,
+  type LaunchFastTrackCollaborationResponse,
   type ListCollaborationProposalsResponse,
   type ListContractorCatalogueResponse,
   type ListExecutorProposalsResponse,
@@ -1153,6 +1162,38 @@ function projectRunWithLiveContractors(
   };
 }
 
+async function excludeSelfDealingCandidates(
+  candidates: MatchingCandidate[],
+  customer: {
+    userId: string;
+    businessProfileId: string;
+    organizationId: string | null;
+    inn: string | null;
+  },
+): Promise<void> {
+  await Promise.all(
+    candidates.map(async (candidate) => {
+      const profile = await findContractorFullProfileById(candidate.contractorId);
+      const conflict = await checkCounterpartySelfDealing({
+        customer,
+        contractor: {
+          contractorId: candidate.contractorId,
+          ownerUserId: profile?.ownerUserId ?? getContractorOwnerUserId(candidate.contractorId),
+          organizationId: profile?.organizationId ?? null,
+          inn: profile?.legalProfile.inn ?? null,
+        },
+      });
+      if (!conflict.hasConflict) {
+        return;
+      }
+      candidate.category = 'INELIGIBLE';
+      candidate.rankPosition = null;
+      candidate.hasRiskWarningSeparation = false;
+      candidate.exclusionReasons = [...conflict.messages, ...candidate.exclusionReasons];
+    }),
+  );
+}
+
 export async function triggerProjectMatching(
   authHeader: string | undefined,
   sessionId: string,
@@ -1201,6 +1242,13 @@ export async function triggerProjectMatching(
     contractors: engineContractors,
     initiatedBy: user.id,
     rotationKey,
+  });
+
+  await excludeSelfDealingCandidates(output.candidates, {
+    userId: user.id,
+    businessProfileId: workspace.profile.id,
+    organizationId: workspace.profile.organizationId ?? null,
+    inn: workspace.profile.inn,
   });
 
   const saved = await repository.saveMatchingRunWithCandidates(output.run, output.candidates);
@@ -1724,7 +1772,7 @@ export async function getManualInviteCompatibility(
   sessionId: string,
   contractorId: string,
 ): Promise<ManualInviteCompatibilityResponse> {
-  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
   const session = await getMyDiagnosticSession(authHeader, sessionId);
   const result = requireCompletedResult(session);
   const approvedTz = buildApprovedTechnicalSpec(session, result);
@@ -1743,6 +1791,27 @@ export async function getManualInviteCompatibility(
     systems: workspace.systems,
     existingOrder,
   });
+
+  const contractorProfile = await findContractorFullProfileById(contractorId);
+  const conflict = await checkCounterpartySelfDealing({
+    customer: {
+      userId: user.id,
+      businessProfileId: workspace.profile.id,
+      organizationId: workspace.profile.organizationId ?? null,
+      inn: workspace.profile.inn,
+    },
+    contractor: {
+      contractorId,
+      ownerUserId: contractorProfile?.ownerUserId ?? getContractorOwnerUserId(contractorId),
+      organizationId: contractorProfile?.organizationId ?? null,
+      inn: contractorProfile?.legalProfile.inn ?? null,
+    },
+  });
+  if (conflict.hasConflict) {
+    compatibility.isEligible = false;
+    compatibility.isSelfConflict = true;
+    compatibility.blockingReasons = [...conflict.messages, ...compatibility.blockingReasons];
+  }
 
   recordDomainEvent('matching', 'check_manual_invite_compatibility', 'ok');
   return compatibility;
@@ -1801,6 +1870,24 @@ export async function sendCollaborationProposals(
     }
     return record.summary;
   });
+
+  for (const contractor of selectedContractors) {
+    const contractorProfile = await findContractorFullProfileById(contractor.id);
+    await assertNoCounterpartySelfDealing({
+      customer: {
+        userId: user.id,
+        businessProfileId: workspace.profile.id,
+        organizationId: workspace.profile.organizationId ?? null,
+        inn: workspace.profile.inn,
+      },
+      contractor: {
+        contractorId: contractor.id,
+        ownerUserId: contractorProfile?.ownerUserId ?? getContractorOwnerUserId(contractor.id),
+        organizationId: contractorProfile?.organizationId ?? null,
+        inn: contractorProfile?.legalProfile.inn ?? null,
+      },
+    });
+  }
 
   const existingOrder = await repository.findMarketplaceOrderBySessionId(session.id);
   const industry =
@@ -1976,6 +2063,107 @@ export async function sendCollaborationProposals(
   recordDomainEvent('matching', 'send_proposals', 'ok');
 
   return { createdProposals, allProposals };
+}
+
+export async function launchFastTrackCollaboration(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: LaunchFastTrackCollaborationRequest,
+): Promise<LaunchFastTrackCollaborationResponse> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+
+  if (!session.result?.technicalSpec?.approvedAt) {
+    throw new AppError(
+      'TZ_APPROVAL_REQUIRED',
+      'Утверждение актуального ТЗ обязательно перед переходом к сотрудничеству',
+      409,
+    );
+  }
+
+  const contractorId = input.contractorId?.trim() || session.preselectedContractorId || null;
+  if (!contractorId) {
+    throw new AppError(
+      'CONTRACTOR_ID_REQUIRED',
+      'Не выбран исполнитель для Fast-Track запуска',
+      400,
+    );
+  }
+
+  const contractor = await findContractorFullProfileById(contractorId);
+  if (!contractor) {
+    throw contractorNotFoundError();
+  }
+  if (contractor.verificationStatus !== 'approved') {
+    throw new AppError('CONTRACTOR_NOT_ELIGIBLE', 'Допуск исполнителя не подтверждён', 409);
+  }
+  const restricted =
+    contractor.reputationSnapshot?.transactional.hasActiveBlockingRestriction === true ||
+    (contractor.violations ?? []).some(
+      (violation) =>
+        !violation.revokedAt &&
+        (violation.severity === 'blocking_restriction' || violation.blocksNewInvitations),
+    );
+  if (restricted) {
+    throw new AppError(
+      'CONTRACTOR_RESTRICTED',
+      'У исполнителя действует блокирующее ограничение на новые приглашения и сделки',
+      409,
+    );
+  }
+  await assertNoCounterpartySelfDealing({
+    customer: {
+      userId: user.id,
+      businessProfileId: workspace.profile.id,
+      organizationId: workspace.profile.organizationId ?? null,
+      inn: workspace.profile.inn,
+    },
+    contractor: {
+      contractorId: contractor.id,
+      ownerUserId: contractor.ownerUserId ?? null,
+      organizationId: contractor.organizationId ?? null,
+      inn: contractor.legalProfile.inn,
+    },
+  });
+
+  const { createdProposals, allProposals } = await sendCollaborationProposals(
+    authHeader,
+    sessionId,
+    {
+      contractorIds: [contractorId],
+      coverLetter: input.coverLetter,
+      desiredTimeline: input.desiredTimeline,
+      definedBudgetRub: input.definedBudgetRub,
+      allowedDealFormat: input.allowedDealFormat,
+      grantFullTzAccess: input.grantFullTzAccess,
+    },
+  );
+
+  const proposal =
+    createdProposals.find((item) => item.contractorId === contractorId) ??
+    allProposals.find((item) => item.contractorId === contractorId);
+  if (!proposal) {
+    throw new AppError(
+      'PROPOSAL_NOT_FOUND',
+      'Не удалось создать приглашение к сотрудничеству',
+      404,
+    );
+  }
+  const thread = await getMatchingRepository().findOrderThreadBySessionAndContractor(
+    session.id,
+    contractorId,
+  );
+  if (!thread) {
+    throw new AppError('THREAD_NOT_FOUND', 'Переговорный тред FLOW 02 не найден', 404);
+  }
+
+  recordDomainEvent('matching', 'fast_track_launch', 'ok');
+  return {
+    proposal,
+    threadId: thread.id,
+    contractorId,
+    sessionId: session.id,
+  };
 }
 
 export async function withdrawCollaborationProposal(
@@ -2942,6 +3130,22 @@ export async function submitOrderBid(
   if (!order) {
     throw orderNotFoundError();
   }
+  const bidContractorProfile = await findContractorFullProfileById(executor.contractorId);
+  const bidCustomerSnapshot = await getCustomerWorkspaceSnapshotByUserId(order.createdByUserId);
+  await assertNoCounterpartySelfDealing({
+    customer: {
+      userId: order.createdByUserId,
+      businessProfileId: order.businessProfileId,
+      organizationId: bidCustomerSnapshot?.profile.organizationId ?? null,
+      inn: bidCustomerSnapshot?.profile.inn ?? null,
+    },
+    contractor: {
+      contractorId: executor.contractorId,
+      ownerUserId: bidContractorProfile?.ownerUserId ?? user.id,
+      organizationId: bidContractorProfile?.organizationId ?? null,
+      inn: bidContractorProfile?.legalProfile.inn ?? null,
+    },
+  });
   if (!isOrderOpenForMarketplace(order)) {
     throw new AppError('ORDER_NOT_OPEN', 'Заказ уже не принимает новые отклики', 409);
   }

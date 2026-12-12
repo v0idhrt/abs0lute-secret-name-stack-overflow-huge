@@ -8,6 +8,9 @@ export {
   type DiagnosticWorkspacePanelProps,
 } from './DiagnosticWorkspacePanel';
 export {
+  FAST_TRACK_CLARIFICATION_QUESTION_ID,
+  isFastTrackClarificationSession,
+  isFastTrackReadyForLaunch,
   useApproveTechnicalSpec,
   useConfirmDiagnosticProblem,
   useDiagnosticSession,

@@ -3,8 +3,10 @@ import {
   CONTRACTOR_VERIFICATION_LIFECYCLE_LABELS,
   type ContractorFullProfile,
   type ExecutorUser,
+  ORGANIZATION_MEMBER_ROLE_LABELS,
 } from '@app/shared';
 import { useState } from 'react';
+import { useMyOrganizations } from '@/features/auth';
 import { Area, button, Check, Field, Form, grid, panel, Select } from './controls';
 import {
   contactEmail,
@@ -65,9 +67,53 @@ export function Settings({ token, profile, user }: Props & { user: ExecutorUser 
           </button>
         </Form>
       </section>
+      <ContractorOrganizationCard token={token} profile={profile} />
       <Legal token={token} profile={profile} />
       <Verification token={token} profile={profile} />
     </>
+  );
+}
+
+function ContractorOrganizationCard({ token, profile }: Props) {
+  const organizations = useMyOrganizations(token);
+  const items = organizations.data?.items ?? [];
+  const matchedOrganization =
+    items.find(
+      (item) =>
+        (profile.organizationId && item.organization.id === profile.organizationId) ||
+        item.organization.contractorProfileId === profile.id,
+    ) ??
+    items.find((item) => item.organization.id === organizations.data?.activeOrganizationId) ??
+    null;
+
+  const organizationLabel = matchedOrganization
+    ? matchedOrganization.organization.displayName
+    : profile.organizationId
+      ? `Организация ${profile.organizationId}`
+      : profile.displayName;
+
+  return (
+    <section className={panel} aria-label="Организация профиля исполнителя">
+      <h2>Организация профиля исполнителя</h2>
+      <p>
+        Организация: <strong>{organizationLabel}</strong>
+        {matchedOrganization && (
+          <> · роль: {ORGANIZATION_MEMBER_ROLE_LABELS[matchedOrganization.membership.role]}</>
+        )}
+      </p>
+      {matchedOrganization?.organization.legalName && (
+        <p className="text-xs text-slate-400">
+          Юридическое наименование: {matchedOrganization.organization.legalName}
+        </p>
+      )}
+      {matchedOrganization?.organization.inn && (
+        <p className="text-xs text-slate-400">ИНН: {matchedOrganization.organization.inn}</p>
+      )}
+      <p className="text-xs text-slate-400">
+        Портфолио, верификация и репутация принадлежат профилю организации исполнителя и не
+        переносятся в профиль заказчика.
+      </p>
+    </section>
   );
 }
 function Legal({ token, profile }: Props) {

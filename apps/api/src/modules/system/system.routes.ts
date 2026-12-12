@@ -310,7 +310,7 @@ export const systemRoutes = new OpenAPIHono({
   .openapi(teapotRoute, (c) => {
     const { drink } = c.req.valid('query');
     const payload = brewSystemTeapot(drink, c.req.header('user-agent'));
-    c.header('X-Greeting', 'Privet s Region 93!');
+    c.header('X-Greeting', 'Privet ot stack!');
     if (payload.status === 200) {
       c.header('X-Achievement-Unlocked', 'curious-reviewer');
       return c.json(payload, 200);

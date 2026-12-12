@@ -23,6 +23,7 @@ import {
 } from '@app/shared';
 import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { DiagnosticWorkspacePanel, useDiagnosticSessions } from '@/features/diagnostic';
+import { CustomerCooperationHistorySection } from '@/features/fast-track';
 import {
   clearPendingContractorInvite,
   getPendingContractorInvite,
@@ -572,6 +573,7 @@ interface WorkspaceProfileViewProps {
   requests: BusinessRequest[];
   pipeline: ReturnType<typeof useCustomerPipeline>['pipeline'];
   initialDocumentError?: string | null;
+  fastTrackLaunchedSessionId?: string | null;
   onLogout: () => void;
 }
 
@@ -585,6 +587,7 @@ function WorkspaceProfileView({
   requests,
   pipeline,
   initialDocumentError = null,
+  fastTrackLaunchedSessionId = null,
   onLogout,
 }: WorkspaceProfileViewProps) {
   const idPrefix = useId();
@@ -932,7 +935,7 @@ function WorkspaceProfileView({
       <div ref={diagnosticSectionRef}>
         <DiagnosticWorkspacePanel
           token={token}
-          initialActiveSessionId={pipeline.initialActiveSessionId}
+          initialActiveSessionId={fastTrackLaunchedSessionId ?? pipeline.initialActiveSessionId}
           profile={profile}
           systems={systems}
           requests={requests}
@@ -1515,7 +1518,7 @@ function WorkspaceProfileView({
   );
 }
 
-type CustomerCabinetSection = 'projects' | 'catalogue';
+type CustomerCabinetSection = 'projects' | 'catalogue' | 'cooperation-history';
 
 export function CustomerBusinessWorkspace({
   user,
@@ -1527,8 +1530,10 @@ export function CustomerBusinessWorkspace({
     getPendingContractorInvite(),
   );
   const [autoOpenInviteContractorId, setAutoOpenInviteContractorId] = useState<string | null>(null);
+  const [fastTrackLaunchedSessionId, setFastTrackLaunchedSessionId] = useState<string | null>(null);
 
-  const pendingSessionsQuery = useDiagnosticSessions(pendingInvite ? token : null);
+  const sessionsQuery = useDiagnosticSessions(token);
+  const pendingSessionsQuery = sessionsQuery;
   const hasApprovedProject = (pendingSessionsQuery.data?.sessions ?? []).some(
     (session) => session.status === 'completed',
   );
@@ -1656,6 +1661,18 @@ export function CustomerBusinessWorkspace({
         >
           Подрядчики (общий каталог)
         </button>
+        <button
+          type="button"
+          aria-pressed={cabinetSection === 'cooperation-history'}
+          onClick={() => setCabinetSection('cooperation-history')}
+          className={
+            cabinetSection === 'cooperation-history'
+              ? 'rounded-md border border-slate-400 bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100'
+              : 'rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800'
+          }
+        >
+          История сотрудничества
+        </button>
       </nav>
 
       {pendingInvite && cabinetSection === 'projects' && (
@@ -1709,6 +1726,23 @@ export function CustomerBusinessWorkspace({
     );
   }
 
+  if (cabinetSection === 'cooperation-history') {
+    return (
+      <div className="space-y-5">
+        {cabinetNav}
+        <CustomerCooperationHistorySection
+          token={token}
+          sessions={sessionsQuery.data?.sessions}
+          documents={workspace?.documents}
+          onLaunched={(payload) => {
+            setFastTrackLaunchedSessionId(payload.sessionId);
+            setCabinetSection('projects');
+          }}
+        />
+      </div>
+    );
+  }
+
   if (!workspace || workspace.profile === null) {
     return (
       <div className="space-y-5">
@@ -1743,6 +1777,7 @@ export function CustomerBusinessWorkspace({
         requests={workspace.requests}
         pipeline={pipeline}
         initialDocumentError={autoUploadError}
+        fastTrackLaunchedSessionId={fastTrackLaunchedSessionId}
         onLogout={onLogout}
       />
     </div>

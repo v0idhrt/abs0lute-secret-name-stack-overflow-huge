@@ -20,7 +20,9 @@ import {
 import { ProjectMetrics } from './ProjectMetrics';
 import {
   availableActions,
+  splitContractorDeals,
   useConfirmTerms,
+  useContractorCooperationHistory,
   useDeadline,
   useDeals,
   useDeliver,
@@ -29,15 +31,38 @@ import {
 
 export function Projects({ token }: { token: string }) {
   const deals = useDeals(token);
+  const cooperationHistory = useContractorCooperationHistory(token);
+  const { primaryDeals, repeatDeals } = splitContractorDeals(
+    deals.data?.deals,
+    cooperationHistory.data,
+  );
+  const hasAnyDeals = primaryDeals.length > 0 || repeatDeals.length > 0;
+
   return (
     <>
       <QueryState query={deals} />
-      {deals.data?.deals.length === 0 && (
+      {deals.data && !hasAnyDeals && (
         <p>Проектов пока нет. Оформить сотрудничество можно в переписке.</p>
       )}
-      {deals.data?.deals.map((project) => (
-        <Project key={project.id} token={token} project={project} />
-      ))}
+      {primaryDeals.length > 0 && (
+        <section aria-label="Основные сделки" className="space-y-3">
+          {repeatDeals.length > 0 && <h2>Основные сделки</h2>}
+          {primaryDeals.map((project) => (
+            <Project key={project.id} token={token} project={project} />
+          ))}
+        </section>
+      )}
+      {repeatDeals.length > 0 && (
+        <section
+          aria-label="Повторные сделки (история повторного сотрудничества)"
+          className="space-y-3"
+        >
+          <h2>Повторные сделки (история повторного сотрудничества)</h2>
+          {repeatDeals.map((project) => (
+            <Project key={project.id} token={token} project={project} isRepeatDeal />
+          ))}
+        </section>
+      )}
     </>
   );
 }
@@ -76,15 +101,34 @@ function Offer({ offer }: { offer: SafeDealOfferVersion }) {
     </details>
   );
 }
-function Project({ project: p, token }: { project: ProjectDeal; token: string }) {
+function Project({
+  project: p,
+  token,
+  isRepeatDeal = false,
+}: {
+  project: ProjectDeal;
+  token: string;
+  isRepeatDeal?: boolean;
+}) {
   const actions = availableActions(p);
   const terms = useConfirmTerms(token, p.id);
   const deadline = useDeadline(token, p.id);
   const deliver = useDeliver(token, p.id);
   const offer = p.offerVersions.at(-1);
+  const showRepeatBadge = isRepeatDeal || p.isRepeatCollaboration === true;
   return (
     <article className={panel}>
-      <h2>{p.projectTitle}</h2>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3>{p.projectTitle}</h3>
+        {showRepeatBadge && (
+          <span className="inline-block rounded border border-slate-500 bg-slate-800 px-2 py-0.5 text-xs text-slate-200">
+            Повторное сотрудничество #{p.repeatCollaborationIndex ?? 2}
+          </span>
+        )}
+      </div>
+      {showRepeatBadge && p.sourceProjectId && (
+        <p className="text-xs text-slate-400">Создано на основе предыдущего проекта</p>
+      )}
       <p>
         {p.customerDisplayLabel} · {DEAL_FORMAT_LABELS[p.format]} ·{' '}
         {p.externalStatus && EXTERNAL_DEAL_STATUS_LABELS[p.externalStatus]}

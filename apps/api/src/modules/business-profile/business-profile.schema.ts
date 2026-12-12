@@ -15,27 +15,35 @@ import type {
 } from '@app/shared';
 import { index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
-export const businessProfiles = pgTable('business_profiles', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  ownerUserId: uuid('owner_user_id').notNull().unique(),
-  customerTrack: text('customer_track').$type<CustomerTrack>().notNull(),
-  companyName: text('company_name').notNull(),
-  inn: text('inn'),
-  legalEntityType: text('legal_entity_type').$type<LegalEntityType | null>(),
-  website: text('website'),
-  industry: jsonb('industry').$type<TrackedStringField>().notNull(),
-  businessDescription: jsonb('business_description').$type<TrackedStringField>().notNull(),
-  businessModel: jsonb('business_model').$type<TrackedStringField>().notNull(),
-  activities: jsonb('activities').$type<TrackedStringListField>().notNull(),
-  productsAndServices: jsonb('products_and_services').$type<TrackedStringListField>().notNull(),
-  clientCategories: jsonb('client_categories').$type<TrackedStringListField>().notNull(),
-  geography: jsonb('geography').$type<TrackedStringField>().notNull(),
-  employeeRange: text('employee_range').$type<EmployeeRange | null>(),
-  locationsCount: integer('locations_count'),
-  lastDeepSearch: jsonb('last_deep_search').$type<DeepSearchSummary | null>().default(null),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const businessProfiles = pgTable(
+  'business_profiles',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    ownerUserId: uuid('owner_user_id').notNull(),
+    organizationId: uuid('organization_id'),
+    customerTrack: text('customer_track').$type<CustomerTrack>().notNull(),
+    companyName: text('company_name').notNull(),
+    inn: text('inn'),
+    legalEntityType: text('legal_entity_type').$type<LegalEntityType | null>(),
+    website: text('website'),
+    industry: jsonb('industry').$type<TrackedStringField>().notNull(),
+    businessDescription: jsonb('business_description').$type<TrackedStringField>().notNull(),
+    businessModel: jsonb('business_model').$type<TrackedStringField>().notNull(),
+    activities: jsonb('activities').$type<TrackedStringListField>().notNull(),
+    productsAndServices: jsonb('products_and_services').$type<TrackedStringListField>().notNull(),
+    clientCategories: jsonb('client_categories').$type<TrackedStringListField>().notNull(),
+    geography: jsonb('geography').$type<TrackedStringField>().notNull(),
+    employeeRange: text('employee_range').$type<EmployeeRange | null>(),
+    locationsCount: integer('locations_count'),
+    lastDeepSearch: jsonb('last_deep_search').$type<DeepSearchSummary | null>().default(null),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('business_profiles_owner_idx').on(table.ownerUserId),
+    index('business_profiles_org_idx').on(table.organizationId),
+  ],
+);
 
 export const businessMembers = pgTable(
   'business_members',
@@ -79,6 +87,8 @@ export const businessRequests = pgTable(
       .notNull()
       .references(() => businessProfiles.id, { onDelete: 'cascade' }),
     createdByUserId: uuid('created_by_user_id').notNull(),
+    sourceProjectId: uuid('source_project_id'),
+    preselectedContractorId: text('preselected_contractor_id'),
     rawQuery: text('raw_query').notNull(),
     requestType: text('request_type').$type<RequestType>().notNull(),
     identifiedProblem: text('identified_problem'),

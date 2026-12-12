@@ -30,6 +30,7 @@
     "diag:errors": "bun run scripts/agent-metrics.ts errors",
     "diag:prom": "bun run scripts/agent-metrics.ts prom",
     "diag:targets": "bun run scripts/agent-metrics.ts targets",
+    "stack": "bun run scripts/stack.ts",
     "db:generate": "bun --filter @app/api db:generate",
     "db:migrate": "bun --filter @app/api db:migrate",
     "db:bootstrap": "bun --filter @app/api db:bootstrap",

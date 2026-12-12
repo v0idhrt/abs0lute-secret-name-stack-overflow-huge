@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { DEMO_CUSTOMER_ORGANIZATION_ID } from '@api/modules/organizations';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import {
   businessInteractions,
@@ -39,6 +40,7 @@ export function buildDemoBusinessProfileSeed(
     profile: {
       id: DEMO_BUSINESS_PROFILE_ID,
       ownerUserId: DEMO_CUSTOMER_USER_ID,
+      organizationId: DEMO_CUSTOMER_ORGANIZATION_ID,
       customerTrack: 'knows_problem',
       companyName: 'АО «ЛогистикПром»',
       inn: '7707083893',
@@ -202,6 +204,15 @@ export async function seedDemoBusinessProfile(db: PostgresJsDatabase): Promise<v
     .limit(1);
 
   if (existing.length > 0) {
+    await db
+      .update(businessProfiles)
+      .set({ organizationId: DEMO_CUSTOMER_ORGANIZATION_ID })
+      .where(
+        and(
+          eq(businessProfiles.id, DEMO_BUSINESS_PROFILE_ID),
+          isNull(businessProfiles.organizationId),
+        ),
+      );
     return;
   }
 
@@ -210,7 +221,7 @@ export async function seedDemoBusinessProfile(db: PostgresJsDatabase): Promise<v
   await db
     .insert(businessProfiles)
     .values(bundle.profile)
-    .onConflictDoNothing({ target: businessProfiles.ownerUserId });
+    .onConflictDoNothing({ target: businessProfiles.id });
 
   await db
     .insert(businessMembers)

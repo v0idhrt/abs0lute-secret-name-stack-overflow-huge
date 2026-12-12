@@ -3,6 +3,8 @@ import {
   ApiErrorSchema,
   ApproveTechnicalSpecRequestSchema,
   ConfirmDiagnosticProblemRequestSchema,
+  CreateFastTrackProjectRequestSchema,
+  CreateFastTrackProjectResponseSchema,
   DiagnosticSessionSchema,
   FocusMixedPainRequestSchema,
   ListDiagnosticSessionsResponseSchema,
@@ -10,6 +12,7 @@ import {
   ResolveExpertReviewInputSchema,
   StartDiagnosticSessionRequestSchema,
   SubmitDiagnosticAnswerRequestSchema,
+  SubmitFastTrackClarificationRequestSchema,
   UpdateDiagnosticConfirmationDraftRequestSchema,
   UpdateDiagnosticCustomerNoteRequestSchema,
 } from '@app/shared';
@@ -17,6 +20,7 @@ import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
   approveMyTechnicalSpec,
   confirmMyDiagnosticProblem,
+  createMyFastTrackProject,
   focusMyDiagnosticPain,
   getMyDiagnosticSession,
   listMyDiagnosticSessions,
@@ -25,6 +29,7 @@ import {
   resolveMyExpertReview,
   startMyDiagnosticSession,
   submitMyDiagnosticAnswer,
+  submitMyFastTrackClarification,
   updateMyDiagnosticConfirmationDraft,
   updateMyDiagnosticNote,
 } from './diagnostic.service';
@@ -495,6 +500,63 @@ export const diagnosticRoutes = new OpenAPIHono({
     }),
     async (c) => {
       const updated = await resolveMyExpertReview(
+        c.req.header('authorization'),
+        c.req.valid('param').sessionId,
+        c.req.valid('json'),
+      );
+      return c.json(updated, 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/fast-track',
+      tags: ['Diagnostic'],
+      summary: 'Create a repeat-collaboration Fast-Track project from a previous project',
+      request: {
+        body: {
+          content: { 'application/json': { schema: CreateFastTrackProjectRequestSchema } },
+          required: true,
+        },
+      },
+      responses: {
+        201: {
+          description:
+            'Created Fast-Track session; completed with an unapproved TZ draft or awaiting clarification',
+          content: {
+            'application/json': { schema: CreateFastTrackProjectResponseSchema },
+          },
+        },
+        ...sessionResponses,
+      },
+    }),
+    async (c) => {
+      const result = await createMyFastTrackProject(
+        c.req.header('authorization'),
+        c.req.valid('json'),
+      );
+      return c.json(result, 201);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/fast-track-clarify',
+      tags: ['Diagnostic'],
+      summary: 'Answer the single substantial-change clarifying question of a Fast-Track project',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          content: {
+            'application/json': { schema: SubmitFastTrackClarificationRequestSchema },
+          },
+          required: true,
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) => {
+      const updated = await submitMyFastTrackClarification(
         c.req.header('authorization'),
         c.req.valid('param').sessionId,
         c.req.valid('json'),

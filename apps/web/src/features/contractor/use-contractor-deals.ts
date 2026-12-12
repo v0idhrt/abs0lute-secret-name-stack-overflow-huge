@@ -3,6 +3,7 @@ import {
   CounterpartyConfirmMetricsRequestSchema,
   CreateProjectDealRequestSchema,
   DeliverDealWorkRequestSchema,
+  type ListCooperationHistoryResponse,
   type ListProjectDealsResponse,
   type OrderChatThread,
   type ProjectDeal,
@@ -23,6 +24,50 @@ export function useDeals(token: string) {
     queryFn: () => read<ListProjectDealsResponse>(deals.$get({ query: {} }, auth(token))),
   });
 }
+
+export function useContractorCooperationHistory(token: string) {
+  return useQuery({
+    queryKey: workspaceKey(token, 'cooperation-history'),
+    queryFn: () =>
+      read<ListCooperationHistoryResponse>(deals['cooperation-history'].$get({}, auth(token))),
+    retry: false,
+  });
+}
+
+export function splitContractorDeals(
+  allDeals: ReadonlyArray<ProjectDeal> | undefined,
+  history: ListCooperationHistoryResponse | undefined,
+): { primaryDeals: ProjectDeal[]; repeatDeals: ProjectDeal[] } {
+  const byId = new Map<string, ProjectDeal>();
+  for (const item of allDeals ?? []) {
+    byId.set(item.id, item);
+  }
+  for (const item of history?.primaryDeals ?? []) {
+    if (!byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  const repeatIds = new Set<string>();
+  for (const item of history?.repeatDeals ?? []) {
+    repeatIds.add(item.id);
+    if (!byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+
+  const primaryDeals: ProjectDeal[] = [];
+  const repeatDeals: ProjectDeal[] = [];
+
+  for (const item of byId.values()) {
+    if (item.isRepeatCollaboration === true || repeatIds.has(item.id)) {
+      repeatDeals.push(item);
+    } else {
+      primaryDeals.push(item);
+    }
+  }
+
+  return { primaryDeals, repeatDeals };
+}
 export function useCreateDeal(token: string, thread: OrderChatThread) {
   return useAction(
     token,
@@ -42,6 +87,7 @@ export function useCreateDeal(token: string, thread: OrderChatThread) {
       return read(deals.$post({ json }, auth(token)));
     },
     'deals',
+    'cooperation-history',
     'threads',
     'bids',
   );
@@ -54,6 +100,7 @@ export function useConfirmTerms(token: string, dealId: string) {
       return read(deal['confirm-terms'].$post({ param: { dealId }, json }, auth(token)));
     },
     'deals',
+    'cooperation-history',
     'threads',
   );
 }
@@ -70,6 +117,7 @@ export function useOffer(token: string, dealId: string) {
       return read(deal['offer-revisions'].$post({ param: { dealId }, json }, auth(token)));
     },
     'deals',
+    'cooperation-history',
     'threads',
   );
 }
@@ -84,6 +132,7 @@ export function useDeadline(token: string, dealId: string) {
       return read(deal['deadline-changes'].$post({ param: { dealId }, json }, auth(token)));
     },
     'deals',
+    'cooperation-history',
   );
 }
 export function useDeliver(token: string, dealId: string) {
@@ -94,6 +143,7 @@ export function useDeliver(token: string, dealId: string) {
       return read(deal.deliver.$post({ param: { dealId }, json }, auth(token)));
     },
     'deals',
+    'cooperation-history',
     'threads',
   );
 }

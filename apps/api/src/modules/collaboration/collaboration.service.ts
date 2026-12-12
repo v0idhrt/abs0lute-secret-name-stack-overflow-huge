@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
+import { getCustomerWorkspaceSnapshotByUserId } from '@api/modules/business-profile';
 import { findContractorFullProfileById } from '@api/modules/contractor';
 import {
   cancelUnstartedDealForSearchResumption,
@@ -20,6 +21,7 @@ import {
   resolveProjectAllowedDealFormat,
   resumeProjectSearchOnMatching,
 } from '@api/modules/matching';
+import { assertNoCounterpartySelfDealing } from '@api/modules/organizations';
 import {
   ALLOWED_DEAL_FORMAT_LABELS,
   type AllowedDealFormat,
@@ -329,6 +331,31 @@ async function requireThread(threadId: string): Promise<StoredOrderThread> {
     throw new AppError('THREAD_NOT_FOUND', 'Переписка по проекту не найдена', 404);
   }
   return thread;
+}
+
+async function assertNoSelfDealingForCollaboration(
+  thread: StoredOrderThread,
+  session: DiagnosticSessionTzInfo,
+): Promise<void> {
+  const customerUserId = thread.customerUserId || session.createdByUserId;
+  const [customerSnapshot, contractorProfile] = await Promise.all([
+    getCustomerWorkspaceSnapshotByUserId(customerUserId),
+    findContractorFullProfileById(thread.contractorId),
+  ]);
+  await assertNoCounterpartySelfDealing({
+    customer: {
+      userId: customerUserId,
+      businessProfileId: session.businessProfileId,
+      organizationId: customerSnapshot?.profile.organizationId ?? null,
+      inn: customerSnapshot?.profile.inn ?? null,
+    },
+    contractor: {
+      contractorId: thread.contractorId,
+      ownerUserId: thread.contractorOwnerUserId ?? contractorProfile?.ownerUserId ?? null,
+      organizationId: contractorProfile?.organizationId ?? null,
+      inn: contractorProfile?.legalProfile.inn ?? null,
+    },
+  });
 }
 
 async function resolveParticipantRole(
@@ -814,6 +841,7 @@ export async function createCommercialProposal(
       403,
     );
   }
+  await assertNoSelfDealingForCollaboration(thread, session);
   if (input.startConditions.includes('custom') && !input.customStartCondition?.trim()) {
     throw new AppError(
       'CUSTOM_START_CONDITION_REQUIRED',
@@ -1217,6 +1245,7 @@ export async function selectCollaborationFormat(
     throw new AppError('CUSTOMER_ONLY', 'Формат сотрудничества выбирает заказчик', 403);
   }
   await requireCustomerOwnsSession(user, session);
+  await assertNoSelfDealingForCollaboration(thread, session);
 
   const repository = getCollaborationRepository();
   const negotiation = await resolveNegotiation(thread, session);

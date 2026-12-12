@@ -705,6 +705,7 @@ export type ContractorNotificationSettings = z.infer<typeof ContractorNotificati
 export const ContractorFullProfileSchema = z.object({
   id: z.string(),
   ownerUserId: z.string().nullable(),
+  organizationId: z.string().uuid().nullable().optional(),
   displayName: z.string().min(2).max(160),
   headline: z.string().min(2).max(220),
   organizationFormat: ContractorOrganizationFormatSchema,
