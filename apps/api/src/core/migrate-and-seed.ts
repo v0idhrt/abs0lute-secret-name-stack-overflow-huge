@@ -2,6 +2,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedDemoUsers } from '@api/modules/auth';
 import { seedDemoBusinessProfile } from '@api/modules/business-profile';
+import { seedContractors } from '@api/modules/contractor';
+import { seedDeals } from '@api/modules/deals';
 import { seedDiagnosticRagCases } from '@api/modules/diagnostic';
 import { seedMatchingContractors } from '@api/modules/matching';
 import { systemAuditEvents } from '@api/modules/system/system.schema';
@@ -33,7 +35,9 @@ export async function runMigrateAndSeed(databaseUrl = config.DATABASE_URL): Prom
     await seedDemoUsers(db);
     await seedDemoBusinessProfile(db);
     await seedDiagnosticRagCases(db);
+    await seedContractors(db);
     await seedMatchingContractors(db);
+    await seedDeals(db);
 
     const existing = await db.select({ value: count() }).from(systemAuditEvents);
     const total = existing[0]?.value ?? 0;

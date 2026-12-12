@@ -1,6 +1,39 @@
 import type { getDb } from '@api/core/db';
-import type { ContractorSummary } from '@app/shared';
-import { matchingContractors } from './matching.schema';
+import type {
+  CollaborationProposal,
+  CollaborationProposalTzSnapshot,
+  ContractorSummary,
+  MarketplaceOrder,
+  OrderChatMessage,
+  OrderChatThread,
+} from '@app/shared';
+import {
+  collaborationProposals,
+  type ExecutorProposalInboxMetadata,
+  executorProposalInbox,
+  marketplaceOrders,
+  matchingContractors,
+  orderChatThreads,
+} from './matching.schema';
+
+export const DEMO_CUSTOMER_USER_ID = '00000000-0000-4000-8000-000000000001';
+export const DEMO_EXECUTOR_USER_ID = '00000000-0000-4000-8000-000000000002';
+export const DEMO_CURATOR_USER_ID = '00000000-0000-4000-8000-000000000004';
+export const DEMO_BUSINESS_PROFILE_ID = '00000000-0000-4000-8100-000000000001';
+export const DEMO_BUSINESS_REQUEST_ID = '00000000-0000-4000-8100-000000000021';
+export const DEMO_CONTRACTOR_ID = 'contractor-demo-maria-kovaleva';
+export const DEMO_INCOMING_PROPOSAL_ID = '00000000-0000-4000-8000-000000000201';
+export const DEMO_INCOMING_PROPOSAL_SESSION_ID = '00000000-0000-4000-8000-000000000101';
+export const DEMO_INCOMING_PROPOSAL_THREAD_ID = 'thread-demo-proposal-maria';
+
+/**
+ * Demo owner mapping used offline/isolated runs before the contractor module has a
+ * persisted profile for the seeded executor account. The live contractor profile
+ * always wins when it is available.
+ */
+export const DEMO_CONTRACTOR_OWNER_USER_IDS: Readonly<Record<string, string>> = {
+  [DEMO_CONTRACTOR_ID]: DEMO_EXECUTOR_USER_ID,
+};
 
 /**
  * Curated catalogue of Russian B2B IT contractors used for Stage 8 matching.
@@ -44,6 +77,27 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
     reputationScore: 4.87,
     completedPilotsCount: 34,
     verificationStatus: 'verified_company',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 3,
+      verifiedNdaCasesCount: 1,
+      nonCommercialCasesCount: 0,
+      verifiedAchievementsCount: 2,
+      score: 74,
+      summaryLabel: '3 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'high_reliability',
+      totalSafeDealsCount: 11,
+      completedSafeDealsCount: 10,
+      completionRatePercent: 91,
+      onTimeProjectsCount: 10,
+      onTimeRatePercent: 100,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 4,
+      achievedKpiProjectsCount: 4,
+      rankingModifier: 15,
+    },
     typicalBudgetRangeLabel: '280 000 – 900 000 ₽',
     typicalTimelineLabel: '3–6 недель на пилот',
     cases: [
@@ -129,6 +183,27 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
     reputationScore: 4.92,
     completedPilotsCount: 27,
     verificationStatus: 'verified_company',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 3,
+      verifiedNdaCasesCount: 1,
+      nonCommercialCasesCount: 0,
+      verifiedAchievementsCount: 2,
+      score: 80,
+      summaryLabel: '3 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'verified_reliability',
+      totalSafeDealsCount: 6,
+      completedSafeDealsCount: 5,
+      completionRatePercent: 83,
+      onTimeProjectsCount: 5,
+      onTimeRatePercent: 100,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 3,
+      achievedKpiProjectsCount: 2,
+      rankingModifier: 9,
+    },
     typicalBudgetRangeLabel: '450 000 – 1 800 000 ₽',
     typicalTimelineLabel: '4–8 недель на пилот',
     cases: [
@@ -221,6 +296,27 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
     reputationScore: 4.79,
     completedPilotsCount: 41,
     verificationStatus: 'verified_company',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 3,
+      verifiedNdaCasesCount: 0,
+      nonCommercialCasesCount: 1,
+      verifiedAchievementsCount: 1,
+      score: 69,
+      summaryLabel: '3 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'no_safe_deals',
+      totalSafeDealsCount: 0,
+      completedSafeDealsCount: 0,
+      completionRatePercent: null,
+      onTimeProjectsCount: 0,
+      onTimeRatePercent: null,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 0,
+      achievedKpiProjectsCount: 0,
+      rankingModifier: 0,
+    },
     typicalBudgetRangeLabel: '190 000 – 750 000 ₽',
     typicalTimelineLabel: '2–5 недель',
     cases: [
@@ -305,6 +401,27 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
     reputationScore: 4.7,
     completedPilotsCount: 52,
     verificationStatus: 'mentor_curated_team',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 3,
+      verifiedNdaCasesCount: 0,
+      nonCommercialCasesCount: 0,
+      verifiedAchievementsCount: 1,
+      score: 55,
+      summaryLabel: '3 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'forming',
+      totalSafeDealsCount: 2,
+      completedSafeDealsCount: 1,
+      completionRatePercent: 50,
+      onTimeProjectsCount: 1,
+      onTimeRatePercent: 100,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 0,
+      achievedKpiProjectsCount: 0,
+      rankingModifier: 3,
+    },
     typicalBudgetRangeLabel: '90 000 – 350 000 ₽',
     typicalTimelineLabel: '2–4 недели',
     cases: [
@@ -390,6 +507,27 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
     reputationScore: 4.96,
     completedPilotsCount: 19,
     verificationStatus: 'verified_specialist',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 3,
+      verifiedNdaCasesCount: 1,
+      nonCommercialCasesCount: 0,
+      verifiedAchievementsCount: 2,
+      score: 78,
+      summaryLabel: '3 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'verified_reliability',
+      totalSafeDealsCount: 4,
+      completedSafeDealsCount: 3,
+      completionRatePercent: 75,
+      onTimeProjectsCount: 3,
+      onTimeRatePercent: 100,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 1,
+      achievedKpiProjectsCount: 1,
+      rankingModifier: 7,
+    },
     typicalBudgetRangeLabel: '150 000 – 480 000 ₽',
     typicalTimelineLabel: '3–6 недель',
     cases: [
@@ -472,6 +610,27 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
     reputationScore: 4.83,
     completedPilotsCount: 23,
     verificationStatus: 'verified_company',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 3,
+      verifiedNdaCasesCount: 0,
+      nonCommercialCasesCount: 0,
+      verifiedAchievementsCount: 1,
+      score: 66,
+      summaryLabel: '3 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'no_safe_deals',
+      totalSafeDealsCount: 0,
+      completedSafeDealsCount: 0,
+      completionRatePercent: null,
+      onTimeProjectsCount: 0,
+      onTimeRatePercent: null,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 0,
+      achievedKpiProjectsCount: 0,
+      rankingModifier: 0,
+    },
     typicalBudgetRangeLabel: '600 000 – 2 400 000 ₽',
     typicalTimelineLabel: '6–12 недель',
     cases: [
@@ -525,11 +684,563 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
       },
     ],
   },
+  {
+    id: DEMO_CONTRACTOR_ID,
+    name: 'Мария Ковалёва',
+    headline: 'ML / LLM-инженер для автоматизации документооборота и логистики',
+    organizationType: 'specialist',
+    description:
+      'Профильный ML/LLM-инженер с опытом OCR-конвейеров и RAG-ассистентов. Работает с Python, FastAPI и локальными моделями, фиксирует качество на размеченной выборке заказчика и передаёт регламенты эксплуатации.',
+    city: 'Москва',
+    workFormat: 'remote',
+    competencies: [
+      'OCR и извлечение реквизитов',
+      'LLM и RAG-контуры',
+      'Python и FastAPI',
+      'Оценка качества моделей',
+      'Интеграция ИИ-сервисов в ЭДО и CRM',
+    ],
+    services: [
+      'Пилот OCR/RAG с замером точности',
+      'Интеграция ИИ-модуля в текущие системы',
+      'Разметка и контроль качества выборки',
+      'Передача регламентов эксплуатации',
+    ],
+    industries: ['Логистика и грузоперевозки', 'Клиентская поддержка', 'Финансы и страхование'],
+    supportedApproaches: ['ai_solution', 'combined_solution', 'custom_development'],
+    systemsStack: ['LLM/RAG', 'OCR', 'Python', 'FastAPI', 'PostgreSQL', 'ЭДО'],
+    verifiedResultsSummary: [
+      'Достигла точности извлечения реквизитов из транспортных накладных 96,8%',
+      'Сократила ручной ввод первичных документов на 78% в пилоте для 3PL-оператора',
+      'Запустила RAG-ассистента поддержки с цитированием регламентов',
+    ],
+    reputationScore: 4.81,
+    completedPilotsCount: 7,
+    verificationStatus: 'verified_specialist',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 2,
+      verifiedNdaCasesCount: 1,
+      nonCommercialCasesCount: 2,
+      verifiedAchievementsCount: 1,
+      score: 62,
+      summaryLabel: '2 подтверждённых коммерческих кейса',
+    },
+    transactionalReputation: {
+      level: 'verified_reliability',
+      totalSafeDealsCount: 3,
+      completedSafeDealsCount: 2,
+      completionRatePercent: 67,
+      onTimeProjectsCount: 2,
+      onTimeRatePercent: 100,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 1,
+      achievedKpiProjectsCount: 1,
+      rankingModifier: 6,
+    },
+    typicalBudgetRangeLabel: '120 000 – 450 000 ₽',
+    typicalTimelineLabel: '3–5 недель на пилот',
+    cases: [
+      {
+        id: 'case-demo-ocr-ttn',
+        title: 'OCR-разбор транспортных накладных для 3PL-оператора',
+        clientIndustry: 'Логистика и грузоперевозки',
+        problemSolved:
+          'Сотрудники вручную вводили реквизиты ТТН и сверяли суммы, закрытие рейсов задерживалось.',
+        solutionDelivered:
+          'Собрала OCR-конвейер с извлечением полей, сверкой с 1С и очередью ручной проверки спорных документов.',
+        verifiedResultKpi: 'Точность извлечения 96,8%, ручной ввод сокращён на 78%',
+        approach: 'ai_solution',
+        usedAi: true,
+        systemsInvolved: ['OCR', '1С', 'Python', 'FastAPI'],
+        timelineLabel: '5 недель',
+        budgetLabel: '180 000 ₽',
+        origin: 'platform_safe_deal',
+        isNda: false,
+        hasVerifiedSafeDealMetrics: true,
+      },
+      {
+        id: 'case-demo-rag-regulations',
+        title: 'RAG-ассистент по регламентам клиентской поддержки',
+        clientIndustry: 'Клиентская поддержка',
+        problemSolved: 'Операторы искали ответы в разрозненных регламентах и часто эскалировали.',
+        solutionDelivered:
+          'Построила RAG-поиск с цитированием источников и передачей спорных вопросов оператору.',
+        verifiedResultKpi: 'Время ответа сокращено на 41%, доля корректных цитат — 93%',
+        approach: 'combined_solution',
+        usedAi: true,
+        systemsInvolved: ['LLM/RAG', 'Helpdesk', 'Python'],
+        timelineLabel: '4 недели',
+        budgetLabel: '240 000 ₽',
+      },
+    ],
+  },
+];
+
+export type SeedCollaborationProposal = CollaborationProposal & { createdByUserId: string };
+export type SeedOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };
+
+function buildTzSnapshot(
+  title: string,
+  executiveSummary: string,
+  sections: Array<[string, string, string]>,
+): CollaborationProposalTzSnapshot {
+  return {
+    title,
+    version: 1,
+    executiveSummary,
+    sections: sections.map(([id, sectionTitle, content]) => ({
+      id,
+      title: sectionTitle,
+      content,
+    })),
+  };
+}
+
+function budgetRange(minRub: number, maxRub: number) {
+  return {
+    minRub,
+    maxRub,
+    formattedLabel: `${minRub.toLocaleString('ru-RU')} – ${maxRub.toLocaleString('ru-RU')} ₽`,
+    breakdownHint:
+      'Оценка по сложности из диагностики: аналитика, разработка/настройка и запуск пилота. Уточняется после короткого созвона с подрядчиком.',
+  };
+}
+
+function seedMessage(
+  threadId: string,
+  senderRole: OrderChatMessage['senderRole'],
+  senderUserId: string,
+  senderName: string,
+  body: string,
+  createdAt: string,
+): OrderChatMessage {
+  return {
+    id: `${threadId}-message-${Math.random().toString(36).slice(2, 10)}`,
+    threadId,
+    senderUserId,
+    senderRole,
+    senderName,
+    body,
+    createdAt,
+  };
+}
+
+const ERP_ORDER_TZ = buildTzSnapshot(
+  'Интеграция 1С:УТ и Битрикс24 без ИИ',
+  'Настроить двусторонний обмен заказами и справочниками между интернет-магазином, Битрикс24 и 1С:УТ, убрать ручной перенос и потери позиций.',
+  [
+    [
+      'context',
+      'Контекст',
+      'Оптовая торговля: заказы приходят из сайта и Битрикс24, менеджеры переносят их в 1С вручную.',
+    ],
+    [
+      'scope',
+      'Объём работ',
+      'Маппинг справочников, двусторонний обмен заказами, журнал расхождений, контроль остатков.',
+    ],
+    [
+      'constraints',
+      'Ограничения',
+      'Только интеграция и настройка существующего ПО, без внедрения ИИ и замены учётной системы.',
+    ],
+    [
+      'acceptance',
+      'Критерии приёмки',
+      'Ручной перенос заказов сокращён минимум на 80%, расхождения справочников видны в журнале.',
+    ],
+  ],
+);
+
+const OCR_ORDER_TZ = buildTzSnapshot(
+  'OCR-обработка первичных учётных документов',
+  'Автоматически распознавать счета, ТТН и УПД, извлекать реквизиты и сверять их с заказами, оставляя человеку только спорные документы.',
+  [
+    [
+      'context',
+      'Контекст',
+      'Логистический оператор получает 8–12 тысяч сканов первичных документов в месяц.',
+    ],
+    [
+      'scope',
+      'Объём работ',
+      'OCR-конвейер, извлечение реквизитов, сверка с 1С и ЭДО, очередь исключений.',
+    ],
+    [
+      'data',
+      'Данные и защита',
+      'Обработка в закрытом контуре заказчика, без передачи персональных данных в публичные облака.',
+    ],
+    [
+      'acceptance',
+      'Критерии приёмки',
+      'Точность извлечения ключевых реквизитов не ниже 95%, ручной ввод сокращён минимум на 70%.',
+    ],
+  ],
+);
+
+const RAG_ORDER_TZ = buildTzSnapshot(
+  'Омниканальный RAG-ассистент поддержки',
+  'Собрать ответы из регламентов и базы знаний в единый ассистент поддержки с цитированием источников и передачей спорных случаев оператору.',
+  [
+    [
+      'context',
+      'Контекст',
+      'Поддержка ведётся в Telegram, WhatsApp и Helpdesk, операторы ищут ответы в 300+ документах.',
+    ],
+    [
+      'scope',
+      'Объём работ',
+      'RAG-поиск по регламентам, цитирование, маршрутизация сложных обращений, метрики качества.',
+    ],
+    [
+      'constraints',
+      'Ограничения',
+      'Человек контролирует спорные ответы, ИИ не должен отвечать без источника.',
+    ],
+    [
+      'acceptance',
+      'Критерии приёмки',
+      'Время первого ответа сокращено минимум на 35%, точность цитирования не ниже 90%.',
+    ],
+  ],
+);
+
+const BI_ORDER_TZ = buildTzSnapshot(
+  'BI-отчётность по продажам и марже',
+  'Собрать управленческую отчётность по продажам, скидкам и марже из 1С и CRM в единые дашборды с ежедневным обновлением.',
+  [
+    [
+      'context',
+      'Контекст',
+      'Отчётность собирается в Excel из пяти источников и устаревает к моменту публикации.',
+    ],
+    [
+      'scope',
+      'Объём работ',
+      'Хранилище данных, витрины продаж и маржи, дашборды, регламент обновления.',
+    ],
+    [
+      'constraints',
+      'Ограничения',
+      'Без сложных ИИ-моделей: приоритет — надёжные правила расчёта и понятные источники данных.',
+    ],
+    [
+      'acceptance',
+      'Критерии приёмки',
+      'Отчётность обновляется ежедневно, расхождения с 1С устранены, руководитель видит маржу по каналам.',
+    ],
+  ],
+);
+
+export const DEFAULT_MARKETPLACE_ORDERS: ReadonlyArray<MarketplaceOrder> = [
+  {
+    id: 'order-demo-erp-bitrix-integration',
+    sessionId: '00000000-0000-4000-8000-000000000111',
+    businessProfileId: DEMO_BUSINESS_PROFILE_ID,
+    businessRequestId: DEMO_BUSINESS_REQUEST_ID,
+    createdByUserId: DEMO_CUSTOMER_USER_ID,
+    title: 'Интеграция 1С:УТ и Битрикс24 без ИИ',
+    publicCompanyLabel: 'АО «ЛогистикПром»',
+    companyWebsite: 'https://logisticprom.demo.ru',
+    industry: 'Логистика и цепочки поставок',
+    businessProblem:
+      'Менеджеры вручную переносят заказы из сайта и Битрикс24 в 1С:УТ, теряя позиции и задерживая отгрузки.',
+    proposedSolutionSummary:
+      'Двусторонний обмен заказами и справочниками через API с журналом расхождений и контролем остатков.',
+    recommendedApproach: 'system_integration',
+    isAiNeeded: false,
+    solutionType: 'Интеграция информационных систем',
+    requiredServices: ['Интеграция информационных систем', 'Настройка программного обеспечения'],
+    technologies: ['1С', 'Битрикс24', 'PostgreSQL'],
+    approvedTzSnapshot: ERP_ORDER_TZ,
+    customerNote: 'Готовы выделить ответственного за данные и доступ к тестовому контуру 1С.',
+    desiredTimeline: '1_2_months',
+    desiredTimelineLabel: '1–2 месяца',
+    budgetLabel: '650 000 ₽',
+    definedBudgetRub: 650_000,
+    estimatedBudgetRange: budgetRange(450_000, 900_000),
+    disclosure: {
+      hideCompanyName: false,
+      hideWebsite: false,
+      publicCompanyLabel: 'АО «ЛогистикПром»',
+    },
+    status: 'open',
+    bidsCount: 0,
+    publishedAt: '2026-11-20T09:00:00.000Z',
+    updatedAt: '2026-11-20T09:00:00.000Z',
+  },
+  {
+    id: 'order-demo-ocr-primary-accounting',
+    sessionId: '00000000-0000-4000-8000-000000000112',
+    businessProfileId: DEMO_BUSINESS_PROFILE_ID,
+    businessRequestId: DEMO_BUSINESS_REQUEST_ID,
+    createdByUserId: DEMO_CUSTOMER_USER_ID,
+    title: 'OCR-обработка первичных учётных документов',
+    publicCompanyLabel: 'АО «ЛогистикПром»',
+    companyWebsite: 'https://logisticprom.demo.ru',
+    industry: 'Логистика и цепочки поставок',
+    businessProblem:
+      'Бухгалтерия вручную вводит реквизиты из сканов счетов, ТТН и УПД, закрытие месяца задерживается.',
+    proposedSolutionSummary:
+      'OCR-конвейер с извлечением реквизитов, сверкой с заказами и очередью ручной проверки спорных полей.',
+    recommendedApproach: 'combined_solution',
+    isAiNeeded: true,
+    solutionType: 'Приложение с использованием ИИ',
+    requiredServices: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+    technologies: ['LLM / RAG', 'OCR / Компьютерное зрение', 'Python', 'FastAPI', '1С'],
+    approvedTzSnapshot: OCR_ORDER_TZ,
+    customerNote: 'Есть размеченная выборка за 3 месяца, готовы дать доступ к историческим сканам.',
+    desiredTimeline: '1_2_months',
+    desiredTimelineLabel: '1–2 месяца',
+    budgetLabel: '1 500 000 ₽',
+    definedBudgetRub: 1_500_000,
+    estimatedBudgetRange: budgetRange(900_000, 1_900_000),
+    disclosure: {
+      hideCompanyName: false,
+      hideWebsite: false,
+      publicCompanyLabel: 'АО «ЛогистикПром»',
+    },
+    status: 'open',
+    bidsCount: 0,
+    publishedAt: '2026-11-22T11:30:00.000Z',
+    updatedAt: '2026-11-22T11:30:00.000Z',
+  },
+  {
+    id: 'order-demo-omnichannel-rag-support',
+    sessionId: '00000000-0000-4000-8000-000000000113',
+    businessProfileId: DEMO_BUSINESS_PROFILE_ID,
+    businessRequestId: DEMO_BUSINESS_REQUEST_ID,
+    createdByUserId: DEMO_CUSTOMER_USER_ID,
+    title: 'Омниканальный RAG-ассистент поддержки',
+    publicCompanyLabel: 'АО «ЛогистикПром»',
+    companyWebsite: 'https://logisticprom.demo.ru',
+    industry: 'Логистика и цепочки поставок',
+    businessProblem:
+      'Операторы поддержки ищут ответы в разрозненных регламентах и передают 38% обращений на вторую линию.',
+    proposedSolutionSummary:
+      'RAG-ассистент с цитированием регламентов, единым окном каналов и передачей спорных случаев оператору.',
+    recommendedApproach: 'combined_solution',
+    isAiNeeded: true,
+    solutionType: 'RAG-система',
+    requiredServices: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+    technologies: ['LLM / RAG', 'Telegram / WhatsApp API', 'Helpdesk', 'Python'],
+    approvedTzSnapshot: RAG_ORDER_TZ,
+    customerNote: 'Важно сохранить возможность ручной проверки и цитирование источника.',
+    desiredTimeline: '1_2_months',
+    desiredTimelineLabel: '1–2 месяца',
+    budgetLabel: '780 000 ₽',
+    definedBudgetRub: 780_000,
+    estimatedBudgetRange: budgetRange(450_000, 950_000),
+    disclosure: {
+      hideCompanyName: false,
+      hideWebsite: false,
+      publicCompanyLabel: 'АО «ЛогистикПром»',
+    },
+    status: 'open',
+    bidsCount: 0,
+    publishedAt: '2026-11-24T14:10:00.000Z',
+    updatedAt: '2026-11-24T14:10:00.000Z',
+  },
+  {
+    id: 'order-demo-bi-sales-margin',
+    sessionId: '00000000-0000-4000-8000-000000000114',
+    businessProfileId: DEMO_BUSINESS_PROFILE_ID,
+    businessRequestId: DEMO_BUSINESS_REQUEST_ID,
+    createdByUserId: DEMO_CUSTOMER_USER_ID,
+    title: 'BI-отчётность по продажам и марже',
+    publicCompanyLabel: 'Компания из отрасли «Логистика и цепочки поставок»',
+    companyWebsite: null,
+    industry: 'Логистика и цепочки поставок',
+    businessProblem:
+      'Управленческая отчётность по продажам и марже собирается в Excel из пяти систем и быстро устаревает.',
+    proposedSolutionSummary:
+      'Хранилище данных и дашборды по продажам, скидкам и марже с ежедневным обновлением и понятными источниками.',
+    recommendedApproach: 'custom_development',
+    isAiNeeded: false,
+    solutionType: 'BI-система',
+    requiredServices: ['Аналитика данных', 'Разработка программного обеспечения'],
+    technologies: ['BI / DataLens / Power BI', 'PostgreSQL', '1С'],
+    approvedTzSnapshot: BI_ORDER_TZ,
+    customerNote: 'Название компании и сайт скрыты до этапа переговоров.',
+    desiredTimeline: '3_4_months',
+    desiredTimelineLabel: '3–4 месяца',
+    budgetLabel: '900 000 ₽',
+    definedBudgetRub: 900_000,
+    estimatedBudgetRange: budgetRange(600_000, 1_400_000),
+    disclosure: {
+      hideCompanyName: true,
+      hideWebsite: true,
+      publicCompanyLabel: 'Компания из отрасли «Логистика и цепочки поставок»',
+    },
+    status: 'open',
+    bidsCount: 0,
+    publishedAt: '2026-11-26T10:00:00.000Z',
+    updatedAt: '2026-11-26T10:00:00.000Z',
+  },
+];
+
+const DEMO_INCOMING_TZ = buildTzSnapshot(
+  'OCR-разбор транспортных накладных и первичных документов',
+  'Автоматизировать извлечение реквизитов из ТТН и счетов, сверять с 1С и сократить ручной ввод в логистическом операторе.',
+  [
+    [
+      'context',
+      'Контекст',
+      '3PL-оператор обрабатывает тысячи сканов ТТН в месяц, сверка с 1С идёт вручную.',
+    ],
+    [
+      'scope',
+      'Объём работ',
+      'OCR-конвейер, извлечение полей, сверка с 1С, очередь исключений для бухгалтера.',
+    ],
+    [
+      'metrics',
+      'Метрики пилота',
+      'Точность извлечения реквизитов, доля документов без ручного ввода, время закрытия рейса.',
+    ],
+  ],
+);
+
+export const DEFAULT_SEED_COLLABORATION_PROPOSALS: ReadonlyArray<SeedCollaborationProposal> = [
+  {
+    id: DEMO_INCOMING_PROPOSAL_ID,
+    sessionId: DEMO_INCOMING_PROPOSAL_SESSION_ID,
+    businessProfileId: DEMO_BUSINESS_PROFILE_ID,
+    businessRequestId: DEMO_BUSINESS_REQUEST_ID,
+    createdByUserId: DEMO_CUSTOMER_USER_ID,
+    contractorId: DEMO_CONTRACTOR_ID,
+    contractorName: 'Мария Ковалёва',
+    contractorHeadline: 'ML / LLM-инженер для автоматизации документооборота и логистики',
+    contractorVerificationStatus: 'verified_specialist',
+    status: 'sent',
+    approvedTzSnapshot: DEMO_INCOMING_TZ,
+    customerNote: 'Готовы начать пилот в течение месяца, нужен доступ к историческим сканам.',
+    desiredTimeline: 'asap_pilot_2_4_weeks',
+    desiredTimelineLabel: 'Быстрый пилот (2–4 недели)',
+    budgetLabel: '180 000 ₽',
+    definedBudgetRub: 180_000,
+    coverLetter:
+      'Здравствуйте, Мария! Нам подходит ваш опыт с OCR транспортных накладных. Хотим обсудить пилот с фиксацией точности извлечения.',
+    sentAt: '2026-11-27T08:40:00.000Z',
+    updatedAt: '2026-11-27T08:40:00.000Z',
+  },
+];
+
+export const DEFAULT_SEED_ORDER_THREADS: ReadonlyArray<SeedOrderChatThread> = [
+  {
+    id: DEMO_INCOMING_PROPOSAL_THREAD_ID,
+    sessionId: DEMO_INCOMING_PROPOSAL_SESSION_ID,
+    orderId: null,
+    proposalId: DEMO_INCOMING_PROPOSAL_ID,
+    bidId: null,
+    dealId: null,
+    projectTitle: 'OCR-разбор транспортных накладных и первичных документов',
+    customerUserId: DEMO_CUSTOMER_USER_ID,
+    customerDisplayLabel: 'АО «ЛогистикПром»',
+    contractorId: DEMO_CONTRACTOR_ID,
+    contractorName: 'Мария Ковалёва',
+    contractorOwnerUserId: DEMO_EXECUTOR_USER_ID,
+    contextKind: 'collaboration_proposal',
+    messages: [
+      seedMessage(
+        DEMO_INCOMING_PROPOSAL_THREAD_ID,
+        'customer',
+        DEMO_CUSTOMER_USER_ID,
+        'Алексей Смирнов',
+        'Здравствуйте! Нам подходит ваш опыт с OCR транспортных накладных. Предлагаем обсудить пилот: точность извлечения реквизитов и сокращение ручного ввода.',
+        '2026-11-27T08:40:00.000Z',
+      ),
+    ],
+    updatedAt: '2026-11-27T08:40:00.000Z',
+  },
+];
+
+export const DEFAULT_SEED_INBOX_METADATA: ReadonlyArray<ExecutorProposalInboxMetadata> = [
+  {
+    proposalId: DEMO_INCOMING_PROPOSAL_ID,
+    contractorId: DEMO_CONTRACTOR_ID,
+    publicCompanyLabel: 'АО «ЛогистикПром»',
+    industry: 'Логистика и цепочки поставок',
+    businessProblem:
+      'Бухгалтерия вручную вводит реквизиты из сканов ТТН и счетов, закрытие рейсов задерживается.',
+    proposedCostRub: 180_000,
+    proposedTimelineLabel: 'Быстрый пилот (2–4 недели)',
+    contractorResponseNote: null,
+    threadId: DEMO_INCOMING_PROPOSAL_THREAD_ID,
+  },
 ];
 
 export async function seedMatchingContractors(db: ReturnType<typeof getDb>): Promise<void> {
   await db
     .insert(matchingContractors)
     .values(DEFAULT_CONTRACTORS.map((contractor) => ({ id: contractor.id, details: contractor })))
+    .onConflictDoNothing();
+
+  await db
+    .insert(marketplaceOrders)
+    .values(
+      DEFAULT_MARKETPLACE_ORDERS.map((order) => ({
+        id: order.id,
+        sessionId: order.sessionId,
+        businessProfileId: order.businessProfileId,
+        createdByUserId: order.createdByUserId,
+        details: order,
+        createdAt: new Date(order.publishedAt),
+        updatedAt: new Date(order.updatedAt),
+      })),
+    )
+    .onConflictDoNothing();
+
+  await db
+    .insert(collaborationProposals)
+    .values(
+      DEFAULT_SEED_COLLABORATION_PROPOSALS.map((proposal) => ({
+        id: proposal.id,
+        sessionId: proposal.sessionId,
+        businessProfileId: proposal.businessProfileId,
+        businessRequestId: proposal.businessRequestId,
+        createdByUserId: proposal.createdByUserId,
+        contractorId: proposal.contractorId,
+        contractorName: proposal.contractorName,
+        contractorHeadline: proposal.contractorHeadline,
+        contractorVerificationStatus: proposal.contractorVerificationStatus,
+        status: proposal.status,
+        approvedTzSnapshot: proposal.approvedTzSnapshot,
+        customerNote: proposal.customerNote,
+        desiredTimeline: proposal.desiredTimeline,
+        desiredTimelineLabel: proposal.desiredTimelineLabel,
+        budgetLabel: proposal.budgetLabel,
+        definedBudgetRub: proposal.definedBudgetRub,
+        coverLetter: proposal.coverLetter,
+        sentAt: new Date(proposal.sentAt),
+        updatedAt: new Date(proposal.updatedAt),
+      })),
+    )
+    .onConflictDoNothing();
+
+  await db
+    .insert(orderChatThreads)
+    .values(
+      DEFAULT_SEED_ORDER_THREADS.map((thread) => ({
+        id: thread.id,
+        sessionId: thread.sessionId,
+        details: thread,
+        updatedAt: new Date(thread.updatedAt),
+      })),
+    )
+    .onConflictDoNothing();
+
+  await db
+    .insert(executorProposalInbox)
+    .values(
+      DEFAULT_SEED_INBOX_METADATA.map((item) => ({
+        proposalId: item.proposalId,
+        contractorId: item.contractorId,
+        details: item,
+        updatedAt: new Date('2026-11-27T08:40:00.000Z'),
+      })),
+    )
     .onConflictDoNothing();
 }

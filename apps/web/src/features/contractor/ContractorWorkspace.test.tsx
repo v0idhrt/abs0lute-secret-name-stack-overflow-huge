@@ -1,0 +1,590 @@
+import {
+  type ContractorFullProfile,
+  computeContractorReputation,
+  type ExecutorUser,
+  type UploadCaseSupportingDocumentRequest,
+  type UpsertPortfolioCaseRequest,
+} from '@app/shared';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '@/core/query-client';
+import { ContractorWorkspace } from './index';
+
+const user: ExecutorUser = {
+  role: 'executor',
+  id: '22222222-2222-4222-8222-222222222222',
+  fullName: 'Иван Петров',
+  isDemo: true,
+  email: 'ivan@example.com',
+  createdAt: '2026-01-01',
+  executorProfile: {
+    specialization: 'Разработка',
+    skills: ['TypeScript'],
+    experienceLevel: 'middle',
+    mentorReady: true,
+    bio: null,
+    verifiedCasesCount: 0,
+  },
+};
+const reputation = computeContractorReputation([], [], {
+  totalSafeDealsCount: 0,
+  completedSafeDealsCount: 0,
+  onTimeProjectsCount: 0,
+  contractorFaultDelaysCount: 0,
+  justifiedClaimsCount: 0,
+  verifiedMetricsProjectsCount: 0,
+  achievedKpiProjectsCount: 0,
+});
+const profile: ContractorFullProfile = {
+  id: 'contractor',
+  ownerUserId: user.id,
+  displayName: 'Иван и команда',
+  headline: 'Разработка CRM',
+  organizationFormat: 'team',
+  shortDescription: 'Делаем CRM',
+  services: ['Разработка'],
+  solutionTypes: ['CRM'],
+  technologies: ['React'],
+  industries: ['Торговля'],
+  supportedApproaches: [],
+  teamSize: 2,
+  city: 'Москва',
+  workFormat: 'remote',
+  website: null,
+  githubUrl: null,
+  minBudgetRub: null,
+  typicalTimelineLabel: 'Месяц',
+  typicalBudgetRangeLabel: 'По запросу',
+  avatarUrl: null,
+  mentorReady: true,
+  verificationStatus: 'draft',
+  additionalInfoForManager: null,
+  verificationDecisionHistory: [],
+  legalProfile: {
+    legalStatus: 'individual_no_status',
+    inn: null,
+    legalName: null,
+    ogrnOrOgrnip: null,
+    entityStatus: null,
+    registrationDate: null,
+    regionName: null,
+    representativeFullName: null,
+    representativePosition: null,
+    authorityConfirmed: false,
+    selfEmployedStatusConfirmed: false,
+    autoFilledByInn: false,
+    financialSummary: null,
+    payoutRequisites: null,
+    updatedAt: null,
+  },
+  financialDiscrepancyAlert: {
+    hasDiscrepancy: false,
+    claimedPortfolioCostRub: 0,
+    reportedRevenueRub: null,
+    ratio: null,
+    explanationHint: '',
+  },
+  cases: [],
+  achievements: [],
+  customDictionaryProposals: [],
+  professionalReputation: reputation.professional,
+  transactionalReputation: reputation.transactional,
+  settings: {
+    emailNotifications: true,
+    inviteNotifications: true,
+    deadlineReminders: true,
+    hideExactTeamSizePublicly: false,
+  },
+  createdAt: '',
+  updatedAt: '',
+};
+const spec = {
+  title: 'Внедрение CRM',
+  version: 2,
+  executiveSummary: 'Пилот',
+  sections: [{ id: 'scope', title: 'Объём', content: 'Перенести 100 карточек' }],
+};
+const order = {
+  id: 'order',
+  title: 'Нужна интеграция',
+  status: 'open',
+  industry: 'Торговля',
+  requiredServices: ['Разработка'],
+  technologies: ['React'],
+  approvedTzSnapshot: spec,
+  customerNote: 'Только по будням',
+  publicCompanyLabel: 'Сеть магазинов',
+  budgetLabel: '100 000 ₽',
+  desiredTimelineLabel: 'Месяц',
+};
+const board = 'GET /matching/marketplace/orders';
+const me = 'GET /contractor/me';
+const deals = 'GET /deals';
+const bids = 'GET /matching/executor/bids';
+const threads = 'GET /matching/threads';
+
+function setup(routes: Record<string, unknown> = {}, account: ExecutorUser = user) {
+  const calls: { path: string; body: unknown; auth: string | null; query: string }[] = [];
+  const responses: Record<string, unknown> = {
+    [me]: profile,
+    [board]: { orders: [], canSubmitBid: true, bidBlockedReason: null },
+    ...routes,
+  };
+  const logout = vi.fn();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+    const path = `${init?.method ?? 'GET'} ${url.pathname.replace('/api/v1', '').replace(/\/$/, '')}`;
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({
+      path,
+      body,
+      auth: new Headers(init?.headers).get('authorization'),
+      query: url.search,
+    });
+    const handler = responses[path];
+    if (handler === undefined)
+      return Response.json({ error: { message: `Нет обработчика ${path}` } }, { status: 404 });
+    return Response.json(typeof handler === 'function' ? handler(body) : handler);
+  });
+  render(
+    <QueryClientProvider client={createQueryClient(false)}>
+      <ContractorWorkspace token="test-token" user={account} onLogout={logout} />
+    </QueryClientProvider>,
+  );
+  return {
+    calls,
+    logout,
+    received: async (path: string) => {
+      await waitFor(() => expect(calls.some((call) => call.path === path)).toBe(true));
+      expect(calls.every((call) => call.auth === 'Bearer test-token')).toBe(true);
+      return calls.find((call) => call.path === path)?.body;
+    },
+  };
+}
+
+function click(name: string) {
+  fireEvent.click(screen.getByRole('button', { name }));
+}
+function fill(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('Кабинет исполнителя', () => {
+  it('открывает биржу, даёт читать ТЗ до верификации и показывает ровно пять разделов', async () => {
+    const { calls, logout } = setup({
+      [board]: {
+        orders: [order],
+        canSubmitBid: false,
+        bidBlockedReason: 'Сначала подтвердите профиль',
+      },
+    });
+    expect(await screen.findByText(order.title)).toBeInTheDocument();
+    expect(screen.getByText(profile.displayName)).toBeInTheDocument();
+    const nav = within(screen.getByRole('navigation', { name: 'Разделы кабинета' }));
+    expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Заказы',
+      'Мои проекты',
+      'Сообщения',
+      'Профиль и портфолио',
+      'Настройки',
+    ]);
+    expect(nav.getByText('Заказы')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Сначала подтвердите профиль')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/Утверждённое ТЗ/));
+    expect(screen.getByText('Перенести 100 карточек')).toBeVisible();
+    expect(screen.getByText(order.customerNote, { exact: false })).toBeInTheDocument();
+    expect(screen.getByText('Отправить отклик')).toBeDisabled();
+    fill('Бюджет до, ₽', '125000');
+    click('Применить фильтры');
+    await waitFor(() => expect(calls.some((c) => c.query === '?maxBudgetRub=125000')).toBe(true));
+    fireEvent.click(await screen.findByText('Перейти к верификации в Настройках'));
+    expect(screen.getByText('Отправить профиль на верификацию')).toBeInTheDocument();
+    click('Выйти');
+    expect(logout).toHaveBeenCalledOnce();
+  });
+  it('отправляет вопросы без цены и срока и принимает приглашение к обсуждению', async () => {
+    const bid = 'POST /matching/marketplace/orders/order/bids';
+    const respond = 'POST /matching/executor/proposals/invite/respond';
+    const { received } = setup({
+      [me]: { ...profile, verificationStatus: 'approved' },
+      [board]: { orders: [order], canSubmitBid: true },
+      [bid]: {},
+      [respond]: {},
+      'GET /matching/executor/proposals': {
+        proposals: [
+          {
+            proposal: {
+              id: 'invite',
+              status: 'sent',
+              approvedTzSnapshot: spec,
+              coverLetter: 'Мы приглашаем вас',
+            },
+          },
+        ],
+      },
+    });
+    await screen.findByText(order.title);
+    fill('Формат отклика', 'clarify_before_estimate');
+    expect(screen.queryByLabelText('Стоимость, ₽')).toBeNull();
+    fill('Вопросы заказчику', 'Какая CRM используется?');
+    click('Отправить отклик');
+    expect(await received(bid)).toEqual({
+      mode: 'clarify_before_estimate',
+      clarificationQuestions: 'Какая CRM используется?',
+      attachedCaseIds: [],
+      coverLetter: null,
+    });
+    click('Предложения сотрудничества');
+    await screen.findByText('Мы приглашаем вас');
+    click('Начать обсуждение');
+    expect(await received(respond)).toEqual({ action: 'discuss' });
+  });
+  it('добавляет оценку к отклику после уточнения и отзывает его', async () => {
+    const update = 'PATCH /matching/bids/b1/estimate';
+    const withdraw = 'POST /matching/bids/b1/withdraw';
+    const { received } = setup({
+      [bids]: {
+        bids: [{ id: 'b1', orderTitle: 'Задача', status: 'in_discussion', proposedCostRub: null }],
+      },
+      [update]: {},
+      [withdraw]: {},
+    });
+    click('Мои отклики');
+    await screen.findByText('Задача');
+    fill('Стоимость, ₽', '9000');
+    fill('Срок в днях', '4');
+    fill('Тип стоимости', 'fixed');
+    click('Сохранить оценку');
+    expect(await received(update)).toMatchObject({
+      proposedCostRub: 9000,
+      proposedTimelineDays: 4,
+      proposedTimelineLabel: '4 дн.',
+      costType: 'fixed',
+    });
+    await screen.findByText('Сохранено');
+    click('Отозвать отклик');
+    await received(withdraw);
+  });
+  it('сохраняет NDA, прикладывает договор и акт и показывает только публичные сведения в предпросмотре', async () => {
+    const save = 'POST /contractor/me/cases';
+    const upload = 'POST /contractor/me/cases/c1/documents';
+    const documents: unknown[] = [];
+    let saved: UpsertPortfolioCaseRequest | undefined;
+    const { received } = setup({
+      [me]: () => ({
+        ...profile,
+        cases: saved
+          ? [
+              {
+                ...saved,
+                id: 'c1',
+                origin: 'external',
+                verificationStatus: 'draft',
+                supportingDocuments: documents,
+              },
+            ]
+          : [],
+      }),
+      [save]: (data: UpsertPortfolioCaseRequest) => {
+        saved = data;
+        return data;
+      },
+      [upload]: (data: UploadCaseSupportingDocumentRequest) => {
+        const doc = {
+          id: String(documents.length),
+          kind: data.kind,
+          fileName: data.fileName,
+          sha256: '123abc',
+          duplicateOfDocumentIds: documents.length ? ['duplicate'] : [],
+        };
+        documents.push(doc);
+        return doc;
+      },
+      'GET /contractor/me/public-preview': {
+        name: 'Профиль для заказчика',
+        services: [],
+        industries: [],
+        systemsStack: [],
+        cases: [
+          {
+            id: 'c1',
+            title: 'CRM · Торговля (NDA)',
+            verifiedResultKpi: 'Результат защищён NDA',
+            systemsInvolved: [],
+          },
+        ],
+      },
+    });
+    click('Профиль и портфолио');
+    await screen.findByText('Коммерческие кейсы');
+    click('Добавить кейс');
+    fill('Название кейса', 'Секретный проект');
+    fill('Название заказчика', 'Секретный заказчик');
+    fill('Отрасль заказчика', 'Торговля');
+    fill('Бизнес-проблема', 'Дублирование заявок');
+    fill('Тип решения', 'CRM');
+    fill('Описание решения', 'Новая CRM');
+    fill('Оказанные услуги (через запятую)', 'Внедрение, Поддержка');
+    fill('Технологии (через запятую)', 'React');
+    fill('Ваша роль', 'Инженер');
+    fill('Ваш вклад', 'Перенос данных');
+    fill('Период проекта', '2025');
+    fill('Результат проекта', 'Секретные сведения');
+    fireEvent.click(screen.getByLabelText('Кейс под NDA'));
+    click('Сохранить кейс');
+    expect(await received(save)).toMatchObject({
+      projectKind: 'commercial',
+      isNda: true,
+      publicDisclosureScope: {
+        hideClientName: true,
+        hideProjectCost: true,
+        hideArchitectureDetails: true,
+      },
+      servicesProvided: ['Внедрение', 'Поддержка'],
+    });
+    fireEvent.click(await screen.findByText(/Конфиденциальные документы/));
+    for (const [kind, name] of [
+      ['contract_proof', 'contract.pdf'],
+      ['execution_or_payment_proof', 'act.pdf'],
+    ] as const) {
+      fill('Вид документа', kind);
+      const file = new File(['test'], name, { type: 'application/pdf' });
+      fireEvent.change(screen.getByLabelText(/Файл документа/), { target: { files: [file] } });
+      click('Прикрепить документ');
+      await screen.findByText((text) => text.endsWith(`· ${name}`));
+    }
+    expect(await received(upload)).toMatchObject({
+      kind: 'contract_proof',
+      fileName: 'contract.pdf',
+      mimeType: 'application/pdf',
+      contentBase64OrText: 'dGVzdA==',
+    });
+    expect(documents[1]).toMatchObject({ kind: 'execution_or_payment_proof' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Возможный дубликат');
+    click('Предпросмотр публичного профиля глазами заказчика');
+    expect(await screen.findByText('CRM · Торговля (NDA)')).toBeInTheDocument();
+    expect(screen.queryByText(/Секретн|contract.pdf|act.pdf/)).toBeNull();
+  });
+  it('заполняет данные по ИНН, сохраняет их и отправляет приватное пояснение менеджеру', async () => {
+    const lookup = 'POST /contractor/me/legal/inn-lookup';
+    const legal = 'PUT /contractor/me/legal';
+    const submit = 'POST /contractor/me/verification/submit';
+    const { received } = setup({
+      [lookup]: {
+        valid: true,
+        normalizedInn: '7707083893',
+        detectedLegalStatus: 'legal_entity',
+        legalName: 'ООО «Маяк»',
+        ogrnOrOgrnip: '1234567890123',
+      },
+      [legal]: profile,
+      [submit]: profile,
+    });
+    click('Настройки');
+    await screen.findByLabelText('ИНН');
+    fill('ИНН', '7707083893');
+    click('Автозаполнить по ИНН');
+    expect(await received(lookup)).toMatchObject({ inn: '7707083893' });
+    await screen.findByDisplayValue('ООО «Маяк»');
+    expect(screen.getByLabelText('Юридический статус')).toHaveValue('legal_entity');
+    click('Сохранить юридический профиль');
+    expect(await received(legal)).toMatchObject({
+      inn: '7707083893',
+      legalName: 'ООО «Маяк»',
+      ogrnOrOgrnip: '1234567890123',
+      legalStatus: 'legal_entity',
+    });
+    fill(
+      'Укажите дополнительную информацию, которую необходимо учитывать при проверке вашего профиля',
+      'Работы через другое ООО',
+    );
+    click('Отправить профиль на верификацию');
+    expect(await received(submit)).toEqual({ additionalInfoForManager: 'Работы через другое ООО' });
+  });
+  it('сдаёт работы и отправляет замеры с доказательством после запуска безопасной сделки', async () => {
+    const deliver = 'POST /deals/d1/deliver';
+    const submit = 'POST /deals/d1/metrics/submit';
+    let delivered = false;
+    const { received } = setup({
+      [deals]: () => ({
+        deals: [
+          {
+            id: 'd1',
+            format: 'safe_deal',
+            projectTitle: 'Умный склад',
+            safeDealStatus: delivered ? 'awaiting_efficiency_evaluation' : 'in_progress',
+            agreedTzSnapshot: spec,
+            offerVersions: [],
+            deadlineHistory: [],
+            metrics: [
+              {
+                id: 'speed',
+                name: 'Срок отгрузки',
+                unit: 'ч',
+                baselineValue: 8,
+                targetValue: 4,
+                evidence: [],
+                validationStatus: 'declared',
+              },
+            ],
+          },
+        ],
+      }),
+      [deliver]: () => {
+        delivered = true;
+        return {};
+      },
+      [submit]: {},
+    });
+    click('Мои проекты');
+    await screen.findByText('Умный склад');
+    expect(screen.queryByLabelText('Значение после запуска')).toBeNull();
+    fill('Описание результата работ', 'Модуль внедрён');
+    click('Передать результат заказчику');
+    expect(await received(deliver)).toEqual({ deliverySummaryNote: 'Модуль внедрён' });
+    await screen.findByLabelText('Значение после запуска');
+    fill('Значение после запуска', '3.5');
+    fill('Период замера', 'Ноябрь');
+    fill('Вид доказательства', 'system_logs');
+    fill('Название доказательства', 'Логи склада');
+    fill('Ссылка или описание доказательства', 'Журнал отгрузки');
+    click('Отправить замеры эффективности');
+    expect(await received(submit)).toMatchObject({
+      measurements: [
+        {
+          metricId: 'speed',
+          measuredAfterValue: 3.5,
+          measuredAfterPeriodLabel: 'Ноябрь',
+          evidenceKind: 'system_logs',
+          evidenceTitle: 'Логи склада',
+          evidenceSummary: 'Журнал отгрузки',
+        },
+      ],
+    });
+  });
+  it.each(['external', 'safe_deal'])(
+    'отправляет сообщение и оформляет сделку %s в контексте переписки',
+    async (format) => {
+      const message = 'POST /matching/threads/t1/messages';
+      const create = 'POST /deals';
+      const thread = {
+        id: 't1',
+        contractorId: profile.id,
+        sessionId: user.id,
+        contextKind: 'marketplace_bid',
+        orderId: 'order',
+        bidId: 'bid',
+        proposalId: null,
+        projectTitle: 'Разработка витрины',
+        messages: [{ id: 'm1', body: 'Добрый день', senderName: 'Анна', createdAt: '2026-02-01' }],
+      };
+      const { received } = setup({
+        [deals]: { deals: [] },
+        [threads]: { threads: [thread] },
+        [message]: {},
+        [create]: {},
+      });
+      click('Сообщения');
+      await screen.findByText('Добрый день');
+      fill('Сообщение', 'Готов начать');
+      click('Отправить сообщение');
+      expect(await received(message)).toEqual({ body: 'Готов начать' });
+      fireEvent.click(await screen.findByText('Оформить сотрудничество'));
+      fill('Формат сделки', format);
+      fill('Согласованная стоимость, ₽', '10000');
+      fill('Срок в днях', '7');
+      fill('Ожидаемый результат', 'Новый каталог');
+      click('Создать сделку');
+      expect(await received(create)).toEqual({
+        format,
+        threadId: thread.id,
+        sessionId: user.id,
+        contractorId: profile.id,
+        sourceOrderId: 'order',
+        sourceBidId: 'bid',
+        sourceProposalId: null,
+        agreedCostRub: 10000,
+        agreedTimelineDays: 7,
+        expectedResultSummary: 'Новый каталог',
+      });
+    },
+  );
+
+  it('отправляет предварительную оценку с кейсом и встречные условия по приглашению', async () => {
+    const submit = 'POST /matching/marketplace/orders/order/bids';
+    const respond = 'POST /matching/executor/proposals/invite/respond';
+    const { received } = setup({
+      [me]: {
+        ...profile,
+        verificationStatus: 'approved',
+        cases: [{ id: 'c1', title: 'Похожий проект' }],
+      },
+      [board]: { orders: [order], canSubmitBid: true },
+      [submit]: {},
+      [respond]: {},
+      'GET /matching/executor/proposals': {
+        proposals: [
+          {
+            proposal: {
+              id: 'invite',
+              status: 'sent',
+              approvedTzSnapshot: spec,
+              coverLetter: 'Давайте обсудим',
+            },
+          },
+        ],
+      },
+    });
+    await screen.findByText(order.title);
+    fill('Стоимость, ₽', '20000');
+    fill('Срок выполнения', 'Одна неделя');
+    fill('Сопроводительное письмо', 'Есть опыт');
+    fireEvent.click(screen.getByText('Прикрепить релевантные кейсы (до 5)'));
+    fireEvent.click(screen.getByLabelText('Похожий проект'));
+    click('Отправить отклик');
+    expect(await received(submit)).toMatchObject({
+      mode: 'estimate',
+      proposedCostRub: 20000,
+      costType: 'preliminary',
+      proposedTimelineLabel: 'Одна неделя',
+      attachedCaseIds: ['c1'],
+      coverLetter: 'Есть опыт',
+    });
+    click('Предложения сотрудничества');
+    await screen.findByText('Давайте обсудим');
+    fill('Ваша стоимость, ₽', '15000');
+    fill('Ваш срок', 'Две недели');
+    click('Предложить условия');
+    expect(await received(respond)).toEqual({
+      action: 'counter_offer',
+      proposedCostRub: 15000,
+      proposedTimelineLabel: 'Две недели',
+    });
+  });
+  it('не раскрывает служебный email при входе по телефону и сохраняет настройки приватности', async () => {
+    const patch = 'PATCH /contractor/me/settings';
+    const { received } = setup(
+      { [patch]: profile },
+      {
+        ...user,
+        isDemo: false,
+        phone: '+79991112233',
+        email: 'phone-79991112233-abc@executor.local',
+      },
+    );
+    click('Настройки');
+    expect(await screen.findByLabelText('Электронная почта')).toHaveValue('');
+    fireEvent.click(screen.getByLabelText('Скрывать точный размер команды'));
+    click('Сохранить настройки');
+    expect(await received(patch)).toEqual({
+      ...profile.settings,
+      hideExactTeamSizePublicly: true,
+      fullName: user.fullName,
+    });
+  });
+});

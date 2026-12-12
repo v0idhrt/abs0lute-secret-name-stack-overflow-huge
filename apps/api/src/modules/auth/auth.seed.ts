@@ -62,6 +62,24 @@ export const demoUserSeeds: DemoUserSeed[] = [
       verifiedCasesCount: 3,
     },
   },
+  {
+    id: '00000000-0000-4000-8000-000000000003',
+    role: 'manager',
+    email: 'manager@demo.platform.ru',
+    demoPassword: 'ManagerDemo2026!',
+    fullName: 'Елена Соколова',
+    headline: 'Менеджер верификации исполнителей и коммерческого портфолио',
+    organizationOrTrack: 'Юридическая, финансовая и документальная проверка подрядчиков',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000004',
+    role: 'curator',
+    email: 'curator@demo.platform.ru',
+    demoPassword: 'CuratorDemo2026!',
+    fullName: 'Дмитрий Волков',
+    headline: 'Куратор безопасных сделок и валидации метрик KPI',
+    organizationOrTrack: 'Сопровождение безопасных сделок, контроль сроков и эффективности',
+  },
 ];
 
 export function getDemoAccountsPreview(): DemoAccountPreview[] {

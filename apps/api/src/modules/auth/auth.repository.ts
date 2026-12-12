@@ -36,6 +36,7 @@ export interface AuthRepository {
   findByPhone(phone: string): Promise<StoredAuthUser | null>;
   findByEmail(email: string): Promise<StoredAuthUser | null>;
   findById(id: string): Promise<StoredAuthUser | null>;
+  updateContacts(id: string, fullName: string, email: string): Promise<void>;
   create(input: CreateAuthUserInput): Promise<StoredAuthUser>;
 }
 
@@ -60,6 +61,9 @@ export class DrizzleAuthRepository implements AuthRepository {
     return row ?? null;
   }
 
+  async updateContacts(id: string, fullName: string, email: string) {
+    await getDb().update(users).set({ fullName, email }).where(eq(users.id, id));
+  }
   async create(input: CreateAuthUserInput): Promise<StoredAuthUser> {
     const [row] = await getDb()
       .insert(users)
@@ -140,6 +144,10 @@ export class InMemoryAuthRepository implements AuthRepository {
     return this.store.get(id) ?? null;
   }
 
+  async updateContacts(id: string, fullName: string, email: string) {
+    const user = this.store.get(id);
+    if (user) this.store.set(id, { ...user, fullName, email });
+  }
   async create(input: CreateAuthUserInput): Promise<StoredAuthUser> {
     const user: StoredAuthUser = {
       id: randomUUID(),

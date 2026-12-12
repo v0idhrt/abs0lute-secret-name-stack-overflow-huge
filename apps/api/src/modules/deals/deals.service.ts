@@ -1,0 +1,1290 @@
+import { randomUUID } from 'node:crypto';
+import { AppError } from '@api/core/errors';
+import { recordDomainEvent } from '@api/core/metrics';
+import { getCustomerWorkspaceForDiagnostic } from '@api/modules/business-profile';
+import {
+  findContractorFullProfileById,
+  recordSafeDealAcceptedOnContractor,
+  recordSafeDealPenaltyOnContractor,
+  recordSafeDealVerifiedMetricsOnContractor,
+} from '@api/modules/contractor';
+import { getMyDiagnosticSession } from '@api/modules/diagnostic';
+import {
+  findContractorSummaryById,
+  findMarketplaceOrderBySessionId,
+  findProposalDealContextForExecutor,
+  getContractorOwnerUserId,
+  resolveExecutorContext,
+} from '@api/modules/matching';
+import {
+  type AuthUser,
+  type CollaborationProposalTzSnapshot,
+  type ConfirmDealTermsRequest,
+  type CounterpartyConfirmMetricsRequest,
+  type CreateProjectDealRequest,
+  type CuratorReviewDealCheckpointRequest,
+  type CuratorValidateMetricsRequest,
+  type CuratorWorkspaceResponse,
+  type CustomerReviewDeliveryRequest,
+  computeFactualFinancialEvaluation,
+  type DeadlineChangeRecord,
+  type DealEfficiencyMetric,
+  type DealFormat,
+  type DealMilestone,
+  type DelayFaultParty,
+  type DeliverDealWorkRequest,
+  type ListProjectDealsResponse,
+  type MetricEvidenceItem,
+  type ProjectDeal,
+  type ProposeSafeDealOfferRevisionRequest,
+  type RequestDeadlineChangeRequest,
+  type ReserveSafeDealPaymentRequest,
+  type SafeDealOfferVersion,
+  type SafeDealStatus,
+  SOLUTION_APPROACH_LABELS,
+  type SolutionApproach,
+  type SubmitEfficiencyMetricsRequest,
+  suggestMetricsForSolutionApproach,
+} from '@app/shared';
+import { getDealsRepository, toPublicDeal } from './deals.repository';
+import type { DealHiddenContext, StoredProjectDeal } from './deals.schema';
+import { DEMO_DEAL_CURATOR_NAME, DEMO_DEAL_CURATOR_USER_ID } from './deals.seed';
+
+const DEAL_OBSERVATION_WINDOW_DEFAULT = 30;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function truncate(value: string, max: number): string {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1).trimEnd()}…`;
+}
+
+function addDays(dateIso: string | null, days: number): string {
+  const base = dateIso ? new Date(dateIso) : new Date();
+  return new Date(base.getTime() + days * 86_400_000).toISOString();
+}
+
+function addDaysFromNow(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString();
+}
+
+function isLowerBetter(metricName: string): boolean {
+  const normalized = metricName.toLowerCase();
+  return (
+    normalized.includes('время') ||
+    normalized.includes('ошиб') ||
+    normalized.includes('трудозатрат') ||
+    normalized.includes('потер')
+  );
+}
+
+function computeAchievedTarget(metric: DealEfficiencyMetric): boolean | null {
+  if (metric.targetValue === null || metric.measuredAfterValue === null) {
+    return null;
+  }
+  return isLowerBetter(metric.name)
+    ? metric.measuredAfterValue <= metric.targetValue
+    : metric.measuredAfterValue >= metric.targetValue;
+}
+
+function dealNotFoundError(): AppError {
+  return new AppError('DEAL_NOT_FOUND', 'Сделка не найдена', 404);
+}
+
+function participantError(): AppError {
+  return new AppError('DEAL_NOT_PARTICIPANT', 'Вы не являетесь участником этой сделки', 403);
+}
+
+function curatorOnlyError(): AppError {
+  return new AppError('CURATOR_ONLY', 'Действие доступно только куратору безопасных сделок', 403);
+}
+
+function notSafeDealError(): AppError {
+  return new AppError(
+    'DEAL_NOT_SAFE_DEAL',
+    'Действие доступно только для безопасной сделки через платформу',
+    400,
+  );
+}
+
+async function getDealOrThrow(dealId: string): Promise<StoredProjectDeal> {
+  const deal = await getDealsRepository().findDealById(dealId);
+  if (!deal) {
+    throw dealNotFoundError();
+  }
+  return deal;
+}
+
+async function resolveParticipant(
+  deal: StoredProjectDeal,
+  user: AuthUser,
+): Promise<{ role: 'customer' | 'executor' }> {
+  if (user.role === 'customer' && deal.customerUserId === user.id) {
+    return { role: 'customer' };
+  }
+  if (user.role === 'executor') {
+    const executor = await resolveExecutorContext(user);
+    if (deal.contractorOwnerUserId === user.id || deal.contractorId === executor.contractorId) {
+      return { role: 'executor' };
+    }
+  }
+  throw participantError();
+}
+
+async function requireCurator(user: AuthUser): Promise<Extract<AuthUser, { role: 'curator' }>> {
+  if (user.role !== 'curator') {
+    throw curatorOnlyError();
+  }
+  return user;
+}
+
+function requireCuratorDeal(
+  deal: StoredProjectDeal,
+  curator: Extract<AuthUser, { role: 'curator' }>,
+): StoredProjectDeal {
+  if (deal.curatorUserId !== null && deal.curatorUserId !== curator.id) {
+    throw new AppError('CURATOR_NOT_ASSIGNED', 'Сделка закреплена за другим куратором', 403);
+  }
+  return {
+    ...deal,
+    curatorUserId: deal.curatorUserId ?? curator.id,
+    curatorName: deal.curatorName ?? curator.fullName,
+  };
+}
+
+function buildTzSnapshotFromSpec(snapshot: CollaborationProposalTzSnapshot) {
+  return snapshot;
+}
+
+interface DealCreationContext {
+  businessProfileId: string;
+  customerUserId: string;
+  customerDisplayLabel: string;
+  projectTitle: string;
+  approvedTzSnapshot: CollaborationProposalTzSnapshot;
+  recommendedApproach: SolutionApproach;
+  hidden: DealHiddenContext;
+}
+
+interface SafeDealMetricInput {
+  name: string;
+  definition: string;
+  unit: string;
+  baselineValue?: number | null;
+  baselineUnknownNote?: string | null;
+  baselinePeriodLabel?: string;
+  dataSource: string;
+  calculationMethod: string;
+  targetValue?: number | null;
+  responsibleParty: 'customer' | 'executor';
+  observationWindowDays: number;
+}
+
+function buildDealMetrics(
+  approach: SolutionApproach,
+  provided: SafeDealMetricInput[] | undefined,
+): DealEfficiencyMetric[] {
+  const templates = suggestMetricsForSolutionApproach(approach);
+  const source: SafeDealMetricInput[] =
+    provided && provided.length > 0
+      ? provided.map((metric) => ({ ...metric }))
+      : templates.map((template) => ({ ...template }));
+
+  let index = 0;
+  while (source.length < 2 && index < templates.length) {
+    const template = templates[index];
+    if (template && !source.some((metric) => metric.name === template.name)) {
+      source.push({ ...template });
+    }
+    index += 1;
+  }
+
+  return source.slice(0, 3).map((metric) => {
+    const baselineValue = metric.baselineValue ?? null;
+    return {
+      id: `metric-${randomUUID()}`,
+      name: metric.name,
+      definition: metric.definition,
+      unit: metric.unit,
+      baselineValue,
+      baselineUnknownNote:
+        baselineValue === null
+          ? (metric.baselineUnknownNote ?? 'Требуется стартовый замер до запуска в эксплуатацию')
+          : null,
+      baselinePeriodLabel: metric.baselinePeriodLabel ?? 'До запуска в эксплуатацию',
+      dataSource: metric.dataSource,
+      calculationMethod: metric.calculationMethod,
+      targetValue: metric.targetValue ?? null,
+      responsibleParty: metric.responsibleParty,
+      observationWindowDays: metric.observationWindowDays,
+      measuredAfterValue: null,
+      measuredAfterPeriodLabel: null,
+      comparableConditionsNote: null,
+      achievedTarget: null,
+      submittedByRole: null,
+      counterpartyConfirmed: false,
+      counterpartyDisputeNote: null,
+      curatorComment: null,
+      validationStatus: 'awaiting_measurement',
+      evidence: [],
+    };
+  });
+}
+
+function buildOfferVersion(input: {
+  proposedByRole: 'customer' | 'executor';
+  scopeOfWork: string;
+  costRub: number;
+  paymentTerms: string;
+  timelineDays: number;
+  expectedDeliverables: string;
+  acceptanceCriteria: string;
+  milestones: DealMilestone[];
+  observationWindowDays: number;
+}): SafeDealOfferVersion {
+  return {
+    version: 1,
+    proposedByRole: input.proposedByRole,
+    scopeOfWork: input.scopeOfWork,
+    costRub: input.costRub,
+    paymentTerms: input.paymentTerms,
+    timelineDays: input.timelineDays,
+    startCondition: 'После резервирования оплаты платформой и предоставления доступов.',
+    expectedDeliverables: input.expectedDeliverables,
+    acceptanceCriteria: input.acceptanceCriteria,
+    milestones: input.milestones,
+    changeManagementOrder:
+      'Изменения объёма оформляются новой версией оффера и требуют подтверждения обеих сторон.',
+    cancellationTerms:
+      'Отмена до старта работ возвращает зарезервированную оплату заказчику; после старта оплачиваются принятые этапы.',
+    refundTerms:
+      'При непринятии результата куратор фиксирует причину и принимает решение о доработке или частичном возврате.',
+    disputeResolutionOrder:
+      'Спор рассматривает куратор платформы: изучает ТЗ, этапы, переписку и доказательства сторон.',
+    platformCommissionLabel:
+      'Комиссия платформы 5%, часть возвращается заказчику за подтверждённые метрики.',
+    observationWindowDays: input.observationWindowDays,
+    customerConfirmed: input.proposedByRole === 'customer',
+    contractorConfirmed: input.proposedByRole === 'executor',
+    curatorReviewed: false,
+    createdAt: nowIso(),
+  };
+}
+
+async function buildDealCreationContext(
+  authHeader: string | undefined,
+  user: AuthUser,
+  input: CreateProjectDealRequest,
+): Promise<DealCreationContext> {
+  if (user.role === 'customer') {
+    const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+    const session = await getMyDiagnosticSession(authHeader, input.sessionId);
+    if (session.status !== 'completed' || !session.result) {
+      throw new AppError(
+        'DIAGNOSTIC_NOT_COMPLETED',
+        'Сделка создаётся после завершения диагностики и утверждения ТЗ',
+        409,
+      );
+    }
+    const technicalSpec = session.result.technicalSpec;
+    if (!technicalSpec) {
+      throw new AppError('DIAGNOSTIC_TZ_MISSING', 'Утверждённое ТЗ не найдено', 409);
+    }
+    const order = await findMarketplaceOrderBySessionId(session.id);
+    return {
+      businessProfileId: workspace.profile.id,
+      customerUserId: user.id,
+      customerDisplayLabel: workspace.profile.companyName,
+      projectTitle: truncate(session.result.taskCard.confirmedProblem, 120) || technicalSpec.title,
+      approvedTzSnapshot: buildTzSnapshotFromSpec({
+        title: technicalSpec.title,
+        version: technicalSpec.version,
+        executiveSummary: technicalSpec.executiveSummary,
+        sections: technicalSpec.sections,
+      }),
+      recommendedApproach: technicalSpec.recommendedApproach,
+      hidden: {
+        clientIndustry:
+          workspace.profile.industry.value ?? session.classification.industry ?? 'Не указана',
+        businessProblem: session.result.taskCard.confirmedProblem,
+        solutionType:
+          order?.solutionType ?? SOLUTION_APPROACH_LABELS[technicalSpec.recommendedApproach],
+        usedAi: technicalSpec.isAiNeeded,
+        servicesProvided: order?.requiredServices ?? [],
+        technologies:
+          order?.technologies ??
+          Array.from(new Set(workspace.systems.map((system) => system.name).filter(Boolean))),
+        additionalImplementationCostRub: 0,
+        hideClientName: false,
+      },
+    };
+  }
+
+  if (user.role === 'executor') {
+    const executor = await resolveExecutorContext(user);
+    if (input.contractorId !== executor.contractorId) {
+      throw new AppError(
+        'DEAL_CONTRACTOR_MISMATCH',
+        'Исполнитель может создавать сделку только от своего профиля',
+        403,
+      );
+    }
+    const order = await findMarketplaceOrderBySessionId(input.sessionId);
+    if (order) {
+      return {
+        businessProfileId: order.businessProfileId,
+        customerUserId: order.createdByUserId,
+        customerDisplayLabel: order.publicCompanyLabel,
+        projectTitle: order.title,
+        approvedTzSnapshot: order.approvedTzSnapshot,
+        recommendedApproach: order.recommendedApproach,
+        hidden: {
+          clientIndustry: order.industry,
+          businessProblem: order.businessProblem,
+          solutionType: order.solutionType,
+          usedAi: order.isAiNeeded,
+          servicesProvided: order.requiredServices,
+          technologies: order.technologies,
+          additionalImplementationCostRub: 0,
+          hideClientName: order.disclosure.hideCompanyName,
+        },
+      };
+    }
+
+    const proposalContext = await findProposalDealContextForExecutor(
+      input.sessionId,
+      executor.contractorId,
+      input.sourceProposalId,
+    );
+    if (!proposalContext) {
+      throw new AppError(
+        'DEAL_SESSION_NOT_AVAILABLE',
+        'Не найдено опубликованное ТЗ или входящее предложение для этой сессии',
+        404,
+      );
+    }
+
+    return {
+      businessProfileId: proposalContext.businessProfileId,
+      customerUserId: proposalContext.customerUserId,
+      customerDisplayLabel: proposalContext.customerDisplayLabel,
+      projectTitle: proposalContext.projectTitle,
+      approvedTzSnapshot: proposalContext.approvedTzSnapshot,
+      recommendedApproach: proposalContext.recommendedApproach,
+      hidden: {
+        clientIndustry: proposalContext.industry,
+        businessProblem: proposalContext.businessProblem,
+        solutionType: SOLUTION_APPROACH_LABELS[proposalContext.recommendedApproach],
+        usedAi: false,
+        servicesProvided: [],
+        technologies: [],
+        additionalImplementationCostRub: 0,
+        hideClientName: false,
+      },
+    };
+  }
+
+  throw new AppError('FORBIDDEN_ROLE', 'Сделку может создать заказчик или исполнитель', 403);
+}
+
+async function resolveContractorReference(contractorId: string): Promise<{
+  name: string;
+  ownerUserId: string | null;
+}> {
+  const fullProfile = await findContractorFullProfileById(contractorId);
+  if (fullProfile) {
+    return { name: fullProfile.displayName, ownerUserId: fullProfile.ownerUserId ?? null };
+  }
+  const summary = await findContractorSummaryById(contractorId);
+  return {
+    name: summary?.name ?? contractorId,
+    ownerUserId: getContractorOwnerUserId(contractorId),
+  };
+}
+
+export async function listProjectDeals(
+  user: AuthUser,
+  query: { sessionId?: string },
+): Promise<ListProjectDealsResponse> {
+  const deals = await getDealsRepository().listDeals();
+  let visible: StoredProjectDeal[];
+
+  if (user.role === 'customer') {
+    visible = deals.filter((deal) => deal.customerUserId === user.id);
+  } else if (user.role === 'executor') {
+    const executor = await resolveExecutorContext(user);
+    visible = deals.filter(
+      (deal) =>
+        deal.contractorOwnerUserId === user.id || deal.contractorId === executor.contractorId,
+    );
+  } else if (user.role === 'curator') {
+    visible = deals.filter((deal) => deal.curatorUserId === user.id || deal.curatorUserId === null);
+  } else {
+    throw new AppError('FORBIDDEN_ROLE', 'Недостаточно прав для просмотра сделок', 403);
+  }
+
+  if (query.sessionId) {
+    visible = visible.filter((deal) => deal.sessionId === query.sessionId);
+  }
+
+  recordDomainEvent('deals', 'list_deals', 'ok');
+  return {
+    deals: visible
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .map(toPublicDeal),
+  };
+}
+
+export async function createProjectDeal(
+  authHeader: string | undefined,
+  user: AuthUser,
+  input: CreateProjectDealRequest,
+): Promise<ProjectDeal> {
+  const context = await buildDealCreationContext(authHeader, user, input);
+  const contractor = await resolveContractorReference(input.contractorId);
+  const now = nowIso();
+  const creatorRole = user.role === 'customer' ? 'customer' : 'executor';
+  const format: DealFormat = input.format;
+  const observationWindowDays = input.observationWindowDays ?? DEAL_OBSERVATION_WINDOW_DEFAULT;
+
+  const milestones: DealMilestone[] = (input.milestones ?? []).map((milestone, index) => ({
+    id: `milestone-${index + 1}-${randomUUID()}`,
+    title: milestone.title,
+    deliverable: milestone.deliverable,
+    dueDays: milestone.dueDays,
+    amountRub: milestone.amountRub,
+    status: 'pending',
+  }));
+
+  const baseDeal: StoredProjectDeal = {
+    id: `deal-${randomUUID()}`,
+    sessionId: input.sessionId,
+    businessProfileId: context.businessProfileId,
+    customerUserId: context.customerUserId,
+    customerDisplayLabel: context.customerDisplayLabel,
+    contractorId: input.contractorId,
+    contractorOwnerUserId: contractor.ownerUserId,
+    contractorName: contractor.name,
+    sourceOrderId: input.sourceOrderId ?? null,
+    sourceProposalId: input.sourceProposalId ?? null,
+    sourceBidId: input.sourceBidId ?? null,
+    threadId: input.threadId ?? null,
+    projectTitle: context.projectTitle,
+    recommendedApproach: context.recommendedApproach,
+    agreedTzSnapshot: context.approvedTzSnapshot,
+    format,
+    externalStatus: null,
+    safeDealStatus: null,
+    agreedCostRub: input.agreedCostRub,
+    agreedTimelineDays: input.agreedTimelineDays,
+    expectedResultSummary: input.expectedResultSummary,
+    customerConfirmedAgreement: creatorRole === 'customer',
+    contractorConfirmedAgreement: creatorRole === 'executor',
+    curatorUserId: null,
+    curatorName: null,
+    paymentReservedAt: null,
+    workStartedAt: null,
+    initialDeadlineAt: null,
+    currentDeadlineAt: null,
+    deliveredAt: null,
+    deliverySummaryNote: null,
+    acceptedAt: null,
+    contractorPaidOutAt: null,
+    launchedInProductionAt: null,
+    scheduledEfficiencyEvaluationAt: null,
+    offerVersions: [],
+    deadlineHistory: [],
+    disputes: [],
+    metrics: [],
+    financialEvaluation: null,
+    customerCommissionRebateEligible: false,
+    customerCommissionRebateNote: null,
+    portfolioCaseId: null,
+    createdAt: now,
+    updatedAt: now,
+    hidden: context.hidden,
+  };
+
+  if (format === 'external') {
+    baseDeal.externalStatus = 'pending_confirmation';
+    recordDomainEvent('deals', 'create_deal', 'external');
+    return toPublicDeal(await getDealsRepository().saveDeal(baseDeal));
+  }
+
+  baseDeal.safeDealStatus = 'negotiating_terms';
+  baseDeal.curatorUserId = DEMO_DEAL_CURATOR_USER_ID;
+  baseDeal.curatorName = DEMO_DEAL_CURATOR_NAME;
+  baseDeal.metrics = buildDealMetrics(context.recommendedApproach, input.metrics);
+  baseDeal.offerVersions = [
+    buildOfferVersion({
+      proposedByRole: creatorRole,
+      scopeOfWork: input.scopeOfWork ?? input.expectedResultSummary,
+      costRub: input.agreedCostRub,
+      paymentTerms:
+        input.paymentTerms ??
+        'Оплата резервируется платформой и выплачивается после приёмки работ по ТЗ.',
+      timelineDays: input.agreedTimelineDays,
+      expectedDeliverables: input.expectedResultSummary,
+      acceptanceCriteria:
+        input.acceptanceCriteria ??
+        'Результат соответствует утверждённому ТЗ и согласованным метрикам.',
+      milestones,
+      observationWindowDays,
+    }),
+  ];
+
+  recordDomainEvent('deals', 'create_deal', 'safe_deal');
+  return toPublicDeal(await getDealsRepository().saveDeal(baseDeal));
+}
+
+export async function confirmDealTerms(
+  user: AuthUser,
+  dealId: string,
+  input: ConfirmDealTermsRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  const participant = await resolveParticipant(deal, user);
+
+  if (input.action === 'cancel') {
+    const cancelled: StoredProjectDeal = {
+      ...deal,
+      externalStatus: deal.format === 'external' ? 'cancelled' : deal.externalStatus,
+      safeDealStatus: deal.format === 'safe_deal' ? 'cancelled' : deal.safeDealStatus,
+      updatedAt: nowIso(),
+    };
+    recordDomainEvent('deals', 'confirm_terms', 'cancelled');
+    return toPublicDeal(await getDealsRepository().saveDeal(cancelled));
+  }
+
+  const customerConfirmedAgreement =
+    participant.role === 'customer' ? true : deal.customerConfirmedAgreement;
+  const contractorConfirmedAgreement =
+    participant.role === 'executor' ? true : deal.contractorConfirmedAgreement;
+  const bothConfirmed = customerConfirmedAgreement && contractorConfirmedAgreement;
+
+  const offerVersions = deal.offerVersions.map((offer, index) =>
+    index === deal.offerVersions.length - 1
+      ? {
+          ...offer,
+          customerConfirmed: participant.role === 'customer' ? true : offer.customerConfirmed,
+          contractorConfirmed: participant.role === 'executor' ? true : offer.contractorConfirmed,
+        }
+      : offer,
+  );
+
+  let externalStatus = deal.externalStatus;
+  let safeDealStatus = deal.safeDealStatus;
+
+  if (bothConfirmed) {
+    if (deal.format === 'external') {
+      externalStatus = 'agreed';
+    } else if (safeDealStatus === 'negotiating_terms' || safeDealStatus === 'terms_agreed') {
+      safeDealStatus = 'awaiting_payment_reservation';
+    }
+  }
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    customerConfirmedAgreement,
+    contractorConfirmedAgreement,
+    offerVersions,
+    externalStatus,
+    safeDealStatus,
+    updatedAt: nowIso(),
+  };
+
+  recordDomainEvent('deals', 'confirm_terms', bothConfirmed ? 'both' : participant.role);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function proposeSafeDealOfferRevision(
+  user: AuthUser,
+  dealId: string,
+  input: ProposeSafeDealOfferRevisionRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  await resolveParticipant(deal, user);
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+
+  const participantRole = user.role === 'customer' ? 'customer' : 'executor';
+  const latestVersion = deal.offerVersions.reduce((max, offer) => Math.max(max, offer.version), 0);
+  const newOffer: SafeDealOfferVersion = {
+    version: latestVersion + 1,
+    proposedByRole: participantRole,
+    scopeOfWork: input.scopeOfWork,
+    costRub: input.costRub,
+    paymentTerms: input.paymentTerms,
+    timelineDays: input.timelineDays,
+    startCondition: 'После резервирования оплаты платформой и предоставления доступов.',
+    expectedDeliverables: deal.expectedResultSummary,
+    acceptanceCriteria: input.acceptanceCriteria,
+    milestones: deal.offerVersions.at(-1)?.milestones ?? [],
+    changeManagementOrder:
+      'Изменения объёма оформляются новой версией оффера и требуют подтверждения обеих сторон.',
+    cancellationTerms:
+      'Отмена до старта работ возвращает зарезервированную оплату заказчику; после старта оплачиваются принятые этапы.',
+    refundTerms:
+      'При непринятии результата куратор фиксирует причину и принимает решение о доработке или частичном возврате.',
+    disputeResolutionOrder:
+      'Спор рассматривает куратор платформы: изучает ТЗ, этапы, переписку и доказательства сторон.',
+    platformCommissionLabel:
+      'Комиссия платформы 5%, часть возвращается заказчику за подтверждённые метрики.',
+    observationWindowDays: input.observationWindowDays,
+    customerConfirmed: participantRole === 'customer',
+    contractorConfirmed: participantRole === 'executor',
+    curatorReviewed: false,
+    createdAt: nowIso(),
+  };
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    agreedCostRub: input.costRub,
+    agreedTimelineDays: input.timelineDays,
+    safeDealStatus: 'negotiating_terms',
+    customerConfirmedAgreement: participantRole === 'customer',
+    contractorConfirmedAgreement: participantRole === 'executor',
+    offerVersions: [...deal.offerVersions, newOffer],
+    updatedAt: nowIso(),
+  };
+
+  recordDomainEvent('deals', 'propose_offer_revision', `v${newOffer.version}`);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function reserveSafeDealPayment(
+  user: AuthUser,
+  dealId: string,
+  _input: ReserveSafeDealPaymentRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  await resolveParticipant(deal, user);
+  if (user.role !== 'customer' || deal.customerUserId !== user.id) {
+    throw new AppError('CUSTOMER_ONLY', 'Резервирование оплаты выполняет только заказчик', 403);
+  }
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+  if (!deal.customerConfirmedAgreement || !deal.contractorConfirmedAgreement) {
+    throw new AppError(
+      'DEAL_TERMS_NOT_CONFIRMED',
+      'Оплата резервируется после подтверждения условий обеими сторонами',
+      409,
+    );
+  }
+
+  const now = nowIso();
+  const deadline = addDaysFromNow(deal.agreedTimelineDays);
+  const updated: StoredProjectDeal = {
+    ...deal,
+    paymentReservedAt: now,
+    workStartedAt: now,
+    initialDeadlineAt: deadline,
+    currentDeadlineAt: deadline,
+    safeDealStatus: 'in_progress',
+    updatedAt: now,
+  };
+
+  recordDomainEvent('deals', 'reserve_payment', 'ok');
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function requestDealDeadlineChange(
+  user: AuthUser,
+  dealId: string,
+  input: RequestDeadlineChangeRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  if (user.role === 'curator') {
+    if (deal.curatorUserId !== null && deal.curatorUserId !== user.id) {
+      throw new AppError('CURATOR_NOT_ASSIGNED', 'Сделка закреплена за другим куратором', 403);
+    }
+  } else {
+    await resolveParticipant(deal, user);
+  }
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+
+  const requestedByRole: DeadlineChangeRecord['requestedByRole'] =
+    user.role === 'curator' ? 'curator' : user.role === 'customer' ? 'customer' : 'executor';
+  const previousDeadlineAt = deal.currentDeadlineAt ?? nowIso();
+  const newDeadlineAt = addDays(previousDeadlineAt, input.addDays);
+
+  const record: DeadlineChangeRecord = {
+    id: `deadline-${randomUUID()}`,
+    previousDeadlineAt,
+    newDeadlineAt,
+    reason: input.reason,
+    faultParty: input.faultParty,
+    requestedByRole,
+    customerConfirmed: requestedByRole === 'customer' || requestedByRole === 'curator',
+    contractorConfirmed: requestedByRole === 'executor' || requestedByRole === 'curator',
+    curatorNote: null,
+    createdAt: nowIso(),
+  };
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    currentDeadlineAt: newDeadlineAt,
+    deadlineHistory: [...deal.deadlineHistory, record],
+    updatedAt: nowIso(),
+  };
+
+  recordDomainEvent('deals', 'deadline_change', input.faultParty);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function deliverDealWork(
+  user: AuthUser,
+  dealId: string,
+  input: DeliverDealWorkRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  const participant = await resolveParticipant(deal, user);
+  if (participant.role !== 'executor') {
+    throw new AppError('EXECUTOR_ONLY', 'Передачу результата выполняет исполнитель', 403);
+  }
+
+  const now = nowIso();
+  const updated: StoredProjectDeal = {
+    ...deal,
+    deliveredAt: now,
+    deliverySummaryNote: input.deliverySummaryNote,
+    externalStatus: deal.format === 'external' ? 'completed_externally' : deal.externalStatus,
+    safeDealStatus: deal.format === 'safe_deal' ? 'under_acceptance' : deal.safeDealStatus,
+    updatedAt: now,
+  };
+
+  recordDomainEvent('deals', 'deliver_work', deal.format);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+function completedOnTime(deal: StoredProjectDeal): boolean {
+  if (!deal.deliveredAt || !deal.currentDeadlineAt) {
+    return true;
+  }
+  return new Date(deal.deliveredAt).getTime() <= new Date(deal.currentDeadlineAt).getTime();
+}
+
+function actualDurationDays(deal: StoredProjectDeal): number {
+  const start = deal.workStartedAt ? new Date(deal.workStartedAt).getTime() : Date.now();
+  const end = deal.deliveredAt ? new Date(deal.deliveredAt).getTime() : Date.now();
+  return Math.max(1, Math.ceil((end - start) / 86_400_000));
+}
+
+function buildSafeDealAcceptedInput(
+  deal: StoredProjectDeal,
+): Parameters<typeof recordSafeDealAcceptedOnContractor>[0] {
+  const contractorFaultDelayCount = deal.deadlineHistory.filter(
+    (change) => change.faultParty === 'contractor',
+  ).length;
+  return {
+    contractorId: deal.contractorId,
+    safeDealId: deal.id,
+    projectTitle: deal.projectTitle,
+    clientName: deal.hidden.hideClientName ? null : deal.customerDisplayLabel,
+    clientIndustry: deal.hidden.clientIndustry,
+    businessProblem: deal.hidden.businessProblem,
+    solutionType: deal.hidden.solutionType,
+    approach: deal.recommendedApproach,
+    usedAi: deal.hidden.usedAi,
+    solutionDescription: deal.expectedResultSummary,
+    servicesProvided: deal.hidden.servicesProvided,
+    technologies: deal.hidden.technologies,
+    actualCostRub: deal.agreedCostRub,
+    actualDurationDays: actualDurationDays(deal),
+    completedOnTime: completedOnTime(deal),
+    contractorFaultDelayCount,
+    hideClientName: deal.hidden.hideClientName,
+  };
+}
+
+export async function reviewDealDelivery(
+  user: AuthUser,
+  dealId: string,
+  input: CustomerReviewDeliveryRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  if (user.role !== 'customer' || deal.customerUserId !== user.id) {
+    throw new AppError('CUSTOMER_ONLY', 'Приёмку выполняет только заказчик', 403);
+  }
+
+  if (input.decision === 'accept') {
+    if (deal.format === 'external') {
+      const updated: StoredProjectDeal = {
+        ...deal,
+        externalStatus: 'completed_externally',
+        updatedAt: nowIso(),
+      };
+      recordDomainEvent('deals', 'review_delivery', 'external_completed');
+      return toPublicDeal(await getDealsRepository().saveDeal(updated));
+    }
+
+    const now = nowIso();
+    const observationWindowDays =
+      deal.offerVersions.at(-1)?.observationWindowDays ?? DEAL_OBSERVATION_WINDOW_DEFAULT;
+    const scheduledEvaluation = input.launchedInProduction
+      ? addDays(now, observationWindowDays)
+      : null;
+
+    const accepted = await recordSafeDealAcceptedOnContractor(buildSafeDealAcceptedInput(deal));
+
+    const updated: StoredProjectDeal = {
+      ...deal,
+      safeDealStatus: 'awaiting_efficiency_evaluation',
+      acceptedAt: now,
+      contractorPaidOutAt: now,
+      launchedInProductionAt: input.launchedInProduction ? now : null,
+      scheduledEfficiencyEvaluationAt: scheduledEvaluation,
+      portfolioCaseId: accepted.caseId,
+      updatedAt: now,
+    };
+    recordDomainEvent('deals', 'review_delivery', 'safe_deal_accepted');
+    return toPublicDeal(await getDealsRepository().saveDeal(updated));
+  }
+
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+
+  if (input.decision === 'return_for_rework') {
+    const updated: StoredProjectDeal = {
+      ...deal,
+      safeDealStatus: 'returned_for_rework',
+      updatedAt: nowIso(),
+    };
+    recordDomainEvent('deals', 'review_delivery', 'returned_for_rework');
+    return toPublicDeal(await getDealsRepository().saveDeal(updated));
+  }
+
+  const now = nowIso();
+  const dispute = {
+    id: `dispute-${randomUUID()}`,
+    openedByRole: 'customer' as const,
+    reason: input.comment ?? 'Заказчик открыл спор при приёмке результата',
+    evidenceSummary: input.comment ?? 'Заказчик приложил замечания при приёмке результата',
+    status: 'open' as const,
+    faultParty: null,
+    curatorDecision: null,
+    resolvedByCuratorName: null,
+    openedAt: now,
+    resolvedAt: null,
+  };
+  const updated: StoredProjectDeal = {
+    ...deal,
+    safeDealStatus: 'disputed',
+    disputes: [...deal.disputes, dispute],
+    updatedAt: now,
+  };
+  recordDomainEvent('deals', 'review_delivery', 'dispute_opened');
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+function buildEvidenceFromMeasurement(
+  measurement: SubmitEfficiencyMetricsRequest['measurements'][number],
+  user: AuthUser,
+): MetricEvidenceItem | null {
+  if (!measurement.evidenceKind || !measurement.evidenceTitle || !measurement.evidenceSummary) {
+    return null;
+  }
+  return {
+    id: `evidence-${randomUUID()}`,
+    kind: measurement.evidenceKind,
+    title: measurement.evidenceTitle,
+    referenceOrSummary: measurement.evidenceSummary,
+    submittedByRole: user.role === 'executor' ? 'executor' : 'customer',
+    submittedAt: nowIso(),
+  };
+}
+
+export async function submitEfficiencyMetrics(
+  user: AuthUser,
+  dealId: string,
+  input: SubmitEfficiencyMetricsRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  await resolveParticipant(deal, user);
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+
+  const submittedByRole = user.role === 'executor' ? 'executor' : 'customer';
+  const measurementsById = new Map(
+    input.measurements.map((measurement) => [measurement.metricId, measurement]),
+  );
+
+  const metrics = deal.metrics.map((metric) => {
+    const measurement = measurementsById.get(metric.id);
+    if (!measurement) {
+      return metric;
+    }
+    const evidence = buildEvidenceFromMeasurement(measurement, user);
+    const nextMetric: DealEfficiencyMetric = {
+      ...metric,
+      measuredAfterValue: measurement.measuredAfterValue,
+      measuredAfterPeriodLabel: measurement.measuredAfterPeriodLabel,
+      comparableConditionsNote: measurement.comparableConditionsNote ?? null,
+      submittedByRole,
+      validationStatus: 'declared',
+      evidence: evidence ? [...metric.evidence, evidence] : metric.evidence,
+    };
+    return {
+      ...nextMetric,
+      achievedTarget: computeAchievedTarget(nextMetric),
+    };
+  });
+
+  for (const metricId of measurementsById.keys()) {
+    if (!deal.metrics.some((metric) => metric.id === metricId)) {
+      throw new AppError('METRIC_NOT_FOUND', `Метрика ${metricId} не относится к этой сделке`, 404);
+    }
+  }
+
+  const financialEvaluation = computeFactualFinancialEvaluation({
+    actualDevelopmentCostRub: deal.agreedCostRub,
+    additionalImplementationCostRub: deal.hidden.additionalImplementationCostRub,
+    monthlyOperatingCostRub:
+      input.monthlyOperatingCostRub ?? deal.financialEvaluation?.monthlyOperatingCostRub ?? null,
+    confirmedMonthlyMonetaryBenefitRub:
+      input.confirmedMonthlyMonetaryBenefitRub ??
+      deal.financialEvaluation?.confirmedMonthlyMonetaryBenefitRub ??
+      null,
+  });
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    metrics,
+    financialEvaluation,
+    safeDealStatus: 'metrics_submitted',
+    updatedAt: nowIso(),
+  };
+
+  recordDomainEvent('deals', 'submit_metrics', 'ok');
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function confirmEfficiencyMetrics(
+  user: AuthUser,
+  dealId: string,
+  input: CounterpartyConfirmMetricsRequest,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  const participant = await resolveParticipant(deal, user);
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+
+  const submittedByRole =
+    deal.metrics.find((metric) => metric.submittedByRole !== null)?.submittedByRole ?? null;
+  if (submittedByRole === null) {
+    throw new AppError(
+      'METRICS_NOT_SUBMITTED',
+      'Сначала одна из сторон должна внести замеры эффективности',
+      409,
+    );
+  }
+  if (submittedByRole === participant.role) {
+    throw new AppError('NOT_COUNTERPARTY', 'Метрики подтверждает вторая сторона сделки', 403);
+  }
+
+  const confirmed = input.decision === 'confirm';
+  const metrics = deal.metrics.map((metric) => {
+    if (metric.submittedByRole === null) {
+      return metric;
+    }
+    return {
+      ...metric,
+      counterpartyConfirmed: confirmed,
+      counterpartyDisputeNote: confirmed ? null : (input.comment ?? 'Замечания второй стороны'),
+      validationStatus: confirmed ? ('confirmed_by_counterparty' as const) : ('disputed' as const),
+    };
+  });
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    metrics,
+    updatedAt: nowIso(),
+  };
+
+  recordDomainEvent('deals', 'confirm_metrics', input.decision);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function getCuratorWorkspace(user: AuthUser): Promise<CuratorWorkspaceResponse> {
+  const curator = await requireCurator(user);
+  const deals = (await getDealsRepository().listDeals()).filter(
+    (deal) => deal.curatorUserId === curator.id || deal.curatorUserId === null,
+  );
+  const nowMs = Date.now();
+  const openDisputesCount = deals.reduce(
+    (count, deal) => count + deal.disputes.filter((dispute) => dispute.status === 'open').length,
+    0,
+  );
+  const pendingMetricsValidationCount = deals.filter(
+    (deal) =>
+      deal.safeDealStatus === 'metrics_submitted' ||
+      deal.metrics.some(
+        (metric) =>
+          metric.validationStatus === 'declared' ||
+          metric.validationStatus === 'confirmed_by_counterparty',
+      ),
+  ).length;
+  const overdueDealsCount = deals.filter(
+    (deal) =>
+      deal.currentDeadlineAt !== null &&
+      new Date(deal.currentDeadlineAt).getTime() < nowMs &&
+      deal.safeDealStatus !== null &&
+      ['in_progress', 'under_acceptance', 'delivered', 'returned_for_rework'].includes(
+        deal.safeDealStatus,
+      ),
+  ).length;
+
+  recordDomainEvent('deals', 'curator_queue', 'ok');
+  return {
+    deals: deals
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .map(toPublicDeal),
+    openDisputesCount,
+    pendingMetricsValidationCount,
+    overdueDealsCount,
+  };
+}
+
+export async function curatorReviewDealCheckpoint(
+  user: AuthUser,
+  dealId: string,
+  input: CuratorReviewDealCheckpointRequest,
+): Promise<ProjectDeal> {
+  const curator = await requireCurator(user);
+  const deal = requireCuratorDeal(await getDealOrThrow(dealId), curator);
+  const now = nowIso();
+
+  let updated: StoredProjectDeal = deal;
+
+  switch (input.action) {
+    case 'approve_offer_and_plan': {
+      const offerVersions = deal.offerVersions.map((offer, index) =>
+        index === deal.offerVersions.length - 1 ? { ...offer, curatorReviewed: true } : offer,
+      );
+      const latest = offerVersions.at(-1);
+      const bothConfirmed = Boolean(latest?.customerConfirmed && latest?.contractorConfirmed);
+      const safeDealStatus: SafeDealStatus =
+        deal.safeDealStatus === 'negotiating_terms' || deal.safeDealStatus === 'terms_agreed'
+          ? bothConfirmed
+            ? 'terms_agreed'
+            : 'negotiating_terms'
+          : (deal.safeDealStatus ?? 'negotiating_terms');
+      updated = {
+        ...deal,
+        offerVersions,
+        safeDealStatus,
+      };
+      break;
+    }
+    case 'record_delay_fault': {
+      const faultParty: DelayFaultParty = input.faultParty ?? 'mutual';
+      const currentDeadline = deal.currentDeadlineAt ?? now;
+      const record: DeadlineChangeRecord = {
+        id: `deadline-${randomUUID()}`,
+        previousDeadlineAt: currentDeadline,
+        newDeadlineAt: currentDeadline,
+        reason: input.comment,
+        faultParty,
+        requestedByRole: 'curator',
+        customerConfirmed: true,
+        contractorConfirmed: true,
+        curatorNote: input.comment,
+        createdAt: now,
+      };
+      if (faultParty === 'contractor') {
+        await recordSafeDealPenaltyOnContractor({
+          contractorId: deal.contractorId,
+          contractorFaultDelaysDelta: 1,
+        });
+      }
+      updated = {
+        ...deal,
+        deadlineHistory: [...deal.deadlineHistory, record],
+      };
+      break;
+    }
+    case 'resolve_dispute': {
+      const faultParty = input.faultParty ?? null;
+      const outcome = input.resolutionOutcome ?? 'accept_work';
+      const disputes = deal.disputes.map((dispute) =>
+        dispute.status === 'open'
+          ? {
+              ...dispute,
+              status: 'resolved' as const,
+              faultParty,
+              curatorDecision: `${outcome}: ${input.comment}`,
+              resolvedByCuratorName: curator.fullName,
+              resolvedAt: now,
+            }
+          : dispute,
+      );
+      if (faultParty === 'contractor') {
+        await recordSafeDealPenaltyOnContractor({
+          contractorId: deal.contractorId,
+          justifiedClaimsDelta: 1,
+        });
+      }
+      const safeDealStatus: SafeDealStatus =
+        outcome === 'accept_work'
+          ? 'completed'
+          : outcome === 'return_for_rework'
+            ? 'returned_for_rework'
+            : outcome === 'partial_completion'
+              ? 'partially_completed'
+              : 'cancelled';
+      updated = {
+        ...deal,
+        disputes,
+        safeDealStatus,
+      };
+      break;
+    }
+    case 'mark_efficiency_not_evaluated': {
+      updated = {
+        ...deal,
+        safeDealStatus: 'efficiency_not_evaluated',
+        metrics: deal.metrics.map((metric) => ({
+          ...metric,
+          validationStatus: 'not_evaluated',
+          curatorComment: input.comment,
+        })),
+      };
+      break;
+    }
+    default:
+      break;
+  }
+
+  updated = { ...updated, updatedAt: now };
+  recordDomainEvent('deals', 'curator_checkpoint', input.action);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+function metricValueLabel(value: number | null, unknownNote: string | null): string {
+  if (value === null) {
+    return unknownNote ?? 'не замерено';
+  }
+  return String(value);
+}
+
+function metricEffectSummary(metric: DealEfficiencyMetric): string {
+  const before = metricValueLabel(metric.baselineValue, metric.baselineUnknownNote);
+  const after = metricValueLabel(metric.measuredAfterValue, null);
+  return `${metric.name}: ${before} → ${after} ${metric.unit}`;
+}
+
+export async function curatorValidateMetrics(
+  user: AuthUser,
+  dealId: string,
+  input: CuratorValidateMetricsRequest,
+): Promise<ProjectDeal> {
+  const curator = await requireCurator(user);
+  const deal = requireCuratorDeal(await getDealOrThrow(dealId), curator);
+  if (deal.format !== 'safe_deal') {
+    throw notSafeDealError();
+  }
+
+  if (input.decision === 'checked_by_curator') {
+    const hasEvidence = deal.metrics.some((metric) => metric.evidence.length > 0);
+    if (!hasEvidence) {
+      throw new AppError(
+        'MISSING_METRIC_EVIDENCE',
+        'Для проверки метрик нужно хотя бы одно доказательство',
+        409,
+      );
+    }
+    const metrics = deal.metrics.map((metric) => ({
+      ...metric,
+      validationStatus: 'checked_by_curator' as const,
+      curatorComment: input.comment,
+    }));
+    const achievedKpi = metrics.some((metric) => metric.achievedTarget === true);
+    const evaluationPeriodLabel =
+      metrics.find((metric) => metric.measuredAfterPeriodLabel !== null)
+        ?.measuredAfterPeriodLabel ?? null;
+
+    const verifiedMetricsInput = {
+      contractorId: deal.contractorId,
+      safeDealId: deal.id,
+      metricsStatus: 'checked_by_curator' as const,
+      verifiedMetricsSummary: metrics.map((metric) => ({
+        metricName: metric.name,
+        unit: metric.unit,
+        beforeValueLabel: metricValueLabel(metric.baselineValue, metric.baselineUnknownNote),
+        afterValueLabel: metricValueLabel(metric.measuredAfterValue, null),
+        effectSummary: metricEffectSummary(metric),
+      })),
+      achievedKpi,
+      evaluationPeriodLabel,
+    };
+
+    let portfolioCaseId = deal.portfolioCaseId;
+    try {
+      await recordSafeDealVerifiedMetricsOnContractor(verifiedMetricsInput);
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'SAFE_DEAL_CASE_NOT_FOUND') {
+        const created = await recordSafeDealAcceptedOnContractor(buildSafeDealAcceptedInput(deal));
+        portfolioCaseId = created.caseId;
+        await recordSafeDealVerifiedMetricsOnContractor(verifiedMetricsInput);
+      } else {
+        throw error;
+      }
+    }
+
+    const updated: StoredProjectDeal = {
+      ...deal,
+      metrics,
+      safeDealStatus: 'efficiency_evaluation_completed',
+      customerCommissionRebateEligible: true,
+      customerCommissionRebateNote:
+        'Возврат части комиссии положен за предоставление и подтверждение данных независимо от знака эффекта.',
+      portfolioCaseId,
+      updatedAt: nowIso(),
+    };
+    recordDomainEvent('deals', 'validate_metrics', 'checked_by_curator');
+    return toPublicDeal(await getDealsRepository().saveDeal(updated));
+  }
+
+  let safeDealStatus: SafeDealStatus | null = deal.safeDealStatus;
+  let metrics = deal.metrics;
+  if (input.decision === 'needs_clarification') {
+    metrics = deal.metrics.map((metric) => ({
+      ...metric,
+      validationStatus: 'needs_clarification',
+      curatorComment: input.comment,
+    }));
+    safeDealStatus = 'awaiting_customer_action';
+  } else if (input.decision === 'disputed') {
+    metrics = deal.metrics.map((metric) => ({
+      ...metric,
+      validationStatus: 'disputed',
+      curatorComment: input.comment,
+    }));
+    safeDealStatus = 'disputed';
+  } else if (input.decision === 'not_evaluated') {
+    metrics = deal.metrics.map((metric) => ({
+      ...metric,
+      validationStatus: 'not_evaluated',
+      curatorComment: input.comment,
+    }));
+    safeDealStatus = 'efficiency_not_evaluated';
+  }
+
+  const updated: StoredProjectDeal = {
+    ...deal,
+    metrics,
+    safeDealStatus,
+    updatedAt: nowIso(),
+  };
+  recordDomainEvent('deals', 'validate_metrics', input.decision);
+  return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}

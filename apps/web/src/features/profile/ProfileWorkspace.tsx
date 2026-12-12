@@ -14,7 +14,14 @@ const EXPERIENCE_LEVEL_LABELS: Record<ExperienceLevel, string> = {
 };
 
 export function ProfileWorkspace({ user, onLogout, isLoggingOut = false }: ProfileWorkspaceProps) {
-  const roleLabel = user.role === 'customer' ? 'Профиль заказчика' : 'Профиль исполнителя';
+  const roleLabel =
+    user.role === 'customer'
+      ? 'Профиль заказчика'
+      : user.role === 'executor'
+        ? 'Профиль исполнителя'
+        : user.role === 'manager'
+          ? 'Кабинет менеджера верификации'
+          : 'Кабинет куратора сделок';
 
   return (
     <section
@@ -83,7 +90,7 @@ export function ProfileWorkspace({ user, onLogout, isLoggingOut = false }: Profi
             </dd>
           </div>
         </dl>
-      ) : (
+      ) : user.role === 'executor' ? (
         <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
           <div className="rounded-md border border-slate-800/80 bg-slate-950/40 p-3">
             <dt className="text-xs text-slate-400">Специализация</dt>
@@ -129,6 +136,8 @@ export function ProfileWorkspace({ user, onLogout, isLoggingOut = false }: Profi
             </dd>
           </div>
         </dl>
+      ) : (
+        <p className="mt-4 text-sm text-slate-300">Роль сотрудника платформы: {roleLabel}</p>
       )}
     </section>
   );

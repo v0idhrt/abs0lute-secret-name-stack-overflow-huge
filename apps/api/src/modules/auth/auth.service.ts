@@ -6,13 +6,18 @@ import type {
   AuthUser,
   CustomerPhoneVerifyResponse,
   DemoAccountsResponse,
+  ExecutorPhoneVerifyResponse,
+  ExecutorUser,
   LoginRequest,
   RegisterCustomerRequest,
   RegisterExecutorRequest,
   SendCustomerPhoneCodeRequest,
   SendCustomerPhoneCodeResponse,
+  SendExecutorPhoneCodeRequest,
+  SendExecutorPhoneCodeResponse,
   UserRole,
   VerifyCustomerPhoneCodeRequest,
+  VerifyExecutorPhoneCodeRequest,
 } from '@app/shared';
 import { hashPassword, issueAccessToken, verifyAccessToken, verifyPassword } from './auth.crypto';
 import { getAuthRepository, type StoredAuthUser } from './auth.repository';
@@ -36,10 +41,18 @@ function toAuthUser(user: StoredAuthUser): AuthUser {
     return { ...base, role: 'customer', customerProfile: user.customerProfile };
   }
 
-  if (!user.executorProfile) {
-    throw new AppError('USER_PROFILE_MISSING', 'Профиль пользователя повреждён', 500);
+  if (user.role === 'executor') {
+    if (!user.executorProfile) {
+      throw new AppError('USER_PROFILE_MISSING', 'Профиль пользователя повреждён', 500);
+    }
+    return { ...base, role: 'executor', executorProfile: user.executorProfile };
   }
-  return { ...base, role: 'executor', executorProfile: user.executorProfile };
+
+  if (user.role === 'manager') {
+    return { ...base, role: 'manager' };
+  }
+
+  return { ...base, role: 'curator' };
 }
 
 async function createSession(user: StoredAuthUser): Promise<AuthSessionResponse> {
@@ -52,7 +65,7 @@ async function createSession(user: StoredAuthUser): Promise<AuthSessionResponse>
 }
 
 async function loginAs(expectedRole: UserRole, input: LoginRequest): Promise<AuthSessionResponse> {
-  const action = expectedRole === 'customer' ? 'login_customer' : 'login_executor';
+  const action = `login_${expectedRole}`;
   const user = await getAuthRepository().findByEmail(input.email);
 
   if (!user || !verifyPassword(input.password, user.passwordHash)) {
@@ -64,9 +77,11 @@ async function loginAs(expectedRole: UserRole, input: LoginRequest): Promise<Aut
     recordDomainEvent('auth', action, 'role_mismatch');
     throw new AppError(
       'ROLE_MISMATCH',
-      expectedRole === 'customer'
+      user.role === 'executor'
         ? 'Этот аккаунт зарегистрирован как исполнитель. Используйте вход для исполнителей.'
-        : 'Этот аккаунт зарегистрирован как заказчик. Используйте вход для заказчиков.',
+        : user.role !== 'customer'
+          ? 'Этот аккаунт зарегистрирован для другой роли.'
+          : 'Этот аккаунт зарегистрирован как заказчик. Используйте вход для заказчиков.',
       403,
     );
   }
@@ -200,8 +215,9 @@ export async function getCurrentUserFromHeader(authHeader: string | undefined): 
 
 async function findCustomerByPhone(phone: string) {
   const user = await getAuthRepository().findByPhone(phone);
-  if (user?.role === 'executor') {
-    throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту исполнителя', 403);
+  if (user && user.role !== 'customer') {
+    recordDomainEvent('auth', 'customer_phone', 'role_mismatch');
+    throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
   }
   return user;
 }
@@ -248,3 +264,104 @@ export async function verifyCustomerPhoneCode(
 }
 
 export { resetPhoneVerificationCodesForTests } from './phone-codes';
+
+export function loginManager(input: LoginRequest) {
+  return loginAs('manager', input);
+}
+export function loginCurator(input: LoginRequest) {
+  return loginAs('curator', input);
+}
+
+export async function findExecutorById(id: string): Promise<ExecutorUser | null> {
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return null;
+  const stored = await getAuthRepository().findById(id);
+  if (stored?.role !== 'executor') return null;
+  const user = toAuthUser(stored);
+  return user.role === 'executor' ? user : null;
+}
+
+async function findExecutorByPhone(phone: string) {
+  const user = await getAuthRepository().findByPhone(phone);
+  if (user && user.role !== 'executor') {
+    recordDomainEvent('auth', 'executor_phone', 'role_mismatch');
+    throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
+  }
+  return user;
+}
+
+export async function sendExecutorPhoneCode(
+  input: SendExecutorPhoneCodeRequest,
+): Promise<SendExecutorPhoneCodeResponse> {
+  const existing = await findExecutorByPhone(input.phone);
+  const devCode = issuePhoneCode(`executor:${input.phone}`);
+  recordDomainEvent('auth', 'executor_phone_code_sent', 'ok');
+  return {
+    normalizedPhone: input.phone,
+    isExistingAccount: existing !== null,
+    expiresInSeconds: PHONE_CODE_TTL_SECONDS,
+    devCode,
+  };
+}
+
+async function ensureAvailableEmail(email: string, userId?: string) {
+  const existing = await getAuthRepository().findByEmail(email);
+  if (existing && existing.id !== userId) {
+    recordDomainEvent('auth', 'executor_email', 'email_exists');
+    throw new AppError(
+      'EMAIL_ALREADY_EXISTS',
+      'Пользователь с таким email уже зарегистрирован',
+      409,
+    );
+  }
+}
+
+export async function verifyExecutorPhoneCode(
+  input: VerifyExecutorPhoneCodeRequest,
+): Promise<ExecutorPhoneVerifyResponse> {
+  const existing = await findExecutorByPhone(input.phone);
+  consumePhoneCode(`executor:${input.phone}`, input.code);
+  if (existing) {
+    recordDomainEvent('auth', 'executor_phone_login', 'ok');
+    return { ...(await createSession(existing)), reusedExistingAccount: true };
+  }
+  const email = input.email
+    ? normalizeEmail(input.email)
+    : `phone-${input.phone.slice(1)}-${randomUUID()}@executor.local`;
+  await ensureAvailableEmail(email);
+  const user = await getAuthRepository().create({
+    role: 'executor',
+    phone: input.phone,
+    email,
+    passwordHash: hashPassword(randomUUID()),
+    fullName: input.fullName,
+    executorProfile: {
+      specialization: 'ИТ-специалист',
+      experienceLevel: 'junior',
+      skills: ['ИТ'],
+      mentorReady: false,
+      bio: null,
+      verifiedCasesCount: 0,
+    },
+  });
+  recordDomainEvent('auth', 'executor_phone_registered', 'ok');
+  return { ...(await createSession(user)), reusedExistingAccount: false };
+}
+
+export async function updateExecutorContacts(
+  user: ExecutorUser,
+  fullName?: string,
+  email?: string | null,
+) {
+  if (fullName === undefined && email === undefined) return;
+  const nextEmail =
+    email === null && user.phone
+      ? `phone-${user.phone.slice(1)}-${randomUUID()}@executor.local`
+      : email
+        ? normalizeEmail(email)
+        : user.email;
+  if (user.isDemo && nextEmail !== user.email)
+    throw new AppError('DEMO_EMAIL_FIXED', 'Нельзя изменить адрес входа демо-аккаунта', 409);
+  await ensureAvailableEmail(nextEmail, user.id);
+  await getAuthRepository().updateContacts(user.id, fullName ?? user.fullName, nextEmail);
+  recordDomainEvent('auth', 'executor_contacts', 'ok');
+}

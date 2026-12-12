@@ -8,6 +8,7 @@ import {
   type ProjectMatchingResponse,
 } from '@app/shared';
 import { BADGE, BUTTON, ContractorInfo, ContractorProfile, PANEL } from './ContractorProfile';
+import { CustomerBridge } from './CustomerBridge';
 import { useContractorSelection, useProjectMatching } from './use-project-matching';
 
 const INPUT = 'mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2';
@@ -246,6 +247,7 @@ function Project({ token, project }: { token: string; project: ProjectMatchingRe
         )}
         <ProposalHistory proposals={project.proposals} />
       </section>
+      <CustomerBridge token={token} sessionId={project.sessionId} />
     </div>
   );
 }

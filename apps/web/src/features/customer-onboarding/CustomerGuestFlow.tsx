@@ -586,9 +586,9 @@ export function CustomerGuestFlow({
             <button
               type="button"
               onClick={onSwitchToExecutor}
-              className="rounded-md border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
+              className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white"
             >
-              Я исполнитель
+              Получать заказы
             </button>
           )}
         </footer>

@@ -3,10 +3,14 @@ export { clearStoredAuthToken, getStoredAuthToken, setStoredAuthToken } from './
 export {
   useAuthSession,
   useDemoAccounts,
+  useLoginCurator,
   useLoginCustomer,
   useLoginExecutor,
+  useLoginManager,
   useRegisterCustomer,
   useRegisterExecutor,
   useSendCustomerPhoneCode,
+  useSendExecutorPhoneCode,
   useVerifyCustomerPhoneCode,
+  useVerifyExecutorPhoneCode,
 } from './use-auth';

@@ -1,6 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { config } from '@api/core/config';
-import type { UserRole } from '@app/shared';
+import { type UserRole, UserRoleSchema } from '@app/shared';
 import { sign, verify } from 'hono/jwt';
 
 const SCRYPT_PREFIX = 'scrypt';
@@ -72,9 +72,10 @@ export async function issueAccessToken(user: {
 export async function verifyAccessToken(token: string): Promise<AccessTokenPayload> {
   const payload = await verify(token, config.JWT_SECRET, JWT_ALGORITHM);
 
+  const parsedRole = UserRoleSchema.safeParse(payload.role);
   if (
     typeof payload.sub !== 'string' ||
-    (payload.role !== 'customer' && payload.role !== 'executor') ||
+    !parsedRole.success ||
     typeof payload.email !== 'string' ||
     typeof payload.exp !== 'number'
   ) {
@@ -83,7 +84,7 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
 
   return {
     sub: payload.sub,
-    role: payload.role,
+    role: parsedRole.data,
     email: payload.email,
     exp: payload.exp,
   };

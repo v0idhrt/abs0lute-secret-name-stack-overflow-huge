@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { AuthPortal, useAuthSession } from '@/features/auth';
+import { ContractorWorkspace } from '@/features/contractor';
 import { CustomerBusinessWorkspace, CustomerGuestFlow } from '@/features/customer-onboarding';
-import { ProfileWorkspace } from '@/features/profile';
+import { CuratorWorkspace, ManagerWorkspace } from '@/features/staff-operations';
 import { SystemStatusCard } from '@/features/system-status';
 
 type GuestScreen = 'customer_onboarding' | 'direct_login' | 'executor_auth';
@@ -26,7 +27,8 @@ export function App() {
             Портал диагностики бизнеса и подбора ИИ-решений
           </h1>
           <p className="text-xs text-slate-400">
-            Схематичный интерфейс онбординга заказчика и профилей. Спецификация OpenAPI:{' '}
+            Схематичный интерфейс онбординга заказчика, кабинета исполнителя и сопровождения сделок.
+            Спецификация OpenAPI:{' '}
             <a
               href="/api/docs"
               className="font-mono text-slate-200 underline underline-offset-4 hover:text-white"
@@ -57,8 +59,12 @@ export function App() {
       ) : user && token ? (
         user.role === 'customer' ? (
           <CustomerBusinessWorkspace user={user} token={token} onLogout={handleLogout} />
+        ) : user.role === 'executor' ? (
+          <ContractorWorkspace user={user} token={token} onLogout={handleLogout} />
+        ) : user.role === 'manager' ? (
+          <ManagerWorkspace user={user} token={token} onLogout={handleLogout} />
         ) : (
-          <ProfileWorkspace user={user} onLogout={handleLogout} />
+          <CuratorWorkspace user={user} token={token} onLogout={handleLogout} />
         )
       ) : guestScreen === 'customer_onboarding' ? (
         <CustomerGuestFlow

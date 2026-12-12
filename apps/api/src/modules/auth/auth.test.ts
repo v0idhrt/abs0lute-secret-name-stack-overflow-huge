@@ -5,6 +5,7 @@ import {
   AuthUserSchema,
   CustomerPhoneVerifyResponseSchema,
   DemoAccountsResponseSchema,
+  ExecutorPhoneVerifyResponseSchema,
   SendCustomerPhoneCodeResponseSchema,
 } from '@app/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -42,7 +43,7 @@ async function requestJson(
 
 async function login(
   app: ReturnType<typeof createApp>,
-  role: 'customer' | 'executor',
+  role: 'customer' | 'executor' | 'manager' | 'curator',
   email: string,
   password: string,
 ) {
@@ -145,13 +146,96 @@ describe('auth module', () => {
     }
   });
 
-  it('lists the two demo accounts matching the shared contract', async () => {
+  it.each(['manager', 'curator'] as const)(
+    'authenticates %s and checks role and password',
+    async (role) => {
+      const email = `${role}@demo.platform.ru`;
+      const password = role === 'manager' ? 'ManagerDemo2026!' : 'CuratorDemo2026!';
+      const response = await login(app, role, email, password);
+      expect(response.status).toBe(200);
+      const { user, token } = AuthSessionResponseSchema.parse(await response.json());
+      expect(user.role).toBe(role);
+      expect(await (await requestJson(app, '/api/v1/auth/me', { token })).json()).toEqual(user);
+      expect((await login(app, role, email, 'wrongpassword')).status).toBe(401);
+      expect((await login(app, role, DEMO_EXECUTOR.email, DEMO_EXECUTOR.password)).status).toBe(
+        403,
+      );
+    },
+  );
+
+  const executorPhone = (step: string, extra = {}) =>
+    requestJson(app, `/api/v1/auth/executor/phone/${step}`, {
+      method: 'POST',
+      body: { ...identity, code: '123456', personalDataConsent: true, ...extra },
+    });
+
+  it('registers by OTP, consumes the code and reuses the original executor', async () => {
+    expect(await (await executorPhone('send-code')).json()).toMatchObject({
+      isExistingAccount: false,
+    });
+    expect((await executorPhone('verify-code', { personalDataConsent: false })).status).toBe(400);
+    const first = ExecutorPhoneVerifyResponseSchema.parse(
+      await (await executorPhone('verify-code', { email: 'NAME@example.org' })).json(),
+    );
+    expect(first).toMatchObject({
+      reusedExistingAccount: false,
+      user: { role: 'executor', email: 'name@example.org', phone: '+79991234567' },
+    });
+    expect((await executorPhone('verify-code')).status).toBe(400);
+    expect(await (await executorPhone('send-code')).json()).toMatchObject({
+      isExistingAccount: true,
+    });
+    expect(
+      await (await executorPhone('verify-code', { fullName: 'Другое имя' })).json(),
+    ).toMatchObject({ user: first.user, reusedExistingAccount: true });
+    expect((await send()).status).toBe(403);
+  });
+
+  it('rejects duplicate email and non-executor phone ownership at both steps', async () => {
+    await executorPhone('send-code');
+    expect((await executorPhone('verify-code', { email: DEMO_CUSTOMER.email })).status).toBe(409);
+    await executorPhone('send-code');
+    await send();
+    expect((await verify()).status).toBe(200);
+    for (const step of ['verify-code', 'send-code']) {
+      const response = await executorPhone(step);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
+    }
+  });
+  it.each(['manager', 'curator'] as const)('rejects a %s phone on both OTP paths', async (role) => {
+    await send();
+    await executorPhone('send-code');
+    await getAuthRepository().create({
+      role,
+      phone: '+79991234567',
+      email: 'staff@example.org',
+      passwordHash: 'unused',
+      fullName: 'Дежурный сотрудник',
+    });
+    for (const response of [
+      await verify(),
+      await send(),
+      await executorPhone('verify-code'),
+      await executorPhone('send-code'),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
+    }
+  });
+
+  it('lists the four demo accounts matching the shared contract', async () => {
     const res = await requestJson(app, '/api/v1/auth/demo-accounts');
     expect(res.status).toBe(200);
 
     const body = DemoAccountsResponseSchema.parse(await res.json());
-    expect(body.accounts).toHaveLength(2);
-    expect(body.accounts.map((account) => account.role)).toEqual(['customer', 'executor']);
+    expect(body.accounts).toHaveLength(4);
+    expect(body.accounts.map((account) => account.role)).toEqual([
+      'customer',
+      'executor',
+      'manager',
+      'curator',
+    ]);
     expect(body.accounts[0]?.email).toBe(DEMO_CUSTOMER.email);
     expect(body.accounts[1]?.email).toBe(DEMO_EXECUTOR.email);
   });
@@ -322,6 +406,10 @@ describe('auth module', () => {
     expect(spec.paths['/api/v1/auth/register/executor']).toBeDefined();
     expect(spec.paths['/api/v1/auth/login/customer']).toBeDefined();
     expect(spec.paths['/api/v1/auth/login/executor']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/login/manager']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/login/curator']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/executor/phone/send-code']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/executor/phone/verify-code']).toBeDefined();
     expect(spec.paths['/api/v1/auth/me']).toBeDefined();
   });
 });

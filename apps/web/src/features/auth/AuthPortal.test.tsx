@@ -429,3 +429,79 @@ describe('useAuthSession', () => {
     });
   });
 });
+
+describe('Дополнительные способы входа', () => {
+  afterEach(() => {
+    cleanup();
+    clearStoredAuthToken();
+    vi.restoreAllMocks();
+  });
+  it('registers an executor by phone only after consent and verification of the demo code', async () => {
+    const requests: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('demo-accounts')) return jsonResponse(demoAccountsPayload);
+      requests.push([url.split('/auth/')[1], JSON.parse(String(init?.body))]);
+      return jsonResponse(
+        url.endsWith('send-code')
+          ? {
+              normalizedPhone: '+79991234567',
+              isExistingAccount: false,
+              expiresInSeconds: 120,
+              devCode: '123456',
+            }
+          : executorSession,
+      );
+    });
+    const authenticated = vi.fn();
+    renderAuthPortal(authenticated);
+    fireEvent.click(screen.getByRole('button', { name: 'Исполнитель' }));
+    fireEvent.change(screen.getByLabelText('ФИО'), { target: { value: 'Иван Петров' } });
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '8 999 123-45-67' },
+    });
+    fireEvent.click(screen.getByText('Получить код'));
+    expect(await screen.findByText(/Демо-код: 123456/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Код подтверждения'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('Подтвердить и войти'));
+    expect(requests).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText('Согласен на обработку персональных данных'));
+    fireEvent.click(screen.getByText('Подтвердить и войти'));
+    await waitFor(() => expect(authenticated).toHaveBeenCalledWith(executorSession));
+    const identity = { phone: '+79991234567', fullName: 'Иван Петров' };
+    expect(requests).toEqual([
+      ['executor/phone/send-code', identity],
+      ['executor/phone/verify-code', { ...identity, code: '123456', personalDataConsent: true }],
+    ]);
+    expect(getStoredAuthToken()).toBe(executorSession.token);
+  });
+  it.each([
+    ['manager', 'Менеджер верификации'],
+    ['curator', 'Куратор безопасных сделок'],
+  ] as const)('routes demo and password login for %s without registration', async (role, label) => {
+    const email = `${role}@example.com`;
+    const account = { ...demoAccountsPayload.accounts[0], email, role, demoPassword: 'Demo1234!' };
+    const session = { ...customerSession, user: { ...customerSession.user, email, role } };
+    const logins: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('demo-accounts')) return jsonResponse({ accounts: [account] });
+      if (url.endsWith(`/login/${role}`)) logins.push(JSON.parse(String(init?.body)));
+      return jsonResponse(session);
+    });
+    const authenticated = vi.fn();
+    renderAuthPortal(authenticated);
+    fireEvent.click(await screen.findByText('Войти демо'));
+    await waitFor(() => expect(authenticated).toHaveBeenCalledWith(session));
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(screen.queryByText('Регистрация')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: email } });
+    fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: 'Another123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Войти как/ }));
+    await waitFor(() => expect(authenticated).toHaveBeenCalledTimes(2));
+    expect(logins).toEqual([
+      { email, password: account.demoPassword },
+      { email, password: 'Another123!' },
+    ]);
+  });
+});

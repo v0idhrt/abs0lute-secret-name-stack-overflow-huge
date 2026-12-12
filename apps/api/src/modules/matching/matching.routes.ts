@@ -2,17 +2,46 @@ import { recordErrorEvent } from '@api/core/metrics';
 import {
   ApiErrorSchema,
   ContractorProfileDetailResponseSchema,
+  CustomerDecideBidRequestSchema,
+  CustomerProjectMarketplaceStateSchema,
+  ExecutorProposalInboxItemSchema,
   ListCollaborationProposalsResponseSchema,
+  ListExecutorProposalsResponseSchema,
+  ListMarketplaceOrdersResponseSchema,
+  ListMyBidsResponseSchema,
+  ListOrderChatThreadsResponseSchema,
+  MarketplaceOrderSchema,
+  MarketplaceOrdersFilterQuerySchema,
+  OrderBidSchema,
+  OrderChatThreadSchema,
   ProjectMatchingResponseSchema,
+  PublishMarketplaceOrderRequestSchema,
+  RespondCollaborationProposalRequestSchema,
   SendCollaborationProposalsRequestSchema,
   SendCollaborationProposalsResponseSchema,
+  SendOrderChatMessageRequestSchema,
+  SubmitOrderBidRequestSchema,
+  UpdateOrderBidEstimateRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
+  decideOrderBid,
   getContractorProfile,
+  getCustomerProjectMarketplace,
+  getExecutorMarketplaceOrders,
+  getMarketplaceOrder,
   getProjectMatching,
   listCollaborationProposals,
+  listExecutorProposals,
+  listMyOrderBids,
+  listOrderThreads,
+  publishMarketplaceOrder,
+  respondToCollaborationProposal,
   sendCollaborationProposals,
+  sendOrderThreadMessage,
+  submitOrderBid,
+  updateOrderBidEstimate,
+  withdrawOrderBid,
 } from './matching.service';
 
 const SessionIdParamSchema = z.object({
@@ -23,9 +52,53 @@ const ContractorParamSchema = z.object({
   contractorId: z.string().min(1),
 });
 
+const OrderIdParamSchema = z.object({
+  orderId: z.string().min(1),
+});
+
+const BidIdParamSchema = z.object({
+  bidId: z.string().min(1),
+});
+
+const ProposalIdParamSchema = z.object({
+  proposalId: z.string().min(1),
+});
+
+const ThreadIdParamSchema = z.object({
+  threadId: z.string().min(1),
+});
+
+const SessionBidParamSchema = z.object({
+  sessionId: z.string().uuid(),
+  bidId: z.string().min(1),
+});
+
 const ContractorProfileQuerySchema = z.object({
   sessionId: z.string().uuid().optional(),
 });
+
+const jsonError = { 'application/json': { schema: ApiErrorSchema } };
+
+const unauthorizedError = {
+  description: 'Missing or invalid Bearer token',
+  content: jsonError,
+};
+const validationError = {
+  description: 'Invalid request payload',
+  content: jsonError,
+};
+const forbiddenError = {
+  description: 'Role or ownership check failed',
+  content: jsonError,
+};
+const notFoundError = {
+  description: 'Requested entity not found',
+  content: jsonError,
+};
+const conflictError = {
+  description: 'Operation is not allowed in the current state',
+  content: jsonError,
+};
 
 const getProjectMatchingRoute = createRoute({
   method: 'get',
@@ -40,26 +113,11 @@ const getProjectMatchingRoute = createRoute({
       description: 'Ranked contractors with relevance arguments and sent proposals',
       content: { 'application/json': { schema: ProjectMatchingResponseSchema } },
     },
-    400: {
-      description: 'Invalid sessionId',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    401: {
-      description: 'Missing or invalid Bearer token',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    403: {
-      description: 'Only customer accounts may access contractor matching',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    404: {
-      description: 'Diagnostic session or business profile not found',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    409: {
-      description: 'Diagnostic session is not completed yet',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
   },
 });
 
@@ -77,26 +135,11 @@ const getContractorProfileRoute = createRoute({
       description: 'Contractor profile with generic strengths or session-specific arguments',
       content: { 'application/json': { schema: ContractorProfileDetailResponseSchema } },
     },
-    400: {
-      description: 'Invalid contractorId or sessionId',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    401: {
-      description: 'Missing or invalid Bearer token',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    403: {
-      description: 'Only customer accounts may view contractor profiles',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    404: {
-      description: 'Contractor or diagnostic session not found',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    409: {
-      description: 'Diagnostic session is not completed yet',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
   },
 });
 
@@ -113,22 +156,10 @@ const listProposalsRoute = createRoute({
       description: 'Tracked collaboration proposals with statuses',
       content: { 'application/json': { schema: ListCollaborationProposalsResponseSchema } },
     },
-    400: {
-      description: 'Invalid sessionId',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    401: {
-      description: 'Missing or invalid Bearer token',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    403: {
-      description: 'Only customer accounts may view collaboration proposals',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
-    404: {
-      description: 'Diagnostic session or business profile not found',
-      content: { 'application/json': { schema: ApiErrorSchema } },
-    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
   },
 });
 
@@ -151,26 +182,277 @@ const sendProposalsRoute = createRoute({
       description: 'Created or refreshed collaboration proposals',
       content: { 'application/json': { schema: SendCollaborationProposalsResponseSchema } },
     },
-    400: {
-      description: 'Invalid request payload',
-      content: { 'application/json': { schema: ApiErrorSchema } },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const getCustomerMarketplaceRoute = createRoute({
+  method: 'get',
+  path: '/projects/{sessionId}/marketplace',
+  tags: ['Matching'],
+  summary: 'Customer marketplace state: published order, bids and negotiation threads',
+  request: { params: SessionIdParamSchema },
+  responses: {
+    200: {
+      description: 'Order board state for the customer project',
+      content: { 'application/json': { schema: CustomerProjectMarketplaceStateSchema } },
     },
-    401: {
-      description: 'Missing or invalid Bearer token',
-      content: { 'application/json': { schema: ApiErrorSchema } },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const publishMarketplaceRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/marketplace',
+  tags: ['Matching'],
+  summary: 'Publish or update the approved ТЗ on the open Order Board',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: PublishMarketplaceOrderRequestSchema } },
+      required: true,
     },
-    403: {
-      description: 'Only customer accounts may send collaboration proposals',
-      content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  responses: {
+    201: {
+      description: 'Published marketplace order with disclosure scope applied',
+      content: { 'application/json': { schema: MarketplaceOrderSchema } },
     },
-    404: {
-      description: 'Contractor, diagnostic session, or business profile not found',
-      content: { 'application/json': { schema: ApiErrorSchema } },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const decideBidRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/bids/{bidId}/decide',
+  tags: ['Matching'],
+  summary: 'Customer decision on a contractor bid',
+  request: {
+    params: SessionBidParamSchema,
+    body: {
+      content: { 'application/json': { schema: CustomerDecideBidRequestSchema } },
+      required: true,
     },
-    409: {
-      description: 'Diagnostic session is not completed yet',
-      content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  responses: {
+    200: {
+      description: 'Updated bid status and order state',
+      content: { 'application/json': { schema: OrderBidSchema } },
     },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const listMarketplaceOrdersRoute = createRoute({
+  method: 'get',
+  path: '/marketplace/orders',
+  tags: ['Matching'],
+  summary: 'Open Order Board listings for the current executor with filters',
+  request: {
+    query: MarketplaceOrdersFilterQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'Filtered open orders and bid submission availability',
+      content: { 'application/json': { schema: ListMarketplaceOrdersResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+  },
+});
+
+const getMarketplaceOrderRoute = createRoute({
+  method: 'get',
+  path: '/marketplace/orders/{orderId}',
+  tags: ['Matching'],
+  summary: 'Get a single marketplace order',
+  request: { params: OrderIdParamSchema },
+  responses: {
+    200: {
+      description: 'Marketplace order details',
+      content: { 'application/json': { schema: MarketplaceOrderSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const submitBidRoute = createRoute({
+  method: 'post',
+  path: '/marketplace/orders/{orderId}/bids',
+  tags: ['Matching'],
+  summary: 'Submit an executor bid (direct estimate or clarify-before-estimate)',
+  request: {
+    params: OrderIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: SubmitOrderBidRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Created bid and negotiation thread',
+      content: { 'application/json': { schema: OrderBidSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const updateBidEstimateRoute = createRoute({
+  method: 'patch',
+  path: '/bids/{bidId}/estimate',
+  tags: ['Matching'],
+  summary: 'Update bid cost and timeline after clarification',
+  request: {
+    params: BidIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: UpdateOrderBidEstimateRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated bid estimate',
+      content: { 'application/json': { schema: OrderBidSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const withdrawBidRoute = createRoute({
+  method: 'post',
+  path: '/bids/{bidId}/withdraw',
+  tags: ['Matching'],
+  summary: 'Withdraw an executor bid',
+  request: { params: BidIdParamSchema },
+  responses: {
+    200: {
+      description: 'Withdrawn bid',
+      content: { 'application/json': { schema: OrderBidSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const listMyBidsRoute = createRoute({
+  method: 'get',
+  path: '/executor/bids',
+  tags: ['Matching'],
+  summary: 'List my bids',
+  responses: {
+    200: {
+      description: 'Bids submitted by the current executor',
+      content: { 'application/json': { schema: ListMyBidsResponseSchema } },
+    },
+    401: unauthorizedError,
+    403: forbiddenError,
+  },
+});
+
+const listExecutorProposalsRoute = createRoute({
+  method: 'get',
+  path: '/executor/proposals',
+  tags: ['Matching'],
+  summary: 'Incoming personal collaboration proposals for the current executor',
+  responses: {
+    200: {
+      description: 'Executor proposal inbox',
+      content: { 'application/json': { schema: ListExecutorProposalsResponseSchema } },
+    },
+    401: unauthorizedError,
+    403: forbiddenError,
+  },
+});
+
+const respondProposalRoute = createRoute({
+  method: 'post',
+  path: '/executor/proposals/{proposalId}/respond',
+  tags: ['Matching'],
+  summary: 'Discuss, counter-offer or decline an incoming collaboration proposal',
+  request: {
+    params: ProposalIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: RespondCollaborationProposalRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated proposal inbox item',
+      content: { 'application/json': { schema: ExecutorProposalInboxItemSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const listThreadsRoute = createRoute({
+  method: 'get',
+  path: '/threads',
+  tags: ['Matching'],
+  summary: 'Order-bound negotiation threads for the current user',
+  responses: {
+    200: {
+      description: 'Threads where the current user is customer, contractor owner or curator',
+      content: { 'application/json': { schema: ListOrderChatThreadsResponseSchema } },
+    },
+    401: unauthorizedError,
+    403: forbiddenError,
+  },
+});
+
+const sendThreadMessageRoute = createRoute({
+  method: 'post',
+  path: '/threads/{threadId}/messages',
+  tags: ['Matching'],
+  summary: 'Send a message in an order-bound negotiation thread',
+  request: {
+    params: ThreadIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: SendOrderChatMessageRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Updated thread with the new message',
+      content: { 'application/json': { schema: OrderChatThreadSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
   },
 });
 
@@ -232,6 +514,95 @@ export const matchingRoutes = new OpenAPIHono({
     const result = await sendCollaborationProposals(
       c.req.header('authorization'),
       sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 201);
+  })
+  .openapi(getCustomerMarketplaceRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const result = await getCustomerProjectMarketplace(c.req.header('authorization'), sessionId);
+    return c.json(result, 200);
+  })
+  .openapi(publishMarketplaceRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const result = await publishMarketplaceOrder(
+      c.req.header('authorization'),
+      sessionId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 201);
+  })
+  .openapi(decideBidRoute, async (c) => {
+    const { sessionId, bidId } = c.req.valid('param');
+    const result = await decideOrderBid(
+      c.req.header('authorization'),
+      sessionId,
+      bidId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 200);
+  })
+  .openapi(listMarketplaceOrdersRoute, async (c) => {
+    const result = await getExecutorMarketplaceOrders(
+      c.req.header('authorization'),
+      c.req.valid('query'),
+    );
+    return c.json(result, 200);
+  })
+  .openapi(getMarketplaceOrderRoute, async (c) => {
+    const { orderId } = c.req.valid('param');
+    const result = await getMarketplaceOrder(c.req.header('authorization'), orderId);
+    return c.json(result, 200);
+  })
+  .openapi(submitBidRoute, async (c) => {
+    const { orderId } = c.req.valid('param');
+    const result = await submitOrderBid(
+      c.req.header('authorization'),
+      orderId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 201);
+  })
+  .openapi(updateBidEstimateRoute, async (c) => {
+    const { bidId } = c.req.valid('param');
+    const result = await updateOrderBidEstimate(
+      c.req.header('authorization'),
+      bidId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 200);
+  })
+  .openapi(withdrawBidRoute, async (c) => {
+    const { bidId } = c.req.valid('param');
+    const result = await withdrawOrderBid(c.req.header('authorization'), bidId);
+    return c.json(result, 200);
+  })
+  .openapi(listMyBidsRoute, async (c) => {
+    const result = await listMyOrderBids(c.req.header('authorization'));
+    return c.json(result, 200);
+  })
+  .openapi(listExecutorProposalsRoute, async (c) => {
+    const result = await listExecutorProposals(c.req.header('authorization'));
+    return c.json(result, 200);
+  })
+  .openapi(respondProposalRoute, async (c) => {
+    const { proposalId } = c.req.valid('param');
+    const result = await respondToCollaborationProposal(
+      c.req.header('authorization'),
+      proposalId,
+      c.req.valid('json'),
+    );
+    return c.json(result, 200);
+  })
+  .openapi(listThreadsRoute, async (c) => {
+    const result = await listOrderThreads(c.req.header('authorization'));
+    return c.json(result, 200);
+  })
+  .openapi(sendThreadMessageRoute, async (c) => {
+    const { threadId } = c.req.valid('param');
+    const result = await sendOrderThreadMessage(
+      c.req.header('authorization'),
+      threadId,
       c.req.valid('json'),
     );
     return c.json(result, 201);

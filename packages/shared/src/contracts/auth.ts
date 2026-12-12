@@ -1,7 +1,14 @@
 import { z } from 'zod';
 
-export const UserRoleSchema = z.enum(['customer', 'executor']);
+export const UserRoleSchema = z.enum(['customer', 'executor', 'manager', 'curator']);
 export type UserRole = z.infer<typeof UserRoleSchema>;
+
+export const USER_ROLE_LABELS: Record<UserRole, string> = {
+  customer: 'Заказчик',
+  executor: 'Исполнитель',
+  manager: 'Менеджер верификации',
+  curator: 'Куратор безопасных сделок',
+};
 
 export const ExperienceLevelSchema = z.enum(['junior', 'middle', 'senior', 'studio']);
 export type ExperienceLevel = z.infer<typeof ExperienceLevelSchema>;
@@ -49,9 +56,23 @@ export const ExecutorUserSchema = z.object({
 });
 export type ExecutorUser = z.infer<typeof ExecutorUserSchema>;
 
+export const ManagerUserSchema = z.object({
+  ...BaseUserFields,
+  role: z.literal('manager'),
+});
+export type ManagerUser = z.infer<typeof ManagerUserSchema>;
+
+export const CuratorUserSchema = z.object({
+  ...BaseUserFields,
+  role: z.literal('curator'),
+});
+export type CuratorUser = z.infer<typeof CuratorUserSchema>;
+
 export const AuthUserSchema = z.discriminatedUnion('role', [
   CustomerUserSchema,
   ExecutorUserSchema,
+  ManagerUserSchema,
+  CuratorUserSchema,
 ]);
 export type AuthUser = z.infer<typeof AuthUserSchema>;
 
@@ -168,3 +189,31 @@ export const CustomerPhoneVerifyResponseSchema = AuthSessionResponseSchema.exten
   reusedExistingAccount: z.boolean(),
 });
 export type CustomerPhoneVerifyResponse = z.infer<typeof CustomerPhoneVerifyResponseSchema>;
+
+export const SendExecutorPhoneCodeRequestSchema = z.object({
+  phone: PhoneNumberSchema,
+  fullName: z.string().trim().min(2).max(120),
+});
+export type SendExecutorPhoneCodeRequest = z.infer<typeof SendExecutorPhoneCodeRequestSchema>;
+
+export const SendExecutorPhoneCodeResponseSchema = SendCustomerPhoneCodeResponseSchema;
+export type SendExecutorPhoneCodeResponse = z.infer<typeof SendExecutorPhoneCodeResponseSchema>;
+
+export const VerifyExecutorPhoneCodeRequestSchema = z.object({
+  phone: PhoneNumberSchema,
+  fullName: z.string().trim().min(2).max(120),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{4,6}$/, 'Введите код подтверждения из 4–6 цифр'),
+  personalDataConsent: z.boolean().refine((value) => value === true, {
+    message: 'Необходимо согласие на обработку персональных данных',
+  }),
+  email: z.string().trim().email('Введите корректный email').optional(),
+});
+export type VerifyExecutorPhoneCodeRequest = z.infer<typeof VerifyExecutorPhoneCodeRequestSchema>;
+
+export const ExecutorPhoneVerifyResponseSchema = AuthSessionResponseSchema.extend({
+  reusedExistingAccount: z.boolean(),
+});
+export type ExecutorPhoneVerifyResponse = z.infer<typeof ExecutorPhoneVerifyResponseSchema>;

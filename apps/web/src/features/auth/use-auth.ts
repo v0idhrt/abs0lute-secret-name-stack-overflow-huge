@@ -8,7 +8,10 @@ import type {
   RegisterExecutorRequest,
   SendCustomerPhoneCodeRequest,
   SendCustomerPhoneCodeResponse,
+  SendExecutorPhoneCodeRequest,
+  SendExecutorPhoneCodeResponse,
   VerifyCustomerPhoneCodeRequest,
+  VerifyExecutorPhoneCodeRequest,
 } from '@app/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useSyncExternalStore } from 'react';
@@ -185,6 +188,53 @@ export function useSendCustomerPhoneCode() {
 export function useVerifyCustomerPhoneCode() {
   return useAuthSessionMutation<VerifyCustomerPhoneCodeRequest>(async (input) => {
     const response = await apiClient.api.v1.auth.customer.phone['verify-code'].$post({
+      json: input,
+    });
+    if (!response.ok) {
+      throw new Error(await extractApiErrorMessage(response));
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+export function useLoginManager() {
+  return useAuthSessionMutation<LoginRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth.login.manager.$post({ json: input });
+    if (!response.ok) {
+      throw new Error(await extractApiErrorMessage(response));
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+export function useLoginCurator() {
+  return useAuthSessionMutation<LoginRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth.login.curator.$post({ json: input });
+    if (!response.ok) {
+      throw new Error(await extractApiErrorMessage(response));
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+export function useSendExecutorPhoneCode() {
+  return useMutation({
+    mutationFn: async (
+      input: SendExecutorPhoneCodeRequest,
+    ): Promise<SendExecutorPhoneCodeResponse> => {
+      const response = await apiClient.api.v1.auth.executor.phone['send-code'].$post({
+        json: input,
+      });
+      if (!response.ok) {
+        throw new Error(await extractApiErrorMessage(response));
+      }
+      return (await response.json()) as SendExecutorPhoneCodeResponse;
+    },
+  });
+}
+
+export function useVerifyExecutorPhoneCode() {
+  return useAuthSessionMutation<VerifyExecutorPhoneCodeRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth.executor.phone['verify-code'].$post({
       json: input,
     });
     if (!response.ok) {

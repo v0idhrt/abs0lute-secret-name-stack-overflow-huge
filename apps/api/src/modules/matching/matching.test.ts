@@ -10,14 +10,21 @@ import {
   ContractorProfileDetailResponseSchema,
   type DiagnosticSession,
   DiagnosticSessionSchema,
+  ExecutorProposalInboxItemSchema,
   ListCollaborationProposalsResponseSchema,
+  ListExecutorProposalsResponseSchema,
+  ListMarketplaceOrdersResponseSchema,
+  ListMyBidsResponseSchema,
+  ListOrderChatThreadsResponseSchema,
+  MarketplaceOrderSchema,
+  OrderBidSchema,
   ProjectMatchingResponseSchema,
   SendCollaborationProposalsResponseSchema,
 } from '@app/shared';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { matchingRoutes, resetMatchingRepository } from './index';
-import { DEFAULT_CONTRACTORS } from './matching.seed';
+import { evaluateContractorForRanking, matchingRoutes, resetMatchingRepository } from './index';
+import { DEFAULT_CONTRACTORS, DEMO_INCOMING_PROPOSAL_ID } from './matching.seed';
 
 const ERP_CONTRACTOR_ID = 'contractor-erp-crm-integration';
 const AI_CONTRACTOR_ID = 'contractor-applied-ai-lab';
@@ -158,6 +165,59 @@ async function completeDiagnosticSession(
   return completed;
 }
 
+async function registerExecutor(app: TestApp, email: string) {
+  const res = await requestJson(app, '/api/v1/auth/register/executor', {
+    method: 'POST',
+    body: {
+      email,
+      password: 'ExecutorPass2026!',
+      fullName: 'Новый Исполнитель',
+      specialization: 'Интегратор 1С',
+      experienceLevel: 'middle',
+      skills: ['1С', 'Битрикс24', 'Python'],
+      mentorReady: false,
+    },
+  });
+  expect(res.status).toBe(201);
+  return AuthSessionResponseSchema.parse(await res.json());
+}
+
+async function loginDemoExecutor(app: TestApp) {
+  const res = await requestJson(app, '/api/v1/auth/login/executor', {
+    method: 'POST',
+    body: {
+      email: 'executor@demo.platform.ru',
+      password: 'ExecutorDemo2026!',
+    },
+  });
+  expect(res.status).toBe(200);
+  return AuthSessionResponseSchema.parse(await res.json());
+}
+
+function transactionalReputation(
+  level:
+    | 'no_safe_deals'
+    | 'forming'
+    | 'verified_reliability'
+    | 'high_reliability'
+    | 'reduced_reliability',
+  rankingModifier: number,
+) {
+  return {
+    level,
+    totalSafeDealsCount: level === 'no_safe_deals' ? 0 : 6,
+    completedSafeDealsCount: level === 'no_safe_deals' ? 0 : 5,
+    completionRatePercent: level === 'no_safe_deals' ? null : 83,
+    onTimeProjectsCount: level === 'no_safe_deals' ? 0 : 5,
+    onTimeRatePercent: level === 'no_safe_deals' ? null : 100,
+    contractorFaultDelaysCount: level === 'reduced_reliability' ? 2 : 0,
+    justifiedClaimsCount: level === 'reduced_reliability' ? 1 : 0,
+    verifiedMetricsProjectsCount: level === 'no_safe_deals' ? 0 : 3,
+    achievedKpiProjectsCount: level === 'no_safe_deals' ? 0 : 2,
+    rankingModifier,
+  };
+}
+
 describe('matching module', () => {
   const app = createTestApp();
 
@@ -234,17 +294,31 @@ describe('matching module', () => {
     expect(matching.approvedTz.definedBudgetRub).toBe(650_000);
     expect(matching.customerNote).toContain('пилот');
     expect(matching.desiredTimeline).toBe('asap_pilot_2_4_weeks');
-    expect(matching.recommendedContractors).toHaveLength(DEFAULT_CONTRACTORS.length);
+    expect(matching.recommendedContractors.length).toBeGreaterThanOrEqual(
+      DEFAULT_CONTRACTORS.length,
+    );
+    const recommendedIds = new Set(
+      matching.recommendedContractors.map((item) => item.contractor.id),
+    );
+    for (const contractor of DEFAULT_CONTRACTORS) {
+      expect(recommendedIds.has(contractor.id)).toBe(true);
+    }
     expect(matching.proposals).toHaveLength(0);
 
     const scores = matching.recommendedContractors.map((item) => item.relevanceScore);
     expect(scores).toEqual([...scores].sort((left, right) => right - left));
     for (const item of matching.recommendedContractors) {
-      expect(item.relevanceScore).toBeGreaterThan(0);
+      expect(item.relevanceScore).toBeGreaterThanOrEqual(0);
       expect(item.relevanceScore).toBeLessThanOrEqual(100);
       expect(item.matchArguments.length).toBeGreaterThanOrEqual(2);
       expect(item.existingProposalId).toBeNull();
       expect(item.relevantCases.length).toBeGreaterThan(0);
+    }
+    for (const contractor of DEFAULT_CONTRACTORS) {
+      const item = matching.recommendedContractors.find(
+        (entry) => entry.contractor.id === contractor.id,
+      );
+      expect(item?.relevanceScore).toBeGreaterThan(0);
     }
 
     const erpMatch = matching.recommendedContractors.find(
@@ -363,5 +437,295 @@ describe('matching module', () => {
     expect(invalidContractor.status).toBe(404);
     const invalidBody = (await invalidContractor.json()) as { error: { code: string } };
     expect(invalidBody.error.code).toBe('CONTRACTOR_NOT_FOUND');
+  });
+
+  it('ranks equally relevant contractors А > Б > В with zero penalty for no safe deals', () => {
+    const base = DEFAULT_CONTRACTORS.find((contractor) => contractor.id === ERP_CONTRACTOR_ID);
+    expect(base).toBeDefined();
+    if (!base) {
+      return;
+    }
+
+    const context = {
+      recommendedApproach: 'system_integration' as const,
+      secondaryApproaches: [],
+      isAiNeeded: false,
+      industry: 'B2B-торговля',
+      stackSignals: ['1С', 'Битрикс24'],
+    };
+
+    const contractorA = {
+      ...base,
+      id: 'rank-a',
+      transactionalReputation: transactionalReputation('high_reliability', 15),
+    };
+    const contractorB = {
+      ...base,
+      id: 'rank-b',
+      transactionalReputation: transactionalReputation('no_safe_deals', 0),
+    };
+    const contractorC = {
+      ...base,
+      id: 'rank-c',
+      transactionalReputation: transactionalReputation('reduced_reliability', -12),
+    };
+    const contractorWithoutHistory = {
+      ...base,
+      id: 'rank-no-history',
+      transactionalReputation: undefined,
+    };
+
+    const scoreA = evaluateContractorForRanking(contractorA, context);
+    const scoreB = evaluateContractorForRanking(contractorB, context);
+    const scoreC = evaluateContractorForRanking(contractorC, context);
+    const scoreNoHistory = evaluateContractorForRanking(contractorWithoutHistory, context);
+
+    expect(scoreA.relevanceScore).toBeGreaterThan(scoreB.relevanceScore);
+    expect(scoreB.relevanceScore).toBe(scoreNoHistory.relevanceScore);
+    expect(scoreC.relevanceScore).toBeLessThan(scoreB.relevanceScore);
+    expect(scoreA.matchArguments.join(' ')).toContain('Безопасные сделки');
+    expect(scoreC.matchArguments.join(' ')).toContain('Сниженная надёжность');
+
+    const irrelevant = {
+      ...base,
+      id: 'rank-irrelevant',
+      supportedApproaches: ['organizational_change' as const],
+      industries: ['Медицина'],
+      competencies: ['Клинические регламенты'],
+      services: ['Аудит и консалтинг'],
+      systemsStack: ['Медицинская CRM'],
+      cases: [],
+      professionalReputation: {
+        verifiedCommercialCasesCount: 20,
+        verifiedNdaCasesCount: 20,
+        nonCommercialCasesCount: 0,
+        verifiedAchievementsCount: 20,
+        score: 100,
+        summaryLabel: '20 подтверждённых кейсов',
+      },
+      transactionalReputation: transactionalReputation('high_reliability', 15),
+    };
+    const irrelevantScore = evaluateContractorForRanking(irrelevant, context);
+    expect(irrelevantScore.relevanceScore).toBe(0);
+  });
+
+  it('publishes an anonymized marketplace order, gates unverified bids, and runs clarify → estimate → select → chat', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'matching-marketplace@example.ru',
+      'ООО Скрытая Логистика',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную переносит заказы из Битрикс24 в 1С и теряет позиции',
+    );
+
+    const publishRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/marketplace`,
+      {
+        method: 'POST',
+        token: customer.token,
+        body: {
+          hideCompanyName: true,
+          hideWebsite: true,
+          solutionType: 'Интеграция информационных систем',
+          requiredServices: ['Интеграция информационных систем'],
+          technologies: ['1С', 'Битрикс24'],
+          customerNote: 'Готовы выделить ответственного за данные.',
+        },
+      },
+    );
+    expect(publishRes.status).toBe(201);
+    const order = MarketplaceOrderSchema.parse(await publishRes.json());
+    expect(order.status).toBe('open');
+    expect(order.disclosure.hideCompanyName).toBe(true);
+    expect(order.disclosure.hideWebsite).toBe(true);
+    expect(order.publicCompanyLabel).toContain('Компания из отрасли');
+    expect(order.companyWebsite).toBeNull();
+    expect(order.bidsCount).toBe(0);
+    expect(order.businessProblem).not.toContain(session.rawQuery);
+    expect(order.approvedTzSnapshot.sections.length).toBeGreaterThan(0);
+
+    const newExecutor = await registerExecutor(app, 'matching-new-executor@example.ru');
+    const unverifiedOrdersRes = await requestJson(app, '/api/v1/matching/marketplace/orders', {
+      token: newExecutor.token,
+    });
+    expect(unverifiedOrdersRes.status).toBe(200);
+    const unverifiedList = ListMarketplaceOrdersResponseSchema.parse(
+      await unverifiedOrdersRes.json(),
+    );
+    expect(unverifiedList.canSubmitBid).toBe(false);
+    expect(unverifiedList.bidBlockedReason).toBe(
+      'Отправка откликов доступна после прохождения верификации менеджером',
+    );
+    expect(unverifiedList.orders.some((item) => item.id === order.id)).toBe(true);
+
+    const blockedBidRes = await requestJson(
+      app,
+      `/api/v1/matching/marketplace/orders/${order.id}/bids`,
+      {
+        method: 'POST',
+        token: newExecutor.token,
+        body: { mode: 'estimate', proposedCostRub: 500_000, costType: 'fixed' },
+      },
+    );
+    expect(blockedBidRes.status).toBe(403);
+    const blockedBody = (await blockedBidRes.json()) as { error: { code: string } };
+    expect(blockedBody.error.code).toBe('CONTRACTOR_NOT_VERIFIED');
+
+    const demoExecutor = await loginDemoExecutor(app);
+    const marketplaceRes = await requestJson(
+      app,
+      '/api/v1/matching/marketplace/orders?industry=%D0%9B%D0%BE%D0%B3%D0%B8%D1%81%D1%82%D0%B8%D0%BA%D0%B0',
+      { token: demoExecutor.token },
+    );
+    expect(marketplaceRes.status).toBe(200);
+    const marketplace = ListMarketplaceOrdersResponseSchema.parse(await marketplaceRes.json());
+    expect(marketplace.canSubmitBid).toBe(true);
+    expect(marketplace.bidBlockedReason).toBeNull();
+
+    const clarifyRes = await requestJson(
+      app,
+      `/api/v1/matching/marketplace/orders/${order.id}/bids`,
+      {
+        method: 'POST',
+        token: demoExecutor.token,
+        body: {
+          mode: 'clarify_before_estimate',
+          clarificationQuestions:
+            'Уточните, пожалуйста, контур 1С и доступные тестовые заказы для интеграции.',
+          coverLetter: 'Готова обсудить пилот и предложить план интеграции.',
+          attachedCaseIds: [],
+        },
+      },
+    );
+    expect(clarifyRes.status).toBe(201);
+    const clarifyBid = OrderBidSchema.parse(await clarifyRes.json());
+    expect(clarifyBid.mode).toBe('clarify_before_estimate');
+    expect(clarifyBid.status).toBe('in_discussion');
+    expect(clarifyBid.proposedCostRub).toBeNull();
+    expect(clarifyBid.threadId.length).toBeGreaterThan(0);
+
+    const executorThreadsRes = await requestJson(app, '/api/v1/matching/threads', {
+      token: demoExecutor.token,
+    });
+    expect(executorThreadsRes.status).toBe(200);
+    const executorThreads = ListOrderChatThreadsResponseSchema.parse(
+      await executorThreadsRes.json(),
+    );
+    const bidThread = executorThreads.threads.find((thread) => thread.id === clarifyBid.threadId);
+    expect(bidThread).toBeDefined();
+    expect(bidThread?.messages.some((message) => message.body.includes('контур 1С'))).toBe(true);
+
+    const estimateRes = await requestJson(app, `/api/v1/matching/bids/${clarifyBid.id}/estimate`, {
+      method: 'PATCH',
+      token: demoExecutor.token,
+      body: {
+        proposedCostRub: 690_000,
+        costType: 'fixed',
+        proposedTimelineDays: 35,
+        proposedTimelineLabel: '5 недель',
+        coverLetter: 'Уточнила оценку после ответов по контуру 1С.',
+      },
+    });
+    expect(estimateRes.status).toBe(200);
+    const estimatedBid = OrderBidSchema.parse(await estimateRes.json());
+    expect(estimatedBid.status).toBe('under_review');
+    expect(estimatedBid.proposedCostRub).toBe(690_000);
+    expect(estimatedBid.costType).toBe('fixed');
+
+    const customerMarketplaceRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/marketplace`,
+      { token: customer.token },
+    );
+    expect(customerMarketplaceRes.status).toBe(200);
+    const customerMarketplace = (await customerMarketplaceRes.json()) as {
+      order: { id: string; status: string; bidsCount: number } | null;
+      bids: Array<{ id: string }>;
+      threads: Array<{ id: string }>;
+    };
+    expect(customerMarketplace.order?.id).toBe(order.id);
+    expect(customerMarketplace.bids.map((bid) => bid.id)).toContain(estimatedBid.id);
+    expect(customerMarketplace.threads.map((thread) => thread.id)).toContain(estimatedBid.threadId);
+
+    const decideRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/bids/${estimatedBid.id}/decide`,
+      {
+        method: 'POST',
+        token: customer.token,
+        body: {
+          decision: 'selected',
+          message: 'Готовы стартовать. Пришлите, пожалуйста, план работ и доступы.',
+        },
+      },
+    );
+    expect(decideRes.status).toBe(200);
+    const selectedBid = OrderBidSchema.parse(await decideRes.json());
+    expect(selectedBid.status).toBe('selected');
+
+    const marketplaceAfterDecisionRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/marketplace`,
+      { token: customer.token },
+    );
+    const marketplaceAfterDecision = (await marketplaceAfterDecisionRes.json()) as {
+      order: { status: string } | null;
+    };
+    expect(marketplaceAfterDecision.order?.status).toBe('contractor_selected');
+
+    const threadMessageRes = await requestJson(
+      app,
+      `/api/v1/matching/threads/${estimatedBid.threadId}/messages`,
+      {
+        method: 'POST',
+        token: customer.token,
+        body: { body: 'Доступы передадим ответственному инженеру завтра утром.' },
+      },
+    );
+    expect(threadMessageRes.status).toBe(201);
+
+    const myBidsRes = await requestJson(app, '/api/v1/matching/executor/bids', {
+      token: demoExecutor.token,
+    });
+    expect(myBidsRes.status).toBe(200);
+    const myBids = ListMyBidsResponseSchema.parse(await myBidsRes.json());
+    expect(myBids.bids.map((bid) => bid.id)).toContain(estimatedBid.id);
+
+    const proposalsRes = await requestJson(app, '/api/v1/matching/executor/proposals', {
+      token: demoExecutor.token,
+    });
+    expect(proposalsRes.status).toBe(200);
+    const proposals = ListExecutorProposalsResponseSchema.parse(await proposalsRes.json());
+    const seededProposal = proposals.proposals.find(
+      (item) => item.proposal.id === DEMO_INCOMING_PROPOSAL_ID,
+    );
+    expect(seededProposal).toBeDefined();
+    expect(seededProposal?.publicCompanyLabel).toBe('АО «ЛогистикПром»');
+
+    const respondRes = await requestJson(
+      app,
+      `/api/v1/matching/executor/proposals/${DEMO_INCOMING_PROPOSAL_ID}/respond`,
+      {
+        method: 'POST',
+        token: demoExecutor.token,
+        body: {
+          action: 'discuss',
+          message: 'Готова обсудить пилот и уточнить объём исторических сканов.',
+        },
+      },
+    );
+    expect(respondRes.status).toBe(200);
+    const responded = ExecutorProposalInboxItemSchema.parse(await respondRes.json());
+    expect(responded.proposal.status).toBe('interested');
+    expect(responded.contractorResponseNote).toContain('Готова обсудить пилот');
+
+    const customerBidsRes = await requestJson(app, '/api/v1/matching/executor/bids', {
+      token: customer.token,
+    });
+    expect(customerBidsRes.status).toBe(403);
   });
 });

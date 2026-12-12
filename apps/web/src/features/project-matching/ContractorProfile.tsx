@@ -3,6 +3,7 @@ import {
   CONTRACTOR_VERIFICATION_LABELS,
   type ContractorSummary,
   SOLUTION_APPROACH_LABELS,
+  TRANSACTIONAL_RELIABILITY_LABELS,
 } from '@app/shared';
 import { useContractorProfile } from './use-project-matching';
 
@@ -34,6 +35,34 @@ export function ContractorInfo({ contractor: c }: { contractor: ContractorSummar
           Рейтинг {c.reputationScore} из 5 · Завершено пилотов: {c.completedPilotsCount}
         </p>
         <span className={BADGE}>{CONTRACTOR_VERIFICATION_LABELS[c.verificationStatus]}</span>
+      </div>
+      <div>
+        <h6 className="font-medium">Транзакционная надёжность и профессиональная репутация</h6>
+        {c.transactionalReputation ? (
+          <>
+            <span className={BADGE}>
+              {TRANSACTIONAL_RELIABILITY_LABELS[c.transactionalReputation.level]}
+            </span>
+            <p>Завершено безопасных сделок: {c.transactionalReputation.completedSafeDealsCount}</p>
+            <p>
+              В срок:{' '}
+              {c.transactionalReputation.onTimeRatePercent === null
+                ? c.transactionalReputation.onTimeProjectsCount
+                : `${c.transactionalReputation.onTimeProjectsCount} (${c.transactionalReputation.onTimeRatePercent}%)`}
+            </p>
+            <p>
+              С проверенными метриками: {c.transactionalReputation.verifiedMetricsProjectsCount}
+            </p>
+          </>
+        ) : (
+          <p>История безопасных сделок отсутствует.</p>
+        )}
+        {c.professionalReputation && (
+          <p>
+            Профессиональная репутация: {c.professionalReputation.summaryLabel} ·{' '}
+            {c.professionalReputation.score}/100
+          </p>
+        )}
       </div>
     </>
   );
@@ -85,6 +114,15 @@ export function ContractorProfile({
               <h6>
                 {item.title} · {item.clientIndustry}
               </h6>
+              <div className="flex flex-wrap gap-2">
+                {item.origin === 'platform_safe_deal' && (
+                  <span className={BADGE}>Безопасная сделка</span>
+                )}
+                {item.hasVerifiedSafeDealMetrics && (
+                  <span className={BADGE}>Проверенные метрики</span>
+                )}
+                {item.isNda && <span className={BADGE}>NDA</span>}
+              </div>
               <p>Задача: {item.problemSolved}</p>
               <p>Решение: {item.solutionDelivered}</p>
               <p>

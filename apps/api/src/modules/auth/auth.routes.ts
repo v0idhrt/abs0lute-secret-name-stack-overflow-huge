@@ -5,23 +5,31 @@ import {
   AuthUserSchema,
   CustomerPhoneVerifyResponseSchema,
   DemoAccountsResponseSchema,
+  ExecutorPhoneVerifyResponseSchema,
   LoginRequestSchema,
   RegisterCustomerRequestSchema,
   RegisterExecutorRequestSchema,
   SendCustomerPhoneCodeRequestSchema,
   SendCustomerPhoneCodeResponseSchema,
+  SendExecutorPhoneCodeRequestSchema,
+  SendExecutorPhoneCodeResponseSchema,
   VerifyCustomerPhoneCodeRequestSchema,
+  VerifyExecutorPhoneCodeRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import {
   getCurrentUserFromHeader,
   listDemoAccounts,
+  loginCurator,
   loginCustomer,
   loginExecutor,
+  loginManager,
   registerCustomer,
   registerExecutor,
   sendCustomerPhoneCode,
+  sendExecutorPhoneCode,
   verifyCustomerPhoneCode,
+  verifyExecutorPhoneCode,
 } from './auth.service';
 
 const phoneErrors = {
@@ -30,7 +38,7 @@ const phoneErrors = {
     content: { 'application/json': { schema: ApiErrorSchema } },
   },
   403: {
-    description: 'Phone belongs to an executor',
+    description: 'Phone belongs to another role',
     content: { 'application/json': { schema: ApiErrorSchema } },
   },
 };
@@ -42,7 +50,7 @@ const demoAccountsRoute = createRoute({
   summary: 'List public demo accounts for the showcase',
   responses: {
     200: {
-      description: 'Demo customer and executor credentials',
+      description: 'Demo credentials',
       content: {
         'application/json': {
           schema: DemoAccountsResponseSchema,
@@ -206,7 +214,7 @@ const loginExecutorRoute = createRoute({
   },
   responses: {
     200: {
-      description: 'Executor session',
+      description: 'Authenticated session',
       content: {
         'application/json': {
           schema: AuthSessionResponseSchema,
@@ -344,6 +352,52 @@ export const authRoutes = new OpenAPIHono({
     }),
     async (c) => c.json(await verifyCustomerPhoneCode(c.req.valid('json')), 200),
   )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/executor/phone/send-code',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: SendExecutorPhoneCodeRequestSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Executor phone verification',
+          content: { 'application/json': { schema: SendExecutorPhoneCodeResponseSchema } },
+        },
+        ...phoneErrors,
+      },
+    }),
+    async (c) => c.json(await sendExecutorPhoneCode(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/executor/phone/verify-code',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: VerifyExecutorPhoneCodeRequestSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Executor phone verification',
+          content: { 'application/json': { schema: ExecutorPhoneVerifyResponseSchema } },
+        },
+        ...phoneErrors,
+        409: {
+          description: 'Email already exists',
+          content: { 'application/json': { schema: ApiErrorSchema } },
+        },
+      },
+    }),
+    async (c) => c.json(await verifyExecutorPhoneCode(c.req.valid('json')), 200),
+  )
   .openapi(demoAccountsRoute, (c) => {
     return c.json(listDemoAccounts(), 200);
   })
@@ -363,6 +417,22 @@ export const authRoutes = new OpenAPIHono({
     const session = await loginExecutor(c.req.valid('json'));
     return c.json(session, 200);
   })
+  .openapi(
+    createRoute({
+      ...loginExecutorRoute,
+      path: '/login/manager',
+      summary: 'Log in as a verification manager',
+    }),
+    async (c) => c.json(await loginManager(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      ...loginExecutorRoute,
+      path: '/login/curator',
+      summary: 'Log in as a safe deal curator',
+    }),
+    async (c) => c.json(await loginCurator(c.req.valid('json')), 200),
+  )
   .openapi(meRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     return c.json(user, 200);

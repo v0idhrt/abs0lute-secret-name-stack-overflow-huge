@@ -8,14 +8,32 @@ import type {
   ContractorSummary,
   ContractorVerificationStatus,
   DesiredTimeline,
+  MarketplaceOrder,
+  OrderBid,
+  OrderChatThread,
 } from '@app/shared';
 import { and, desc, eq } from 'drizzle-orm';
 import {
   type CollaborationProposalRow,
   collaborationProposals,
+  type ExecutorProposalInboxMetadata,
+  executorProposalInbox,
+  type MarketplaceOrderBidRow,
+  type MarketplaceOrderRow,
+  marketplaceOrderBids,
+  marketplaceOrders,
   matchingContractors,
+  type OrderChatThreadRow,
+  orderChatThreads,
 } from './matching.schema';
-import { DEFAULT_CONTRACTORS } from './matching.seed';
+import {
+  DEFAULT_CONTRACTORS,
+  DEFAULT_MARKETPLACE_ORDERS,
+  DEFAULT_SEED_COLLABORATION_PROPOSALS,
+  DEFAULT_SEED_INBOX_METADATA,
+  DEFAULT_SEED_ORDER_THREADS,
+  type SeedCollaborationProposal,
+} from './matching.seed';
 
 export interface CreateCollaborationProposalInput {
   sessionId: string;
@@ -47,6 +65,8 @@ export interface UpdateCollaborationProposalPatch {
   coverLetter?: string | null;
 }
 
+export type StoredOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };
+
 export interface MatchingRepository {
   listContractors(): Promise<ContractorSummary[]>;
   findContractorById(contractorId: string): Promise<ContractorSummary | null>;
@@ -54,6 +74,7 @@ export interface MatchingRepository {
     businessProfileId: string,
     sessionId: string,
   ): Promise<CollaborationProposal[]>;
+  listProposalsByContractorId(contractorId: string): Promise<CollaborationProposal[]>;
   findProposalBySessionAndContractor(
     businessProfileId: string,
     sessionId: string,
@@ -64,6 +85,28 @@ export interface MatchingRepository {
     proposalId: string,
     patch: UpdateCollaborationProposalPatch,
   ): Promise<CollaborationProposal>;
+  listMarketplaceOrders(): Promise<MarketplaceOrder[]>;
+  findMarketplaceOrderById(orderId: string): Promise<MarketplaceOrder | null>;
+  findMarketplaceOrderBySessionId(sessionId: string): Promise<MarketplaceOrder | null>;
+  saveMarketplaceOrder(order: MarketplaceOrder): Promise<MarketplaceOrder>;
+  listOrderBids(): Promise<OrderBid[]>;
+  listOrderBidsByOrderId(orderId: string): Promise<OrderBid[]>;
+  listOrderBidsBySessionId(sessionId: string): Promise<OrderBid[]>;
+  listOrderBidsByContractorId(contractorId: string): Promise<OrderBid[]>;
+  findOrderBidById(bidId: string): Promise<OrderBid | null>;
+  saveOrderBid(bid: OrderBid): Promise<OrderBid>;
+  listOrderThreads(): Promise<StoredOrderChatThread[]>;
+  findOrderThreadById(threadId: string): Promise<StoredOrderChatThread | null>;
+  findOrderThreadByBidId(bidId: string): Promise<StoredOrderChatThread | null>;
+  findOrderThreadByProposalId(proposalId: string): Promise<StoredOrderChatThread | null>;
+  saveOrderThread(thread: StoredOrderChatThread): Promise<StoredOrderChatThread>;
+  listExecutorProposalInbox(contractorId: string): Promise<ExecutorProposalInboxMetadata[]>;
+  findExecutorProposalInboxByProposalId(
+    proposalId: string,
+  ): Promise<ExecutorProposalInboxMetadata | null>;
+  saveExecutorProposalInbox(
+    item: ExecutorProposalInboxMetadata,
+  ): Promise<ExecutorProposalInboxMetadata>;
 }
 
 type StoredCollaborationProposal = CollaborationProposal & { createdByUserId: string };
@@ -91,6 +134,11 @@ function toPublicProposal(proposal: StoredCollaborationProposal): CollaborationP
   };
 }
 
+function toPublicThread(thread: StoredOrderChatThread): OrderChatThread {
+  const { contractorOwnerUserId: _owner, ...publicThread } = thread;
+  return publicThread;
+}
+
 function mapProposalRow(row: CollaborationProposalRow): CollaborationProposal {
   return {
     id: row.id,
@@ -112,6 +160,10 @@ function mapProposalRow(row: CollaborationProposalRow): CollaborationProposal {
     sentAt: row.sentAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+function mapSeedProposal(proposal: SeedCollaborationProposal): StoredCollaborationProposal {
+  return structuredClone(proposal);
 }
 
 export class DrizzleMatchingRepository implements MatchingRepository {
@@ -145,6 +197,15 @@ export class DrizzleMatchingRepository implements MatchingRepository {
           eq(collaborationProposals.sessionId, sessionId),
         ),
       )
+      .orderBy(desc(collaborationProposals.sentAt));
+    return rows.map(mapProposalRow);
+  }
+
+  async listProposalsByContractorId(contractorId: string): Promise<CollaborationProposal[]> {
+    const rows = await getDb()
+      .select()
+      .from(collaborationProposals)
+      .where(eq(collaborationProposals.contractorId, contractorId))
       .orderBy(desc(collaborationProposals.sentAt));
     return rows.map(mapProposalRow);
   }
@@ -194,20 +255,221 @@ export class DrizzleMatchingRepository implements MatchingRepository {
     }
     return mapProposalRow(row);
   }
+
+  async listMarketplaceOrders(): Promise<MarketplaceOrder[]> {
+    const rows = await getDb().select().from(marketplaceOrders);
+    return rows.map((row: MarketplaceOrderRow) => row.details);
+  }
+
+  async findMarketplaceOrderById(orderId: string): Promise<MarketplaceOrder | null> {
+    const [row] = await getDb()
+      .select()
+      .from(marketplaceOrders)
+      .where(eq(marketplaceOrders.id, orderId))
+      .limit(1);
+    return row?.details ?? null;
+  }
+
+  async findMarketplaceOrderBySessionId(sessionId: string): Promise<MarketplaceOrder | null> {
+    const [row] = await getDb()
+      .select()
+      .from(marketplaceOrders)
+      .where(eq(marketplaceOrders.sessionId, sessionId))
+      .limit(1);
+    return row?.details ?? null;
+  }
+
+  async saveMarketplaceOrder(order: MarketplaceOrder): Promise<MarketplaceOrder> {
+    const [row] = await getDb()
+      .insert(marketplaceOrders)
+      .values({
+        id: order.id,
+        sessionId: order.sessionId,
+        businessProfileId: order.businessProfileId,
+        createdByUserId: order.createdByUserId,
+        details: order,
+        createdAt: new Date(order.publishedAt),
+        updatedAt: new Date(order.updatedAt),
+      })
+      .onConflictDoUpdate({
+        target: marketplaceOrders.id,
+        set: { details: order, updatedAt: new Date(order.updatedAt) },
+      })
+      .returning();
+    return row?.details ?? order;
+  }
+
+  async listOrderBids(): Promise<OrderBid[]> {
+    const rows = await getDb().select().from(marketplaceOrderBids);
+    return rows.map((row: MarketplaceOrderBidRow) => row.details);
+  }
+
+  async listOrderBidsByOrderId(orderId: string): Promise<OrderBid[]> {
+    const rows = await getDb()
+      .select()
+      .from(marketplaceOrderBids)
+      .where(eq(marketplaceOrderBids.orderId, orderId));
+    return rows.map((row: MarketplaceOrderBidRow) => row.details);
+  }
+
+  async listOrderBidsBySessionId(sessionId: string): Promise<OrderBid[]> {
+    const rows = await getDb()
+      .select()
+      .from(marketplaceOrderBids)
+      .where(eq(marketplaceOrderBids.sessionId, sessionId));
+    return rows.map((row: MarketplaceOrderBidRow) => row.details);
+  }
+
+  async listOrderBidsByContractorId(contractorId: string): Promise<OrderBid[]> {
+    const rows = await getDb()
+      .select()
+      .from(marketplaceOrderBids)
+      .where(eq(marketplaceOrderBids.contractorId, contractorId));
+    return rows.map((row: MarketplaceOrderBidRow) => row.details);
+  }
+
+  async findOrderBidById(bidId: string): Promise<OrderBid | null> {
+    const [row] = await getDb()
+      .select()
+      .from(marketplaceOrderBids)
+      .where(eq(marketplaceOrderBids.id, bidId))
+      .limit(1);
+    return row?.details ?? null;
+  }
+
+  async saveOrderBid(bid: OrderBid): Promise<OrderBid> {
+    const [row] = await getDb()
+      .insert(marketplaceOrderBids)
+      .values({
+        id: bid.id,
+        orderId: bid.orderId,
+        sessionId: bid.sessionId,
+        contractorId: bid.contractorId,
+        contractorOwnerUserId: bid.contractorOwnerUserId,
+        details: bid,
+        createdAt: new Date(bid.createdAt),
+        updatedAt: new Date(bid.updatedAt),
+      })
+      .onConflictDoUpdate({
+        target: marketplaceOrderBids.id,
+        set: { details: bid, updatedAt: new Date(bid.updatedAt) },
+      })
+      .returning();
+    return row?.details ?? bid;
+  }
+
+  async listOrderThreads(): Promise<StoredOrderChatThread[]> {
+    const rows = await getDb().select().from(orderChatThreads);
+    return rows.map((row: OrderChatThreadRow) => row.details);
+  }
+
+  async findOrderThreadById(threadId: string): Promise<StoredOrderChatThread | null> {
+    const [row] = await getDb()
+      .select()
+      .from(orderChatThreads)
+      .where(eq(orderChatThreads.id, threadId))
+      .limit(1);
+    return row?.details ?? null;
+  }
+
+  async findOrderThreadByBidId(bidId: string): Promise<StoredOrderChatThread | null> {
+    const threads = await this.listOrderThreads();
+    return threads.find((thread) => thread.bidId === bidId) ?? null;
+  }
+
+  async findOrderThreadByProposalId(proposalId: string): Promise<StoredOrderChatThread | null> {
+    const threads = await this.listOrderThreads();
+    return threads.find((thread) => thread.proposalId === proposalId) ?? null;
+  }
+
+  async saveOrderThread(thread: StoredOrderChatThread): Promise<StoredOrderChatThread> {
+    const [row] = await getDb()
+      .insert(orderChatThreads)
+      .values({
+        id: thread.id,
+        sessionId: thread.sessionId,
+        details: thread,
+        updatedAt: new Date(thread.updatedAt),
+      })
+      .onConflictDoUpdate({
+        target: orderChatThreads.id,
+        set: { details: thread, updatedAt: new Date(thread.updatedAt) },
+      })
+      .returning();
+    return row?.details ?? thread;
+  }
+
+  async listExecutorProposalInbox(contractorId: string): Promise<ExecutorProposalInboxMetadata[]> {
+    const rows = await getDb()
+      .select()
+      .from(executorProposalInbox)
+      .where(eq(executorProposalInbox.contractorId, contractorId));
+    return rows.map((row) => row.details);
+  }
+
+  async findExecutorProposalInboxByProposalId(
+    proposalId: string,
+  ): Promise<ExecutorProposalInboxMetadata | null> {
+    const [row] = await getDb()
+      .select()
+      .from(executorProposalInbox)
+      .where(eq(executorProposalInbox.proposalId, proposalId))
+      .limit(1);
+    return row?.details ?? null;
+  }
+
+  async saveExecutorProposalInbox(
+    item: ExecutorProposalInboxMetadata,
+  ): Promise<ExecutorProposalInboxMetadata> {
+    const [row] = await getDb()
+      .insert(executorProposalInbox)
+      .values({
+        proposalId: item.proposalId,
+        contractorId: item.contractorId,
+        details: item,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: executorProposalInbox.proposalId,
+        set: { details: item, updatedAt: new Date() },
+      })
+      .returning();
+    return row?.details ?? item;
+  }
 }
 
 export class InMemoryMatchingRepository implements MatchingRepository {
-  private contractorsById = new Map<string, ContractorSummary>(
-    DEFAULT_CONTRACTORS.map((contractor) => [contractor.id, contractor]),
-  );
-
+  private contractorsById = new Map<string, ContractorSummary>();
   private proposalsById = new Map<string, StoredCollaborationProposal>();
+  private ordersById = new Map<string, MarketplaceOrder>();
+  private bidsById = new Map<string, OrderBid>();
+  private threadsById = new Map<string, StoredOrderChatThread>();
+  private inboxByProposalId = new Map<string, ExecutorProposalInboxMetadata>();
+
+  constructor() {
+    this.reset();
+  }
 
   reset(): void {
     this.contractorsById = new Map(
-      DEFAULT_CONTRACTORS.map((contractor) => [contractor.id, contractor]),
+      DEFAULT_CONTRACTORS.map((contractor) => [contractor.id, structuredClone(contractor)]),
     );
-    this.proposalsById.clear();
+    this.proposalsById = new Map(
+      DEFAULT_SEED_COLLABORATION_PROPOSALS.map((proposal) => [
+        proposal.id,
+        mapSeedProposal(proposal),
+      ]),
+    );
+    this.ordersById = new Map(
+      DEFAULT_MARKETPLACE_ORDERS.map((order) => [order.id, structuredClone(order)]),
+    );
+    this.bidsById.clear();
+    this.threadsById = new Map(
+      DEFAULT_SEED_ORDER_THREADS.map((thread) => [thread.id, structuredClone(thread)]),
+    );
+    this.inboxByProposalId = new Map(
+      DEFAULT_SEED_INBOX_METADATA.map((item) => [item.proposalId, structuredClone(item)]),
+    );
   }
 
   async listContractors(): Promise<ContractorSummary[]> {
@@ -230,6 +492,13 @@ export class InMemoryMatchingRepository implements MatchingRepository {
         (proposal) =>
           proposal.businessProfileId === businessProfileId && proposal.sessionId === sessionId,
       )
+      .sort((a, b) => b.sentAt.localeCompare(a.sentAt))
+      .map(toPublicProposal);
+  }
+
+  async listProposalsByContractorId(contractorId: string): Promise<CollaborationProposal[]> {
+    return Array.from(this.proposalsById.values())
+      .filter((proposal) => proposal.contractorId === contractorId)
       .sort((a, b) => b.sentAt.localeCompare(a.sentAt))
       .map(toPublicProposal);
   }
@@ -294,6 +563,104 @@ export class InMemoryMatchingRepository implements MatchingRepository {
     this.proposalsById.set(proposalId, structuredClone(updated));
     return toPublicProposal(updated);
   }
+
+  async listMarketplaceOrders(): Promise<MarketplaceOrder[]> {
+    return Array.from(this.ordersById.values()).map((order) => structuredClone(order));
+  }
+
+  async findMarketplaceOrderById(orderId: string): Promise<MarketplaceOrder | null> {
+    const order = this.ordersById.get(orderId);
+    return order ? structuredClone(order) : null;
+  }
+
+  async findMarketplaceOrderBySessionId(sessionId: string): Promise<MarketplaceOrder | null> {
+    const order = Array.from(this.ordersById.values()).find((item) => item.sessionId === sessionId);
+    return order ? structuredClone(order) : null;
+  }
+
+  async saveMarketplaceOrder(order: MarketplaceOrder): Promise<MarketplaceOrder> {
+    this.ordersById.set(order.id, structuredClone(order));
+    return structuredClone(order);
+  }
+
+  async listOrderBids(): Promise<OrderBid[]> {
+    return Array.from(this.bidsById.values()).map((bid) => structuredClone(bid));
+  }
+
+  async listOrderBidsByOrderId(orderId: string): Promise<OrderBid[]> {
+    return Array.from(this.bidsById.values())
+      .filter((bid) => bid.orderId === orderId)
+      .map((bid) => structuredClone(bid));
+  }
+
+  async listOrderBidsBySessionId(sessionId: string): Promise<OrderBid[]> {
+    return Array.from(this.bidsById.values())
+      .filter((bid) => bid.sessionId === sessionId)
+      .map((bid) => structuredClone(bid));
+  }
+
+  async listOrderBidsByContractorId(contractorId: string): Promise<OrderBid[]> {
+    return Array.from(this.bidsById.values())
+      .filter((bid) => bid.contractorId === contractorId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((bid) => structuredClone(bid));
+  }
+
+  async findOrderBidById(bidId: string): Promise<OrderBid | null> {
+    const bid = this.bidsById.get(bidId);
+    return bid ? structuredClone(bid) : null;
+  }
+
+  async saveOrderBid(bid: OrderBid): Promise<OrderBid> {
+    this.bidsById.set(bid.id, structuredClone(bid));
+    return structuredClone(bid);
+  }
+
+  async listOrderThreads(): Promise<StoredOrderChatThread[]> {
+    return Array.from(this.threadsById.values()).map((thread) => structuredClone(thread));
+  }
+
+  async findOrderThreadById(threadId: string): Promise<StoredOrderChatThread | null> {
+    const thread = this.threadsById.get(threadId);
+    return thread ? structuredClone(thread) : null;
+  }
+
+  async findOrderThreadByBidId(bidId: string): Promise<StoredOrderChatThread | null> {
+    const thread = Array.from(this.threadsById.values()).find((item) => item.bidId === bidId);
+    return thread ? structuredClone(thread) : null;
+  }
+
+  async findOrderThreadByProposalId(proposalId: string): Promise<StoredOrderChatThread | null> {
+    const thread = Array.from(this.threadsById.values()).find(
+      (item) => item.proposalId === proposalId,
+    );
+    return thread ? structuredClone(thread) : null;
+  }
+
+  async saveOrderThread(thread: StoredOrderChatThread): Promise<StoredOrderChatThread> {
+    this.threadsById.set(thread.id, structuredClone(thread));
+    return structuredClone(thread);
+  }
+
+  async listExecutorProposalInbox(contractorId: string): Promise<ExecutorProposalInboxMetadata[]> {
+    return Array.from(this.inboxByProposalId.values())
+      .filter((item) => item.contractorId === contractorId)
+      .map((item) => structuredClone(item));
+  }
+
+  async findExecutorProposalInboxByProposalId(
+    proposalId: string,
+  ): Promise<ExecutorProposalInboxMetadata | null> {
+    const item = this.inboxByProposalId.get(proposalId);
+    return item ? structuredClone(item) : null;
+  }
+
+  async saveExecutorProposalInbox(
+    item: ExecutorProposalInboxMetadata,
+  ): Promise<ExecutorProposalInboxMetadata> {
+    this.inboxByProposalId.set(item.proposalId, structuredClone(item));
+    return structuredClone(item);
+  }
 }
 
 const inMemoryMatchingRepository = new InMemoryMatchingRepository();
@@ -314,3 +681,5 @@ export function getMatchingRepository(): MatchingRepository {
 export function resetMatchingRepository(): void {
   inMemoryMatchingRepository.reset();
 }
+
+export { toPublicThread };

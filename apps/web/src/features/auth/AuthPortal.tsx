@@ -6,17 +6,23 @@ import {
   type RegisterCustomerRequest,
   type RegisterExecutorRequest,
   type SendCustomerPhoneCodeResponse,
+  SendExecutorPhoneCodeRequestSchema,
   type UserRole,
+  VerifyExecutorPhoneCodeRequestSchema,
 } from '@app/shared';
 import { type FormEvent, useEffect, useId, useState } from 'react';
 import {
   useDemoAccounts,
+  useLoginCurator,
   useLoginCustomer,
   useLoginExecutor,
+  useLoginManager,
   useRegisterCustomer,
   useRegisterExecutor,
   useSendCustomerPhoneCode,
+  useSendExecutorPhoneCode,
   useVerifyCustomerPhoneCode,
+  useVerifyExecutorPhoneCode,
 } from './use-auth';
 
 export interface AuthPortalProps {
@@ -37,6 +43,8 @@ const EXPERIENCE_LEVEL_OPTIONS: ReadonlyArray<{ value: ExperienceLevel; label: s
 const ROLE_LABELS: Record<UserRole, string> = {
   customer: 'Заказчик',
   executor: 'Исполнитель',
+  manager: 'Менеджер верификации',
+  curator: 'Куратор безопасных сделок',
 };
 
 const INPUT_CLASS =
@@ -65,7 +73,9 @@ export function AuthPortal({
 }: AuthPortalProps) {
   const idPrefix = useId();
   const [role, setRole] = useState<UserRole>(initialRole);
-  const [mode, setMode] = useState<AuthMode>(initialMode);
+  const [selectedMode, setMode] = useState<AuthMode>(initialMode);
+  const canRegister = role === 'customer' || role === 'executor';
+  const mode = canRegister ? selectedMode : 'login';
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -108,22 +118,33 @@ export function AuthPortal({
   const [bio, setBio] = useState('');
 
   const demoAccountsQuery = useDemoAccounts();
-  const loginCustomerMutation = useLoginCustomer();
-  const loginExecutorMutation = useLoginExecutor();
+  const logins = {
+    customer: useLoginCustomer(),
+    executor: useLoginExecutor(),
+    manager: useLoginManager(),
+    curator: useLoginCurator(),
+  };
+  const sendOtp = useSendExecutorPhoneCode();
+  const verifyOtp = useVerifyExecutorPhoneCode();
   const registerCustomerMutation = useRegisterCustomer();
   const registerExecutorMutation = useRegisterExecutor();
   const sendCustomerPhoneCodeMutation = useSendCustomerPhoneCode();
   const verifyCustomerPhoneCodeMutation = useVerifyCustomerPhoneCode();
 
   const isSubmitting =
-    loginCustomerMutation.isPending ||
-    loginExecutorMutation.isPending ||
+    Object.values(logins).some((login) => login.isPending) ||
+    sendOtp.isPending ||
+    verifyOtp.isPending ||
     registerCustomerMutation.isPending ||
     registerExecutorMutation.isPending ||
     sendCustomerPhoneCodeMutation.isPending ||
     verifyCustomerPhoneCodeMutation.isPending;
 
   const handleRoleChange = (nextRole: UserRole) => {
+    if (role !== nextRole) {
+      sendOtp.reset();
+      verifyOtp.reset();
+    }
     setRole(nextRole);
     setErrorMessage(null);
   };
@@ -138,10 +159,7 @@ export function AuthPortal({
     const payload = { email: account.email, password: account.demoPassword };
 
     try {
-      const session =
-        account.role === 'customer'
-          ? await loginCustomerMutation.mutateAsync(payload)
-          : await loginExecutorMutation.mutateAsync(payload);
+      const session = await logins[account.role].mutateAsync(payload);
       onAuthenticated?.(session);
     } catch (error) {
       setErrorMessage(toErrorMessage(error));
@@ -159,10 +177,7 @@ export function AuthPortal({
     }
 
     try {
-      const session =
-        role === 'customer'
-          ? await loginCustomerMutation.mutateAsync({ email, password: loginPassword })
-          : await loginExecutorMutation.mutateAsync({ email, password: loginPassword });
+      const session = await logins[role].mutateAsync({ email, password: loginPassword });
       onAuthenticated?.(session);
     } catch (error) {
       setErrorMessage(toErrorMessage(error));
@@ -317,62 +332,52 @@ export function AuthPortal({
         <fieldset className="space-y-2">
           <legend className="text-xs font-medium text-slate-400">Роль</legend>
           <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              aria-pressed={role === 'customer'}
-              onClick={() => handleRoleChange('customer')}
-              className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-                role === 'customer'
-                  ? 'border-slate-500 bg-slate-800 text-slate-100'
-                  : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-              }`}
-            >
-              Заказчик (клиент)
-            </button>
-            <button
-              type="button"
-              aria-pressed={role === 'executor'}
-              onClick={() => handleRoleChange('executor')}
-              className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-                role === 'executor'
-                  ? 'border-slate-500 bg-slate-800 text-slate-100'
-                  : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-              }`}
-            >
-              Исполнитель
-            </button>
+            {(['customer', 'executor', 'manager', 'curator'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={role === option}
+                disabled={isSubmitting}
+                onClick={() => handleRoleChange(option)}
+                className="rounded-md border border-slate-700 px-2 py-2 text-xs text-slate-300 aria-pressed:bg-slate-800 aria-pressed:text-slate-100"
+              >
+                {option === 'customer' ? 'Заказчик (клиент)' : ROLE_LABELS[option]}
+              </button>
+            ))}
           </div>
         </fieldset>
 
-        <fieldset className="space-y-2">
-          <legend className="text-xs font-medium text-slate-400">Режим</legend>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              aria-pressed={mode === 'login'}
-              onClick={() => handleModeChange('login')}
-              className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-                mode === 'login'
-                  ? 'border-slate-500 bg-slate-800 text-slate-100'
-                  : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-              }`}
-            >
-              Вход
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === 'register'}
-              onClick={() => handleModeChange('register')}
-              className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-                mode === 'register'
-                  ? 'border-slate-500 bg-slate-800 text-slate-100'
-                  : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-              }`}
-            >
-              Регистрация
-            </button>
-          </div>
-        </fieldset>
+        {canRegister && (
+          <fieldset className="space-y-2">
+            <legend className="text-xs font-medium text-slate-400">Режим</legend>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={mode === 'login'}
+                onClick={() => handleModeChange('login')}
+                className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
+                  mode === 'login'
+                    ? 'border-slate-500 bg-slate-800 text-slate-100'
+                    : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                }`}
+              >
+                Вход
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'register'}
+                onClick={() => handleModeChange('register')}
+                className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
+                  mode === 'register'
+                    ? 'border-slate-500 bg-slate-800 text-slate-100'
+                    : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                }`}
+              >
+                Регистрация
+              </button>
+            </div>
+          </fieldset>
+        )}
       </div>
 
       {errorMessage && (
@@ -384,10 +389,22 @@ export function AuthPortal({
         </p>
       )}
 
+      {role === 'executor' && (
+        <ExecutorPhoneForm
+          send={sendOtp}
+          verify={verifyOtp}
+          pending={isSubmitting}
+          onAuthenticated={onAuthenticated}
+        />
+      )}
       {mode === 'login' && (
         <form onSubmit={handleLoginSubmit} className="space-y-4">
           <h2 className="text-base font-medium text-slate-100">
-            {role === 'customer' ? 'Вход для заказчика' : 'Вход для исполнителя'}
+            {role === 'customer'
+              ? 'Вход для заказчика'
+              : role === 'executor'
+                ? 'Вход для исполнителя'
+                : ROLE_LABELS[role]}
           </h2>
 
           <fieldset className="space-y-3">
@@ -429,7 +446,7 @@ export function AuthPortal({
             disabled={isSubmitting}
             className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {role === 'customer' ? 'Войти как заказчик' : 'Войти как исполнитель'}
+            Войти как {ROLE_LABELS[role].toLowerCase()}
           </button>
         </form>
       )}
@@ -858,5 +875,120 @@ export function AuthPortal({
         )}
       </section>
     </section>
+  );
+}
+
+function ExecutorPhoneForm({
+  send,
+  verify,
+  pending,
+  onAuthenticated,
+}: Pick<AuthPortalProps, 'onAuthenticated'> & {
+  send: ReturnType<typeof useSendExecutorPhoneCode>;
+  verify: ReturnType<typeof useVerifyExecutorPhoneCode>;
+  pending: boolean;
+}) {
+  const [error, setError] = useState('');
+  const sent = send.data;
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const identity = { fullName: data.get('fullName'), phone: data.get('phone') };
+    setError('');
+    if (!sent) {
+      const parsed = SendExecutorPhoneCodeRequestSchema.safeParse(identity);
+      if (!parsed.success) {
+        setError('Укажите ФИО и корректный номер телефона');
+        return;
+      }
+      send.mutate(parsed.data);
+      return;
+    }
+    const parsed = VerifyExecutorPhoneCodeRequestSchema.safeParse({
+      ...identity,
+      phone: sent.normalizedPhone,
+      code: data.get('code'),
+      personalDataConsent: data.has('consent'),
+      email: data.get('email') || undefined,
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? 'Проверьте данные');
+      return;
+    }
+    verify.mutate(parsed.data, { onSuccess: (session) => onAuthenticated?.(session) });
+  }
+  const message = error || send.error?.message || verify.error?.message;
+  return (
+    <form onSubmit={submit} className="space-y-3 border-b border-slate-800 pb-4">
+      <h2>Вход и регистрация по телефону</h2>
+      <label className={LABEL_CLASS}>
+        ФИО
+        <input
+          className={INPUT_CLASS}
+          name="fullName"
+          autoComplete="name"
+          required
+          minLength={2}
+          readOnly={!!sent || pending}
+        />
+      </label>
+      <label className={LABEL_CLASS}>
+        Номер телефона
+        <input
+          className={INPUT_CLASS}
+          name="phone"
+          type="tel"
+          autoComplete="tel"
+          required
+          readOnly={!!sent || pending}
+        />
+      </label>
+      {sent && (
+        <>
+          <p className="text-sm">
+            Код отправлен на {sent.normalizedPhone}. {sent.devCode && <>Демо-код: {sent.devCode}</>}
+          </p>
+          <label className={LABEL_CLASS}>
+            Код подтверждения
+            <input
+              name="code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              required
+              pattern="[0-9]{4,6}"
+              className={INPUT_CLASS}
+            />
+          </label>
+          <label className={LABEL_CLASS}>
+            Электронная почта (необязательно)
+            <input name="email" type="email" className={INPUT_CLASS} />
+          </label>
+          <label className="block text-sm">
+            <input name="consent" type="checkbox" required /> Согласен на обработку персональных
+            данных
+          </label>
+          <button
+            type="button"
+            disabled={pending}
+            className="mr-3 text-sm underline"
+            onClick={() => {
+              send.reset();
+              verify.reset();
+              setError('');
+            }}
+          >
+            Изменить данные или запросить новый код
+          </button>
+        </>
+      )}
+      {message && <p role="alert">{message}</p>}
+      <button
+        type="submit"
+        disabled={pending}
+        className="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm disabled:opacity-50"
+      >
+        {sent ? 'Подтвердить и войти' : 'Получить код'}
+      </button>
+    </form>
   );
 }

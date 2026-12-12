@@ -45,6 +45,22 @@ const demoAccountsFixture: DemoAccountsResponse = {
       headline: 'ML / LLM-инженер',
       organizationOrTrack: 'NLP и RAG-решения',
     },
+    {
+      role: 'manager',
+      email: 'manager@demo.platform.ru',
+      demoPassword: 'ManagerDemo2026!',
+      fullName: 'Елена Соколова',
+      headline: 'Менеджер верификации исполнителей',
+      organizationOrTrack: 'Юридическая и документальная проверка',
+    },
+    {
+      role: 'curator',
+      email: 'curator@demo.platform.ru',
+      demoPassword: 'CuratorDemo2026!',
+      fullName: 'Дмитрий Волков',
+      headline: 'Куратор безопасных сделок',
+      organizationOrTrack: 'Сопровождение безопасных сделок и метрик',
+    },
   ],
 };
 
@@ -167,7 +183,7 @@ describe('App customer onboarding, executor button & workspace integration', () 
     vi.restoreAllMocks();
   });
 
-  it('opens Customer Step 1 by default, supports the "Я исполнитель" button, and transitions to CustomerBusinessWorkspace on demo login', async () => {
+  it('opens Customer Step 1 by default, supports the "Получать заказы" CTA, and transitions to CustomerBusinessWorkspace on demo login', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
@@ -206,8 +222,8 @@ describe('App customer onboarding, executor button & workspace integration', () 
       screen.getByText('Хочу найти точки роста и возможности оптимизации бизнеса.'),
     ).toBeInTheDocument();
 
-    // Switch to Executor screen via the secondary button and return back
-    fireEvent.click(screen.getByRole('button', { name: 'Я исполнитель' }));
+    // Switch to Executor screen via the "Получать заказы" CTA and return back
+    fireEvent.click(screen.getByRole('button', { name: 'Получать заказы' }));
     expect(screen.getByRole('heading', { name: 'Вход для исполнителя' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '← К онбордингу заказчика' }));
@@ -236,5 +252,108 @@ describe('App customer onboarding, executor button & workspace integration', () 
         }),
       ).toBeInTheDocument();
     });
+  });
+
+  it('routes executor, manager, and curator demo logins to their dedicated schematic workspaces', async () => {
+    const executorSession: AuthSessionResponse = {
+      token: 'exec-jwt',
+      expiresAt: '2026-12-12T15:00:00.000Z',
+      user: {
+        id: '00000000-0000-4000-8000-000000000002',
+        role: 'executor',
+        email: 'executor@demo.platform.ru',
+        fullName: 'Мария Ковалёва',
+        isDemo: true,
+        createdAt: '2026-12-11T15:00:00.000Z',
+        executorProfile: {
+          specialization: 'ML / LLM-инженер',
+          experienceLevel: 'middle',
+          skills: ['Python', 'LLM / RAG'],
+          mentorReady: true,
+          bio: null,
+          verifiedCasesCount: 2,
+        },
+      },
+    };
+    const managerSession: AuthSessionResponse = {
+      token: 'mgr-jwt',
+      expiresAt: '2026-12-12T15:00:00.000Z',
+      user: {
+        id: '00000000-0000-4000-8000-000000000003',
+        role: 'manager',
+        email: 'manager@demo.platform.ru',
+        fullName: 'Елена Соколова',
+        isDemo: true,
+        createdAt: '2026-12-11T15:00:00.000Z',
+      },
+    };
+    const curatorSession: AuthSessionResponse = {
+      token: 'cur-jwt',
+      expiresAt: '2026-12-12T15:00:00.000Z',
+      user: {
+        id: '00000000-0000-4000-8000-000000000004',
+        role: 'curator',
+        email: 'curator@demo.platform.ru',
+        fullName: 'Дмитрий Волков',
+        isDemo: true,
+        createdAt: '2026-12-11T15:00:00.000Z',
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/system/health')) return jsonResponse(healthFixture);
+      if (url.endsWith('/api/v1/auth/demo-accounts')) return jsonResponse(demoAccountsFixture);
+      if (url.endsWith('/api/v1/auth/login/executor')) return jsonResponse(executorSession);
+      if (url.endsWith('/api/v1/auth/login/manager')) return jsonResponse(managerSession);
+      if (url.endsWith('/api/v1/auth/login/curator')) return jsonResponse(curatorSession);
+      if (url.includes('/api/v1/matching/marketplace/orders')) {
+        return jsonResponse({ orders: [], canSubmitBid: true, bidBlockedReason: null });
+      }
+      if (url.endsWith('/api/v1/contractor/manager/applications')) {
+        return jsonResponse({ items: [], recentDocumentAccessLog: [] });
+      }
+      if (url.endsWith('/api/v1/deals/curator/queue')) {
+        return jsonResponse({
+          deals: [],
+          openDisputesCount: 0,
+          pendingMetricsValidationCount: 0,
+          overdueDealsCount: 0,
+        });
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    const queryClient = createQueryClient(false);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    // 1. Executor workspace
+    fireEvent.click(screen.getByRole('button', { name: 'Получать заказы' }));
+    const demoButtons1 = await screen.findAllByRole('button', { name: 'Войти демо' });
+    fireEvent.click(demoButtons1[1] as HTMLElement);
+    expect(await screen.findByLabelText('Кабинет исполнителя')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Заказы' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Мои проекты' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Сообщения' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Профиль и портфолио' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Настройки' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
+
+    // 2. Manager workspace
+    fireEvent.click(await screen.findByRole('button', { name: 'Уже есть аккаунт? Войти' }));
+    const demoButtons2 = await screen.findAllByRole('button', { name: 'Войти демо' });
+    fireEvent.click(demoButtons2[2] as HTMLElement);
+    expect(await screen.findByLabelText('Кабинет менеджера верификации')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
+
+    // 3. Curator workspace
+    fireEvent.click(await screen.findByRole('button', { name: 'Уже есть аккаунт? Войти' }));
+    const demoButtons3 = await screen.findAllByRole('button', { name: 'Войти демо' });
+    fireEvent.click(demoButtons3[3] as HTMLElement);
+    expect(await screen.findByLabelText('Кабинет куратора безопасных сделок')).toBeInTheDocument();
   });
 });
