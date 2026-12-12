@@ -18,7 +18,7 @@ const manager = apiClient.api.v1.contractor.manager;
 const curator = apiClient.api.v1.deals.curator;
 
 const managerKey = (token: string) => ['staff-operations', 'manager', token] as const;
-const curatorKey = (token: string) => ['staff-operations', 'curator', token] as const;
+export const curatorKey = (token: string) => ['staff-operations', 'curator', token] as const;
 const auth = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
 
 async function readResponse<T>(response: Response): Promise<T> {
@@ -116,12 +116,16 @@ export function useCheckpoint(token: string, dealId: string) {
   return useMutation({
     mutationFn: async (data: FormData) => {
       const faultParty = text(data, 'faultParty');
+      const delayReasonCode = text(data, 'delayReasonCode');
+      const stageId = text(data, 'stageId');
       const resolutionOutcome = text(data, 'resolutionOutcome');
       const violationId = text(data, 'violationId');
       const violationSeverity = text(data, 'violationSeverity');
       const json = CuratorReviewDealCheckpointRequestSchema.parse({
         action: text(data, 'action'),
         ...(faultParty ? { faultParty } : {}),
+        ...(delayReasonCode ? { delayReasonCode } : {}),
+        ...(stageId ? { stageId } : {}),
         ...(resolutionOutcome ? { resolutionOutcome } : {}),
         ...(violationId ? { violationId } : {}),
         ...(violationSeverity ? { violationSeverity } : {}),

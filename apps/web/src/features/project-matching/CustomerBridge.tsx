@@ -21,6 +21,7 @@ import {
   TRANSACTIONAL_RELIABILITY_LABELS,
 } from '@app/shared';
 import { useState } from 'react';
+import { DealFlowPanel } from '@/features/deal-flow';
 import { FastTrackProjectModal } from '@/features/fast-track';
 import { Area, Check, Field, Form, Select } from './bridge-controls';
 import { BADGE, BUTTON, PANEL } from './ContractorProfile';
@@ -29,6 +30,7 @@ import {
   useUpdateMarketplaceLifecycle,
 } from './use-customer-collaboration';
 import {
+  dealsKey,
   useConfirmMetrics,
   useConfirmTerms,
   useCreateProjectDeal,
@@ -669,6 +671,15 @@ function DealCard({
           {reserve.error && <p role="alert">{reserve.error.message}</p>}
           {reserve.isSuccess && <p role="status">Оплата зарезервирована</p>}
         </div>
+      )}
+
+      {deal.format === 'safe_deal' && (deal.stages?.length ?? 0) > 0 && (
+        <DealFlowPanel
+          token={token}
+          deal={deal}
+          viewerRole="customer"
+          invalidateKeys={[dealsKey(token, sessionId)]}
+        />
       )}
 
       {canReview && (

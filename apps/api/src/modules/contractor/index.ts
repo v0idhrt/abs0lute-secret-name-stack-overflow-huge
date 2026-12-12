@@ -63,14 +63,25 @@ export interface RecordSafeDealPenaltyInput {
   justifiedClaimsDelta?: number;
   hasOpenDispute?: boolean;
   delayFaultParty?: 'executor' | 'customer' | 'mutual' | 'external_or_force_majeure' | 'unknown';
+  workAccepted?: boolean | null;
+  acceptanceApplicable?: boolean;
+  isCompletedSafeDeal?: boolean;
   violationDecision?: ContractorViolationRecord;
   revokeViolationId?: string;
+}
+
+export interface UpdateSafeDealCasePublicityInput {
+  contractorId: string;
+  safeDealId: string;
+  publicity: 'public_with_client' | 'public_anonymous' | 'private_hidden';
+  clientName: string | null;
 }
 
 export {
   recordSafeDealAcceptedOnContractor,
   recordSafeDealPenaltyOnContractor,
   recordSafeDealVerifiedMetricsOnContractor,
+  updateSafeDealCasePublicityOnContractor,
 } from './contractor.deals';
 export { resetContractorRepository } from './contractor.repository';
 export { contractorRoutes } from './contractor.routes';

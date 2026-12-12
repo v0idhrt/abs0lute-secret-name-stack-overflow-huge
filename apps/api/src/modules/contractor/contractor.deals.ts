@@ -16,6 +16,7 @@ import type {
   RecordSafeDealAcceptedInput,
   RecordSafeDealPenaltyInput,
   RecordSafeDealVerifiedMetricsInput,
+  UpdateSafeDealCasePublicityInput,
 } from './index';
 
 type DelayFaultParty = NonNullable<ObligationOutcomeRecord['delayFaultParty']>;
@@ -315,6 +316,9 @@ export async function recordSafeDealPenaltyOnContractor(
       Boolean(obligationUnitId) &&
       (input.hasOpenDispute !== undefined ||
         input.delayFaultParty !== undefined ||
+        input.workAccepted !== undefined ||
+        input.acceptanceApplicable !== undefined ||
+        input.isCompletedSafeDeal !== undefined ||
         (input.contractorFaultDelaysDelta ?? 0) > 0);
     if (obligationUnitId && shouldTouchObligation) {
       const now = new Date().toISOString();
@@ -338,9 +342,10 @@ export async function recordSafeDealPenaltyOnContractor(
       upsertObligation(profile, {
         obligationUnitId,
         dealIds,
-        isCompletedSafeDeal: existing?.isCompletedSafeDeal ?? false,
-        acceptanceApplicable: existing?.acceptanceApplicable ?? true,
-        workAccepted: existing?.workAccepted ?? null,
+        isCompletedSafeDeal: input.isCompletedSafeDeal ?? existing?.isCompletedSafeDeal ?? false,
+        acceptanceApplicable: input.acceptanceApplicable ?? existing?.acceptanceApplicable ?? true,
+        workAccepted:
+          input.workAccepted !== undefined ? input.workAccepted : (existing?.workAccepted ?? null),
         deadlineAssessmentApplicable:
           existing?.deadlineAssessmentApplicable ?? Boolean(mappedFault || contractorFault),
         onTimeByContractor,
@@ -351,7 +356,12 @@ export async function recordSafeDealPenaltyOnContractor(
         hasVerifiedMetrics: existing?.hasVerifiedMetrics ?? false,
         updatedAt: now,
       });
-      if (input.hasOpenDispute !== undefined || mappedFault || contractorFault)
+      if (
+        input.hasOpenDispute !== undefined ||
+        input.workAccepted !== undefined ||
+        mappedFault ||
+        contractorFault
+      )
         deadlineOutcomeRecorded = true;
     }
 
@@ -362,7 +372,9 @@ export async function recordSafeDealPenaltyOnContractor(
 
     if (input.revokeViolationId) {
       const now = new Date().toISOString();
-      const violation = profile.violations.find((item) => item.id === input.revokeViolationId);
+      const violation = profile.violations.find(
+        (item) => item.id === input.revokeViolationId && item.dealId === input.safeDealId,
+      );
       if (!violation)
         throw new AppError('VIOLATION_NOT_FOUND', 'Подтверждённое нарушение не найдено', 404);
       violation.severity = 'revoked';
@@ -395,4 +407,34 @@ export async function recordSafeDealPenaltyOnContractor(
       contractorId: input.contractorId,
       reason: 'Решение о нарушении отменено',
     });
+}
+
+export async function updateSafeDealCasePublicityOnContractor(
+  input: UpdateSafeDealCasePublicityInput,
+): Promise<{ caseId: string | null }> {
+  let updatedCaseId: string | null = null;
+  await getContractorRepository().edit(input.contractorId, (record) => {
+    const item = record.profile.cases.find((c) => c.safeDealBadge?.safeDealId === input.safeDealId);
+    if (!item) return;
+    updatedCaseId = item.id;
+    const hideClient = input.publicity !== 'public_with_client';
+    const isPrivate = input.publicity === 'private_hidden';
+    const currentSummary = item.publicDisclosureScope.allowedResultSummary;
+    item.isNda = hideClient;
+    item.clientName = input.publicity === 'public_with_client' ? input.clientName : null;
+    item.publicDisclosureScope = {
+      ...item.publicDisclosureScope,
+      hideClientName: hideClient,
+      hideProjectCost: isPrivate,
+      hideArchitectureDetails: isPrivate,
+      allowedResultSummary: isPrivate
+        ? 'Кейс скрыт заказчиком из публичного портфолио (факт сделки учтён в репутации).'
+        : currentSummary?.startsWith('Кейс скрыт заказчиком')
+          ? (item.resultDescription || item.solutionDescription).slice(0, 280)
+          : currentSummary,
+    };
+    item.updatedAt = new Date().toISOString();
+  });
+  recordDomainEvent('contractor', 'safe_deal_case_publicity', input.publicity);
+  return { caseId: updatedCaseId };
 }

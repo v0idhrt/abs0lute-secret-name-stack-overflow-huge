@@ -612,6 +612,9 @@ describe('Кабинет куратора безопасных сделок', ()
     fireEvent.change(within(delayForm).getByLabelText('Ответственная сторона'), {
       target: { value: 'contractor' },
     });
+    fireEvent.change(within(delayForm).getByLabelText('Причина просрочки'), {
+      target: { value: 'contractor_delay' },
+    });
     fireEvent.change(within(delayForm).getByLabelText(/Причина и комментарий/), {
       target: { value: 'Просрочка по вине исполнителя' },
     });
@@ -620,6 +623,7 @@ describe('Кабинет куратора безопасных сделок', ()
       expect(checkpoints).toContainEqual({
         action: 'record_delay_fault',
         faultParty: 'contractor',
+        delayReasonCode: 'contractor_delay',
         comment: 'Просрочка по вине исполнителя',
       }),
     );

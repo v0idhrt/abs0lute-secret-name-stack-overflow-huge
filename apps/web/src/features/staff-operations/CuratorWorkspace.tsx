@@ -3,6 +3,7 @@ import {
   type CuratorUser,
   DEAL_FORMAT_LABELS,
   DELAY_FAULT_PARTY_LABELS,
+  DELAY_REASON_CODE_LABELS,
   EXTERNAL_DEAL_STATUS_LABELS,
   METRIC_EVIDENCE_KIND_LABELS,
   METRIC_VALIDATION_STATUS_LABELS,
@@ -10,9 +11,15 @@ import {
   SAFE_DEAL_STATUS_LABELS,
 } from '@app/shared';
 import { useState } from 'react';
+import { CuratorFlow04DealPanel } from '@/features/deal-flow';
 import { AssociationExpertSupportPanel } from '@/features/expert-workspace';
 import { Area, BADGE, BUTTON, FIELD, Form, PANEL, QueryState, Select } from './ui';
-import { useCheckpoint, useCuratorQueue, useValidateMetrics } from './use-staff-operations';
+import {
+  curatorKey,
+  useCheckpoint,
+  useCuratorQueue,
+  useValidateMetrics,
+} from './use-staff-operations';
 
 const DATE = (value: string | null) => (value ? new Date(value).toLocaleString('ru-RU') : '—');
 const MONEY = (value: number | null) =>
@@ -140,6 +147,24 @@ function CheckpointForms({ token, deal }: { token: string; deal: ProjectDeal }) 
               label="Ответственная сторона"
               options={DELAY_FAULT_PARTY_LABELS}
             />
+            <Select
+              name="delayReasonCode"
+              label="Причина просрочки"
+              options={DELAY_REASON_CODE_LABELS}
+            />
+            {deal.stages && deal.stages.length > 0 && (
+              <label className="block">
+                Затронутый этап
+                <select name="stageId" className={FIELD} defaultValue="">
+                  <option value="">Вся сделка / активный этап</option>
+                  {deal.stages.map((stage) => (
+                    <option key={stage.id} value={stage.id}>
+                      Этап {stage.order}: {stage.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <Area
               name="comment"
               label="Причина и комментарий (обязательно)"
@@ -377,6 +402,10 @@ function DealCard({ token, deal }: { token: string; deal: ProjectDeal }) {
         </p>
       )}
 
+      {deal.format === 'safe_deal' && (deal.stages?.length ?? 0) > 0 && (
+        <CuratorFlow04DealPanel token={token} deal={deal} invalidateKeys={[curatorKey(token)]} />
+      )}
+
       <CheckpointForms token={token} deal={deal} />
       <MetricsValidation token={token} deal={deal} />
     </section>
@@ -402,7 +431,13 @@ export function CuratorWorkspace({
   onLogout: () => void;
 }) {
   const queue = useCuratorQueue(token);
-  const [view, setView] = useState<'primary' | 'association'>('primary');
+  const [view, setView] = useState<'primary' | 'attention' | 'association'>('primary');
+  const attentionDeals = (queue.data?.deals ?? []).filter(
+    (deal) =>
+      Boolean(deal.attentionFlags?.requiresCuratorAttention) ||
+      deal.disputes.some((d) => d.status !== 'resolved'),
+  );
+  const visibleDeals = view === 'attention' ? attentionDeals : (queue.data?.deals ?? []);
   return (
     <section
       aria-label="Кабинет куратора безопасных сделок"
@@ -433,6 +468,14 @@ export function CuratorWorkspace({
         <button
           type="button"
           className={BUTTON}
+          aria-pressed={view === 'attention'}
+          onClick={() => setView('attention')}
+        >
+          Требуют внимания ({queue.data?.attentionDealsCount ?? attentionDeals.length})
+        </button>
+        <button
+          type="button"
+          className={BUTTON}
           aria-pressed={view === 'association'}
           onClick={() => setView('association')}
         >
@@ -448,7 +491,11 @@ export function CuratorWorkspace({
 
           {queue.data && (
             <>
-              <section aria-label="Сводка куратора" className="grid gap-3 sm:grid-cols-3">
+              <section aria-label="Сводка куратора" className="grid gap-3 sm:grid-cols-4">
+                <Counter
+                  label="Требуют внимания"
+                  value={queue.data.attentionDealsCount ?? attentionDeals.length}
+                />
                 <Counter label="Открытые споры" value={queue.data.openDisputesCount} />
                 <Counter
                   label="Ожидают проверки метрик"
@@ -457,10 +504,21 @@ export function CuratorWorkspace({
                 <Counter label="Просроченные этапы" value={queue.data.overdueDealsCount} />
               </section>
 
-              <section aria-label="Сделки куратора" className="space-y-4">
-                <h4 className="font-medium">Безопасные сделки</h4>
-                {queue.data.deals.length === 0 && <p>Активных сделок для сопровождения нет.</p>}
-                {queue.data.deals.map((deal) => (
+              <section
+                aria-label={view === 'attention' ? 'Требуют внимания куратора' : 'Сделки куратора'}
+                className="space-y-4"
+              >
+                <h4 className="font-medium">
+                  {view === 'attention' ? 'Требуют внимания' : 'Безопасные сделки'}
+                </h4>
+                {visibleDeals.length === 0 && (
+                  <p>
+                    {view === 'attention'
+                      ? 'Сделок, требующих срочного внимания куратора, нет.'
+                      : 'Активных сделок для сопровождения нет.'}
+                  </p>
+                )}
+                {visibleDeals.map((deal) => (
                   <DealCard key={deal.id} token={token} deal={deal} />
                 ))}
               </section>

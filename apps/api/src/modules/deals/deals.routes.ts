@@ -3,22 +3,48 @@ import { getCurrentUserFromHeader } from '@api/modules/auth';
 import {
   ApiErrorSchema,
   ConfirmDealTermsRequestSchema,
+  ConfirmFinancialOperationRequestSchema,
   CounterpartyConfirmMetricsRequestSchema,
   CreateProjectDealRequestSchema,
   CuratorReviewDealCheckpointRequestSchema,
+  CuratorUnilateralAcceptanceRequestSchema,
   CuratorValidateMetricsRequestSchema,
   CuratorWorkspaceResponseSchema,
   CustomerReviewDeliveryRequestSchema,
   DeliverDealWorkRequestSchema,
+  DeliverStageRequestSchema,
+  FundDealStageRequestSchema,
   ListCooperationHistoryResponseSchema,
   ListProjectDealsResponseSchema,
+  OpenDealDisputeRequestSchema,
   ProjectDealSchema,
+  ProposeDealTerminationRequestSchema,
   ProposeSafeDealOfferRevisionRequestSchema,
+  ProposeTermsChangeRequestSchema,
   RequestDeadlineChangeRequestSchema,
   ReserveSafeDealPaymentRequestSchema,
+  RespondDealTerminationRequestSchema,
+  RespondTermsChangeRequestSchema,
+  ReviewStageDeliveryRequestSchema,
   SubmitEfficiencyMetricsRequestSchema,
+  UpdateCasePublicityRequestSchema,
+  UpdateDealDisputeRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
+import {
+  confirmFinancialOperation,
+  curatorUnilateralAcceptance,
+  deliverDealStage,
+  fundDealStage,
+  openDealDispute,
+  proposeDealTermination,
+  proposeDealTermsChange,
+  respondDealTermination,
+  respondDealTermsChange,
+  reviewDealStageDelivery,
+  updateDealCasePublicity,
+  updateDealDispute,
+} from './deals.flow04';
 import {
   confirmDealTerms,
   confirmEfficiencyMetrics,
@@ -38,6 +64,31 @@ import {
 
 const DealIdParamSchema = z.object({
   dealId: z.string().min(1),
+});
+
+const DealStageParamSchema = z.object({
+  dealId: z.string().min(1),
+  stageId: z.string().min(1),
+});
+
+const DealTermsChangeParamSchema = z.object({
+  dealId: z.string().min(1),
+  changeId: z.string().min(1),
+});
+
+const DealDisputeParamSchema = z.object({
+  dealId: z.string().min(1),
+  disputeId: z.string().min(1),
+});
+
+const DealTerminationParamSchema = z.object({
+  dealId: z.string().min(1),
+  terminationId: z.string().min(1),
+});
+
+const DealFinancialOpParamSchema = z.object({
+  dealId: z.string().min(1),
+  operationId: z.string().min(1),
 });
 
 const ListDealsQuerySchema = z.object({
@@ -377,6 +428,314 @@ const curatorValidateMetricsRoute = createRoute({
   },
 });
 
+const deliverStageRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/stages/{stageId}/deliver',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Executor hands over a stage for acceptance with criteria checklist and artifacts',
+  request: {
+    params: DealStageParamSchema,
+    body: {
+      content: { 'application/json': { schema: DeliverStageRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal with stage moved to under_acceptance and versioned submission',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const reviewStageRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/stages/{stageId}/review',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Customer accepts stage, returns for rework (auto-escalates at 2nd iteration), requests curator help, or opens dispute',
+  request: {
+    params: DealStageParamSchema,
+    body: {
+      content: { 'application/json': { schema: ReviewStageDeliveryRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated deal after stage review',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const fundStageRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/stages/{stageId}/fund',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Customer reserves payment for a stage and starts its schedule when prior stages are accepted',
+  request: {
+    params: DealStageParamSchema,
+    body: {
+      content: { 'application/json': { schema: FundDealStageRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal with funded stage',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const proposeTermsChangeRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/terms-changes',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Propose a unified terms change (previous terms stay active until fully agreed)',
+  request: {
+    params: DealIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: ProposeTermsChangeRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Deal with pending terms change request',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const respondTermsChangeRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/terms-changes/{changeId}/respond',
+  tags: ['Deals'],
+  summary: 'FLOW 04: Curator or party confirms/rejects terms change or confirms additional reserve',
+  request: {
+    params: DealTermsChangeParamSchema,
+    body: {
+      content: { 'application/json': { schema: RespondTermsChangeRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal after terms change response',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const openDisputeRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/disputes',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Either side opens a dispute; pauses disputed payout while preserving prior accepted stages',
+  request: {
+    params: DealIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: OpenDealDisputeRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Deal with open dispute',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const updateDisputeRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/disputes/{disputeId}/action',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Curator reviews, involves expert, proposes agreement, resolves by regulation, or party confirms agreement',
+  request: {
+    params: DealDisputeParamSchema,
+    body: {
+      content: { 'application/json': { schema: UpdateDealDisputeRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal after dispute lifecycle action',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const proposeTerminationRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/terminations',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Propose deal termination by mutual consent or via dispute with financial split',
+  request: {
+    params: DealIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: ProposeDealTerminationRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Deal with termination request',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const respondTerminationRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/terminations/{terminationId}/respond',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Counterparty confirms/rejects termination or curator finalizes settlement and IP transfer terms',
+  request: {
+    params: DealTerminationParamSchema,
+    body: {
+      content: { 'application/json': { schema: RespondDealTerminationRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal after termination response',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const confirmFinancialOpRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/financial-operations/{operationId}/confirm',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Confirm or fail a financial operation by payment partner (demo) and finalize deal closure when settled',
+  request: {
+    params: DealFinancialOpParamSchema,
+    body: {
+      content: { 'application/json': { schema: ConfirmFinancialOperationRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal after payment partner confirmation',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const unilateralAcceptanceRoute = createRoute({
+  method: 'post',
+  path: '/curator/deals/{dealId}/stages/{stageId}/unilateral-acceptance',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Curator regulated unilateral acceptance after customer acceptance timeout (MVP demo)',
+  request: {
+    params: DealStageParamSchema,
+    body: {
+      content: { 'application/json': { schema: CuratorUnilateralAcceptanceRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal after regulated unilateral acceptance',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const updateCasePublicityRoute = createRoute({
+  method: 'post',
+  path: '/{dealId}/case-publicity',
+  tags: ['Deals'],
+  summary:
+    'FLOW 04: Customer sets publicity control for the auto-created commercial portfolio case draft',
+  request: {
+    params: DealIdParamSchema,
+    body: {
+      content: { 'application/json': { schema: UpdateCasePublicityRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Deal with updated case publicity control',
+      content: { 'application/json': { schema: ProjectDealSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
 export const dealsRoutes = new OpenAPIHono({
   defaultHook: (result, c) => {
     if (result.success) {
@@ -489,5 +848,77 @@ export const dealsRoutes = new OpenAPIHono({
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     const { dealId } = c.req.valid('param');
     const result = await curatorValidateMetrics(user, dealId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(deliverStageRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, stageId } = c.req.valid('param');
+    const result = await deliverDealStage(user, dealId, stageId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(reviewStageRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, stageId } = c.req.valid('param');
+    const result = await reviewDealStageDelivery(user, dealId, stageId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(fundStageRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, stageId } = c.req.valid('param');
+    const result = await fundDealStage(user, dealId, stageId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(proposeTermsChangeRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId } = c.req.valid('param');
+    const result = await proposeDealTermsChange(user, dealId, c.req.valid('json'));
+    return c.json(result, 201);
+  })
+  .openapi(respondTermsChangeRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, changeId } = c.req.valid('param');
+    const result = await respondDealTermsChange(user, dealId, changeId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(openDisputeRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId } = c.req.valid('param');
+    const result = await openDealDispute(user, dealId, c.req.valid('json'));
+    return c.json(result, 201);
+  })
+  .openapi(updateDisputeRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, disputeId } = c.req.valid('param');
+    const result = await updateDealDispute(user, dealId, disputeId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(proposeTerminationRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId } = c.req.valid('param');
+    const result = await proposeDealTermination(user, dealId, c.req.valid('json'));
+    return c.json(result, 201);
+  })
+  .openapi(respondTerminationRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, terminationId } = c.req.valid('param');
+    const result = await respondDealTermination(user, dealId, terminationId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(confirmFinancialOpRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, operationId } = c.req.valid('param');
+    const result = await confirmFinancialOperation(user, dealId, operationId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(unilateralAcceptanceRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId, stageId } = c.req.valid('param');
+    const result = await curatorUnilateralAcceptance(user, dealId, stageId, c.req.valid('json'));
+    return c.json(result, 200);
+  })
+  .openapi(updateCasePublicityRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const { dealId } = c.req.valid('param');
+    const result = await updateDealCasePublicity(user, dealId, c.req.valid('json'));
     return c.json(result, 200);
   });

@@ -319,11 +319,32 @@ export const DELAY_FAULT_PARTY_LABELS: Record<DelayFaultParty, string> = {
   unknown: 'Ответственность сторон не установлена (без автоматического штрафа)',
 };
 
+export const DelayReasonCodeSchema = z.enum([
+  'contractor_delay',
+  'customer_delay',
+  'agreed_scope_change',
+  'funding_missing',
+  'external_circumstances',
+  'other',
+]);
+export type DelayReasonCode = z.infer<typeof DelayReasonCodeSchema>;
+
+export const DELAY_REASON_CODE_LABELS: Record<DelayReasonCode, string> = {
+  contractor_delay: 'Задержка исполнителя',
+  customer_delay: 'Задержка заказчика',
+  agreed_scope_change: 'Согласованное изменение требований',
+  funding_missing: 'Отсутствие финансирования',
+  external_circumstances: 'Внешние обстоятельства',
+  other: 'Другое',
+};
+
 export const DeadlineChangeRecordSchema = z.object({
   id: z.string(),
   previousDeadlineAt: z.string(),
   newDeadlineAt: z.string(),
   reason: z.string(),
+  delayReasonCode: DelayReasonCodeSchema.optional(),
+  stageId: z.string().nullable().optional(),
   faultParty: DelayFaultPartySchema,
   requestedByRole: z.enum(['customer', 'executor', 'curator']),
   customerConfirmed: z.boolean(),
@@ -333,19 +354,463 @@ export const DeadlineChangeRecordSchema = z.object({
 });
 export type DeadlineChangeRecord = z.infer<typeof DeadlineChangeRecordSchema>;
 
+/**
+ * FLOW 04: Stage, Dispute, Outcome, Financial Operation, Terms Change, Delay,
+ * Termination, Closure, and Reputation Transfer contracts.
+ */
+export const DealStageStatusSchema = z.enum([
+  'awaiting_start',
+  'in_progress',
+  'under_acceptance',
+  'in_rework',
+  'accepted',
+  'partially_accepted',
+  'suspended',
+  'cancelled',
+]);
+export type DealStageStatus = z.infer<typeof DealStageStatusSchema>;
+
+export const DEAL_STAGE_STATUS_LABELS: Record<DealStageStatus, string> = {
+  awaiting_start: 'Ожидает начала',
+  in_progress: 'В работе',
+  under_acceptance: 'На приёмке',
+  in_rework: 'На доработке',
+  accepted: 'Принят',
+  partially_accepted: 'Принят частично',
+  suspended: 'Приостановлен',
+  cancelled: 'Отменён',
+};
+
+export const StageFundingStatusSchema = z.enum([
+  'unfunded',
+  'reserved',
+  'payout_processing',
+  'paid_out',
+  'refunded',
+]);
+export type StageFundingStatus = z.infer<typeof StageFundingStatusSchema>;
+
+export const STAGE_FUNDING_STATUS_LABELS: Record<StageFundingStatus, string> = {
+  unfunded: 'Ожидает резервирования оплаты',
+  reserved: 'Оплата зарезервирована',
+  payout_processing: 'Перечисление в обработке',
+  paid_out: 'Оплата перечислена исполнителю',
+  refunded: 'Средства возвращены заказчику',
+};
+
+export const AcceptanceCriterionVerdictSchema = z.enum([
+  'fulfilled',
+  'not_fulfilled',
+  'cannot_verify',
+]);
+export type AcceptanceCriterionVerdict = z.infer<typeof AcceptanceCriterionVerdictSchema>;
+
+export const ACCEPTANCE_CRITERION_VERDICT_LABELS: Record<AcceptanceCriterionVerdict, string> = {
+  fulfilled: 'Выполнен',
+  not_fulfilled: 'Не выполнен',
+  cannot_verify: 'Не могу самостоятельно проверить',
+};
+
+export const TermsChangeReasonSchema = z.enum([
+  'scope_clarification',
+  'new_requirements',
+  'technical_constraints',
+  'schedule_shift',
+  'budget_adjustment',
+  'criteria_adjustment',
+  'other',
+]);
+export type TermsChangeReason = z.infer<typeof TermsChangeReasonSchema>;
+
+export const TERMS_CHANGE_REASON_LABELS: Record<TermsChangeReason, string> = {
+  scope_clarification: 'Уточнение объёма работ',
+  new_requirements: 'Новые требования заказчика',
+  technical_constraints: 'Выявленные технические ограничения',
+  schedule_shift: 'Сдвиг сроков',
+  budget_adjustment: 'Корректировка бюджета',
+  criteria_adjustment: 'Изменение критериев приёмки',
+  other: 'Другое',
+};
+
+export const DisputeCategorySchema = z.enum([
+  'tz_mismatch',
+  'deadline_breach',
+  'unjustified_acceptance_refusal',
+  'obligation_breach',
+  'unagreed_scope_change',
+  'termination_cooperation',
+  'financial_disagreement',
+  'other',
+]);
+export type DisputeCategory = z.infer<typeof DisputeCategorySchema>;
+
+export const DISPUTE_CATEGORY_LABELS: Record<DisputeCategory, string> = {
+  tz_mismatch: 'Несоответствие результата ТЗ',
+  deadline_breach: 'Нарушение сроков',
+  unjustified_acceptance_refusal: 'Необоснованный отказ или задержка приёмки',
+  obligation_breach: 'Невыполнение обязательств',
+  unagreed_scope_change: 'Изменение требований без согласования',
+  termination_cooperation: 'Прекращение сотрудничества',
+  financial_disagreement: 'Финансовые разногласия',
+  other: 'Другое',
+};
+
+export const DealDisputeStatusSchema = z.enum([
+  'open',
+  'under_review',
+  'awaiting_agreement',
+  'resolved',
+]);
+export type DealDisputeStatus = z.infer<typeof DealDisputeStatusSchema>;
+
+export const DEAL_DISPUTE_STATUS_LABELS: Record<DealDisputeStatus, string> = {
+  open: 'Открыт',
+  under_review: 'На рассмотрении',
+  awaiting_agreement: 'Ожидает согласования решения',
+  resolved: 'Разрешён',
+};
+
+export const DisputeResolutionTypeSchema = z.enum([
+  'continue_work',
+  'rework',
+  'change_terms',
+  'full_acceptance_and_payout',
+  'partial_acceptance_and_payout',
+  'full_or_partial_refund',
+  'terminate_cooperation',
+]);
+export type DisputeResolutionType = z.infer<typeof DisputeResolutionTypeSchema>;
+
+export const DISPUTE_RESOLUTION_TYPE_LABELS: Record<DisputeResolutionType, string> = {
+  continue_work: 'Продолжение работ',
+  rework: 'Доработка',
+  change_terms: 'Изменение условий',
+  full_acceptance_and_payout: 'Полная приёмка и оплата',
+  partial_acceptance_and_payout: 'Частичная приёмка и оплата',
+  full_or_partial_refund: 'Полный или частичный возврат средств',
+  terminate_cooperation: 'Прекращение сотрудничества',
+};
+
+export const DealOutcomeStatusSchema = z.enum(['completed', 'partially_completed', 'terminated']);
+export type DealOutcomeStatus = z.infer<typeof DealOutcomeStatusSchema>;
+
+export const DEAL_OUTCOME_STATUS_LABELS: Record<DealOutcomeStatus, string> = {
+  completed: 'Завершена',
+  partially_completed: 'Завершена частично',
+  terminated: 'Прекращена',
+};
+
+export const FinancialOperationTypeSchema = z.enum([
+  'reserve',
+  'full_payout',
+  'partial_payout',
+  'full_refund',
+  'partial_refund',
+]);
+export type FinancialOperationType = z.infer<typeof FinancialOperationTypeSchema>;
+
+export const FINANCIAL_OPERATION_TYPE_LABELS: Record<FinancialOperationType, string> = {
+  reserve: 'Резервирование средств',
+  full_payout: 'Полное перечисление исполнителю',
+  partial_payout: 'Частичное перечисление исполнителю',
+  full_refund: 'Полный возврат заказчику',
+  partial_refund: 'Частичный возврат заказчику',
+};
+
+export const FinancialOperationStatusSchema = z.enum([
+  'pending',
+  'processing',
+  'completed',
+  'failed',
+]);
+export type FinancialOperationStatus = z.infer<typeof FinancialOperationStatusSchema>;
+
+export const FINANCIAL_OPERATION_STATUS_LABELS: Record<FinancialOperationStatus, string> = {
+  pending: 'Ожидается',
+  processing: 'Обрабатывается',
+  completed: 'Выполнена',
+  failed: 'Ошибка',
+};
+
+export const TerminationScenarioSchema = z.enum(['mutual_consent', 'via_dispute']);
+export type TerminationScenario = z.infer<typeof TerminationScenarioSchema>;
+
+export const TERMINATION_SCENARIO_LABELS: Record<TerminationScenario, string> = {
+  mutual_consent: 'По взаимному согласию',
+  via_dispute: 'Через процедуру разрешения спора',
+};
+
+export const CasePublicityControlSchema = z.enum([
+  'draft_awaiting_customer_control',
+  'public_with_client',
+  'public_anonymous',
+  'private_hidden',
+]);
+export type CasePublicityControl = z.infer<typeof CasePublicityControlSchema>;
+
+export const CASE_PUBLICITY_CONTROL_LABELS: Record<CasePublicityControl, string> = {
+  draft_awaiting_customer_control: 'Черновик (ожидает решения заказчика о публичности)',
+  public_with_client: 'Публичный кейс с указанием заказчика',
+  public_anonymous: 'Публичный кейс без раскрытия заказчика (NDA)',
+  private_hidden: 'Скрыт заказчиком из публичного портфолио',
+};
+
+export const ReputationAcceptanceOutcomeSchema = z.enum([
+  'full',
+  'partial',
+  'rejected',
+  'cancelled',
+]);
+export type ReputationAcceptanceOutcome = z.infer<typeof ReputationAcceptanceOutcomeSchema>;
+
+export const ReputationDelayResponsibilitySchema = z.enum([
+  'executor',
+  'customer',
+  'both',
+  'none',
+  'undetermined',
+]);
+export type ReputationDelayResponsibility = z.infer<typeof ReputationDelayResponsibilitySchema>;
+
+export const ReputationObligationBreachSchema = z.enum([
+  'confirmed',
+  'not_confirmed',
+  'under_review',
+]);
+export type ReputationObligationBreach = z.infer<typeof ReputationObligationBreachSchema>;
+
+export const DealAcceptanceCriterionSchema = z.object({
+  id: z.string(),
+  title: z.string().min(2).max(300),
+  description: z.string().max(600).nullable().optional(),
+  required: z.boolean().default(true),
+});
+export type DealAcceptanceCriterion = z.infer<typeof DealAcceptanceCriterionSchema>;
+
+export const DealArtifactReferenceSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['file', 'link']),
+  title: z.string().min(1).max(200),
+  urlOrReference: z.string().min(1).max(1000),
+});
+export type DealArtifactReference = z.infer<typeof DealArtifactReferenceSchema>;
+
+export const DealStageSubmissionSchema = z.object({
+  version: z.number().int().positive(),
+  submittedAt: z.string(),
+  description: z.string().min(4).max(3000),
+  fulfilledCriteriaIds: z.array(z.string()),
+  artifacts: z.array(DealArtifactReferenceSchema),
+  usageInstructions: z.string().max(3000).nullable(),
+  acceptanceDueAt: z.string(),
+});
+export type DealStageSubmission = z.infer<typeof DealStageSubmissionSchema>;
+
+export const DealReworkRequestSchema = z.object({
+  id: z.string(),
+  iteration: z.number().int().positive(),
+  reviewScope: z.enum(['initial_unified', 'recheck_fixes_regressions_hidden']),
+  unfulfilledCriteriaIds: z.array(z.string()),
+  remarks: z.string().min(2).max(3000),
+  evidence: z.array(DealArtifactReferenceSchema),
+  proposedFixDeadlineAt: z.string().nullable(),
+  isFreeWithinAgreedTz: z.boolean(),
+  escalatedToCurator: z.boolean(),
+  createdAt: z.string(),
+});
+export type DealReworkRequest = z.infer<typeof DealReworkRequestSchema>;
+
+export const DealStageSchema = z.object({
+  id: z.string(),
+  order: z.number().int().positive(),
+  title: z.string().min(2).max(160),
+  deliverable: z.string().min(2).max(500),
+  dueDays: z.number().int().positive(),
+  amountRub: z.number().int().nonnegative(),
+  status: DealStageStatusSchema,
+  fundingStatus: StageFundingStatusSchema,
+  acceptanceCriteria: z.array(DealAcceptanceCriterionSchema),
+  startedAt: z.string().nullable(),
+  initialDeadlineAt: z.string().nullable(),
+  currentDeadlineAt: z.string().nullable(),
+  actualCompletedAt: z.string().nullable(),
+  delayReason: DelayReasonCodeSchema.nullable(),
+  delayFaultParty: DelayFaultPartySchema.nullable(),
+  currentSubmissionVersion: z.number().int().nonnegative(),
+  submissions: z.array(DealStageSubmissionSchema),
+  reworkRequests: z.array(DealReworkRequestSchema),
+  reworkIterationsCount: z.number().int().nonnegative(),
+  escalatedToCurator: z.boolean(),
+  latestCriteriaVerdicts: z.record(z.string(), AcceptanceCriterionVerdictSchema),
+  acceptanceDueAt: z.string().nullable(),
+  isOverdue: z.boolean(),
+  isAcceptanceOverdue: z.boolean(),
+  hasActiveDispute: z.boolean(),
+  curatorHelpRequested: z.boolean(),
+  curatorHelpNote: z.string().nullable(),
+  unilateralAcceptanceNote: z.string().nullable(),
+  usageInstructionsRequired: z.boolean().optional(),
+});
+export type DealStage = z.infer<typeof DealStageSchema>;
+
+export const DealTermsChangeRequestSchema = z.object({
+  id: z.string(),
+  version: z.number().int().positive(),
+  proposedByRole: z.enum(['customer', 'executor']),
+  reasonCategory: TermsChangeReasonSchema,
+  customReason: z.string().nullable(),
+  description: z.string(),
+  affectedStageIds: z.array(z.string()),
+  previousCostRub: z.number().int().nonnegative(),
+  newCostRub: z.number().int().nonnegative(),
+  costDeltaRub: z.number().int(),
+  previousTimelineDays: z.number().int().positive(),
+  newTimelineDays: z.number().int().positive(),
+  timelineDeltaDays: z.number().int(),
+  updatedAcceptanceCriteria: z.string().nullable(),
+  additionalReserveRequiredRub: z.number().int().nonnegative(),
+  additionalReserveConfirmedAt: z.string().nullable(),
+  curatorReviewed: z.boolean(),
+  curatorApproved: z.boolean(),
+  curatorComment: z.string().nullable(),
+  customerConfirmed: z.boolean(),
+  contractorConfirmed: z.boolean(),
+  status: z.enum([
+    'pending_curator',
+    'awaiting_parties',
+    'awaiting_additional_reserve',
+    'applied',
+    'rejected',
+  ]),
+  createdAt: z.string(),
+  appliedAt: z.string().nullable(),
+});
+export type DealTermsChangeRequest = z.infer<typeof DealTermsChangeRequestSchema>;
+
 export const DealDisputeRecordSchema = z.object({
   id: z.string(),
   openedByRole: z.enum(['customer', 'executor']),
   reason: z.string(),
   evidenceSummary: z.string(),
-  status: z.enum(['open', 'resolved']),
+  status: DealDisputeStatusSchema,
   faultParty: DelayFaultPartySchema.nullable(),
   curatorDecision: z.string().nullable(),
   resolvedByCuratorName: z.string().nullable(),
   openedAt: z.string(),
   resolvedAt: z.string().nullable(),
+  category: DisputeCategorySchema.optional(),
+  stageId: z.string().nullable().optional(),
+  relatedCriteriaIds: z.array(z.string()).optional(),
+  relatedTermsNote: z.string().nullable().optional(),
+  evidence: z.array(DealArtifactReferenceSchema).optional(),
+  desiredResolution: z.string().nullable().optional(),
+  disputedAmountRub: z.number().int().nonnegative().optional(),
+  payoutSuspended: z.boolean().optional(),
+  priorAcceptedStagesPreserved: z.boolean().optional(),
+  resolutionType: DisputeResolutionTypeSchema.nullable().optional(),
+  resolutionBasis: z.enum(['mutual_agreement', 'association_regulation']).nullable().optional(),
+  regulationBasisNote: z.string().nullable().optional(),
+  proposedResolutionSummary: z.string().nullable().optional(),
+  proposedPayoutToContractorRub: z.number().int().nonnegative().nullable().optional(),
+  proposedRefundToCustomerRub: z.number().int().nonnegative().nullable().optional(),
+  customerAgreed: z.boolean().optional(),
+  contractorAgreed: z.boolean().optional(),
+  expertInvolved: z.boolean().optional(),
+  expertNote: z.string().nullable().optional(),
 });
 export type DealDisputeRecord = z.infer<typeof DealDisputeRecordSchema>;
+
+export const DealTerminationRecordSchema = z.object({
+  id: z.string(),
+  scenario: TerminationScenarioSchema,
+  initiatedByRole: z.enum(['customer', 'executor', 'curator']),
+  reason: z.string(),
+  description: z.string(),
+  completedWorkSummary: z.string(),
+  proposedPayoutToContractorRub: z.number().int().nonnegative(),
+  proposedRefundToCustomerRub: z.number().int().nonnegative(),
+  evidence: z.array(DealArtifactReferenceSchema),
+  customerConfirmed: z.boolean(),
+  contractorConfirmed: z.boolean(),
+  curatorApproved: z.boolean(),
+  status: z.enum(['awaiting_counterparty', 'awaiting_curator', 'finalized', 'rejected']),
+  acceptedDeliverablesSummary: z.string().nullable(),
+  finalPayoutToContractorRub: z.number().int().nonnegative().nullable(),
+  finalRefundToCustomerRub: z.number().int().nonnegative().nullable(),
+  ipTransferTermsNote: z.string().nullable(),
+  curatorComment: z.string().nullable(),
+  createdAt: z.string(),
+  finalizedAt: z.string().nullable(),
+});
+export type DealTerminationRecord = z.infer<typeof DealTerminationRecordSchema>;
+
+export const DealFinancialOperationSchema = z.object({
+  id: z.string(),
+  type: FinancialOperationTypeSchema,
+  status: FinancialOperationStatusSchema,
+  stageId: z.string().nullable(),
+  amountRub: z.number().int().nonnegative(),
+  commissionNote: z.string(),
+  isDemoOperation: z.boolean(),
+  initiatedByRole: z.enum(['customer', 'executor', 'curator', 'system']),
+  partnerReference: z.string().nullable(),
+  failureReason: z.string().nullable(),
+  createdAt: z.string(),
+  partnerConfirmedAt: z.string().nullable(),
+});
+export type DealFinancialOperation = z.infer<typeof DealFinancialOperationSchema>;
+
+export const DealClosureSummarySchema = z.object({
+  outcome: DealOutcomeStatusSchema,
+  closedAt: z.string(),
+  plannedCostRub: z.number().int().nonnegative(),
+  actualCostRub: z.number().int().nonnegative(),
+  plannedTimelineDays: z.number().int().positive(),
+  actualTimelineDays: z.number().int().positive(),
+  acceptedResultsSummary: z.string(),
+  completedStagesCount: z.number().int().nonnegative(),
+  totalStagesCount: z.number().int().nonnegative(),
+  confirmedViolationsCount: z.number().int().nonnegative(),
+  delayReasons: z.array(DelayReasonCodeSchema),
+  terminationReason: z.string().nullable(),
+  totalPaidToContractorRub: z.number().int().nonnegative(),
+  totalRefundedToCustomerRub: z.number().int().nonnegative(),
+  finalFinancialState: z.string(),
+  portfolioCaseDraftId: z.string().nullable(),
+  casePublicityControl: CasePublicityControlSchema,
+  casePublicityUpdatedAt: z.string().nullable(),
+  transitionedToEfficiencyEvaluation: z.boolean(),
+  payoutIndependentOfMetrics: z.boolean(),
+});
+export type DealClosureSummary = z.infer<typeof DealClosureSummarySchema>;
+
+export const DealAttentionFlagsSchema = z.object({
+  requiresCuratorAttention: z.boolean(),
+  reasons: z.array(z.string()),
+  isOverdue: z.boolean(),
+  isAcceptanceOverdue: z.boolean(),
+  hasActiveDispute: z.boolean(),
+  hasReworkEscalation: z.boolean(),
+  hasCuratorHelpRequest: z.boolean(),
+  hasUnderfundedNextStage: z.boolean(),
+  hasPendingTermsChange: z.boolean(),
+  hasPendingTermination: z.boolean(),
+});
+export type DealAttentionFlags = z.infer<typeof DealAttentionFlagsSchema>;
+
+export const DealReputationTransferSchema = z.object({
+  countsInReputation: z.boolean(),
+  acceptanceOutcome: ReputationAcceptanceOutcomeSchema.nullable(),
+  delayResponsibility: ReputationDelayResponsibilitySchema,
+  obligationBreachStatus: ReputationObligationBreachSchema,
+  plannedTimelineDays: z.number().int().positive(),
+  actualTimelineDays: z.number().int().positive().nullable(),
+  plannedDeadlineAt: z.string().nullable(),
+  actualCompletedAt: z.string().nullable(),
+  cooperationOutcome: DealOutcomeStatusSchema.nullable(),
+  lastSyncedAt: z.string().nullable(),
+});
+export type DealReputationTransfer = z.infer<typeof DealReputationTransferSchema>;
 
 export const PostImplementationFinancialSummarySchema = z.object({
   actualDevelopmentCostRub: z.number().int().nonnegative(),
@@ -455,6 +920,16 @@ export const ProjectDealSchema = z.object({
   customerCommissionRebateEligible: z.boolean(),
   customerCommissionRebateNote: z.string().nullable(),
   portfolioCaseId: z.string().nullable(),
+  acceptancePeriodDays: z.number().int().min(1).max(60).optional(),
+  stages: z.array(DealStageSchema).optional(),
+  termsChangeRequests: z.array(DealTermsChangeRequestSchema).optional(),
+  terminations: z.array(DealTerminationRecordSchema).optional(),
+  financialOperations: z.array(DealFinancialOperationSchema).optional(),
+  dealOutcome: DealOutcomeStatusSchema.nullable().optional(),
+  closureSummary: DealClosureSummarySchema.nullable().optional(),
+  attentionFlags: DealAttentionFlagsSchema.optional(),
+  reputationTransfer: DealReputationTransferSchema.optional(),
+  activeViolationIds: z.array(z.string()).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -485,6 +960,7 @@ export const CreateProjectDealRequestSchema = z.object({
   scopeOfWork: z.string().trim().max(3000).optional(),
   paymentTerms: z.string().trim().max(1000).optional(),
   acceptanceCriteria: z.string().trim().max(2000).optional(),
+  acceptancePeriodDays: z.number().int().min(1).max(60).optional(),
   observationWindowDays: z.number().int().min(7).max(365).optional(),
   milestones: z
     .array(
@@ -493,6 +969,8 @@ export const CreateProjectDealRequestSchema = z.object({
         deliverable: z.string().trim().min(2).max(500),
         dueDays: z.number().int().positive(),
         amountRub: z.number().int().nonnegative(),
+        acceptanceCriteria: z.array(z.string().trim().min(2).max(300)).optional(),
+        usageInstructionsRequired: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -541,6 +1019,8 @@ export type ReserveSafeDealPaymentRequest = z.infer<typeof ReserveSafeDealPaymen
 export const RequestDeadlineChangeRequestSchema = z.object({
   addDays: z.number().int().min(1).max(180),
   reason: z.string().trim().min(4).max(1000),
+  delayReasonCode: DelayReasonCodeSchema.optional(),
+  stageId: z.string().trim().min(1).nullable().optional(),
   faultParty: DelayFaultPartySchema,
 });
 export type RequestDeadlineChangeRequest = z.infer<typeof RequestDeadlineChangeRequestSchema>;
@@ -594,6 +1074,8 @@ export const CuratorReviewDealCheckpointRequestSchema = z.object({
     'revoke_violation',
   ]),
   faultParty: DelayFaultPartySchema.optional(),
+  delayReasonCode: DelayReasonCodeSchema.optional(),
+  stageId: z.string().trim().min(1).nullable().optional(),
   resolutionOutcome: z
     .enum(['accept_work', 'return_for_rework', 'partial_completion', 'cancel'])
     .optional(),
@@ -605,6 +1087,137 @@ export const CuratorReviewDealCheckpointRequestSchema = z.object({
 export type CuratorReviewDealCheckpointRequest = z.infer<
   typeof CuratorReviewDealCheckpointRequestSchema
 >;
+
+/**
+ * FLOW 04 Request DTOs.
+ */
+export const DealArtifactInputSchema = z.object({
+  kind: z.enum(['file', 'link']),
+  title: z.string().trim().min(1).max(200),
+  urlOrReference: z.string().trim().min(1).max(1000),
+});
+export type DealArtifactInput = z.infer<typeof DealArtifactInputSchema>;
+
+export const DeliverStageRequestSchema = z.object({
+  description: z.string().trim().min(4).max(3000),
+  fulfilledCriteriaIds: z.array(z.string().trim().min(1)).default([]),
+  artifacts: z.array(DealArtifactInputSchema).default([]),
+  usageInstructions: z.string().trim().max(3000).nullable().optional(),
+});
+export type DeliverStageRequest = z.infer<typeof DeliverStageRequestSchema>;
+
+export const ReviewStageDeliveryRequestSchema = z.object({
+  action: z.enum(['accept', 'return_for_rework', 'request_curator_help', 'open_dispute']),
+  criteriaVerdicts: z.record(z.string(), AcceptanceCriterionVerdictSchema).default({}),
+  unfulfilledCriteriaIds: z.array(z.string().trim().min(1)).optional(),
+  remarks: z.string().trim().max(3000).optional(),
+  evidence: z.array(DealArtifactInputSchema).default([]),
+  proposedFixDays: z.number().int().min(1).max(180).nullable().optional(),
+  launchedInProduction: z.boolean().default(true),
+  disputeCategory: DisputeCategorySchema.optional(),
+  desiredResolution: z.string().trim().max(2000).optional(),
+});
+export type ReviewStageDeliveryRequest = z.infer<typeof ReviewStageDeliveryRequestSchema>;
+
+export const FundDealStageRequestSchema = z.object({
+  paymentReferenceHint: z.string().trim().max(120).optional(),
+});
+export type FundDealStageRequest = z.infer<typeof FundDealStageRequestSchema>;
+
+export const ProposeTermsChangeRequestSchema = z.object({
+  reasonCategory: TermsChangeReasonSchema,
+  customReason: z.string().trim().max(500).nullable().optional(),
+  description: z.string().trim().min(4).max(3000),
+  affectedStageIds: z.array(z.string().trim().min(1)).min(1),
+  newCostRub: z.number().int().nonnegative(),
+  newTimelineDays: z.number().int().positive(),
+  updatedAcceptanceCriteria: z.string().trim().max(2000).nullable().optional(),
+});
+export type ProposeTermsChangeRequest = z.infer<typeof ProposeTermsChangeRequestSchema>;
+
+export const RespondTermsChangeRequestSchema = z.object({
+  action: z.enum([
+    'curator_approve',
+    'curator_reject',
+    'confirm',
+    'reject',
+    'confirm_additional_reserve',
+  ]),
+  comment: z.string().trim().max(2000).optional(),
+});
+export type RespondTermsChangeRequest = z.infer<typeof RespondTermsChangeRequestSchema>;
+
+export const OpenDealDisputeRequestSchema = z.object({
+  category: DisputeCategorySchema,
+  stageId: z.string().trim().min(1).nullable().optional(),
+  description: z.string().trim().min(4).max(3000),
+  relatedCriteriaIds: z.array(z.string().trim().min(1)).default([]),
+  relatedTermsNote: z.string().trim().max(2000).nullable().optional(),
+  evidence: z.array(DealArtifactInputSchema).default([]),
+  desiredResolution: z.string().trim().min(4).max(2000),
+});
+export type OpenDealDisputeRequest = z.infer<typeof OpenDealDisputeRequestSchema>;
+
+export const UpdateDealDisputeRequestSchema = z.object({
+  action: z.enum([
+    'start_review',
+    'involve_expert',
+    'propose_resolution',
+    'party_confirm_agreement',
+    'resolve_by_regulation',
+  ]),
+  resolutionType: DisputeResolutionTypeSchema.optional(),
+  faultParty: DelayFaultPartySchema.nullable().optional(),
+  payoutToContractorRub: z.number().int().nonnegative().nullable().optional(),
+  refundToCustomerRub: z.number().int().nonnegative().nullable().optional(),
+  regulationBasisNote: z.string().trim().max(2000).optional(),
+  expertNote: z.string().trim().max(2000).optional(),
+  comment: z.string().trim().min(2).max(2000),
+});
+export type UpdateDealDisputeRequest = z.infer<typeof UpdateDealDisputeRequestSchema>;
+
+export const ProposeDealTerminationRequestSchema = z.object({
+  scenario: TerminationScenarioSchema.default('mutual_consent'),
+  reason: z.string().trim().min(4).max(500),
+  description: z.string().trim().min(4).max(3000),
+  completedWorkSummary: z.string().trim().min(2).max(2000),
+  proposedPayoutToContractorRub: z.number().int().nonnegative(),
+  proposedRefundToCustomerRub: z.number().int().nonnegative(),
+  evidence: z.array(DealArtifactInputSchema).default([]),
+});
+export type ProposeDealTerminationRequest = z.infer<typeof ProposeDealTerminationRequestSchema>;
+
+export const RespondDealTerminationRequestSchema = z.object({
+  action: z.enum(['confirm', 'reject', 'curator_finalize']),
+  acceptedDeliverablesSummary: z.string().trim().max(2000).optional(),
+  finalPayoutToContractorRub: z.number().int().nonnegative().optional(),
+  finalRefundToCustomerRub: z.number().int().nonnegative().optional(),
+  ipTransferTermsNote: z.string().trim().max(2000).optional(),
+  comment: z.string().trim().max(2000).optional(),
+});
+export type RespondDealTerminationRequest = z.infer<typeof RespondDealTerminationRequestSchema>;
+
+export const ConfirmFinancialOperationRequestSchema = z.object({
+  status: z.enum(['processing', 'completed', 'failed']),
+  partnerReference: z.string().trim().max(200).optional(),
+  failureReason: z.string().trim().max(1000).optional(),
+});
+export type ConfirmFinancialOperationRequest = z.infer<
+  typeof ConfirmFinancialOperationRequestSchema
+>;
+
+export const CuratorUnilateralAcceptanceRequestSchema = z.object({
+  regulationBasisNote: z.string().trim().min(4).max(2000),
+  launchedInProduction: z.boolean().default(false),
+});
+export type CuratorUnilateralAcceptanceRequest = z.infer<
+  typeof CuratorUnilateralAcceptanceRequestSchema
+>;
+
+export const UpdateCasePublicityRequestSchema = z.object({
+  publicity: z.enum(['public_with_client', 'public_anonymous', 'private_hidden']),
+});
+export type UpdateCasePublicityRequest = z.infer<typeof UpdateCasePublicityRequestSchema>;
 
 export const CuratorValidateMetricsRequestSchema = z.object({
   decision: z.enum(['checked_by_curator', 'needs_clarification', 'disputed', 'not_evaluated']),
@@ -645,5 +1258,7 @@ export const CuratorWorkspaceResponseSchema = z.object({
   openDisputesCount: z.number().int().nonnegative(),
   pendingMetricsValidationCount: z.number().int().nonnegative(),
   overdueDealsCount: z.number().int().nonnegative(),
+  attentionDealsCount: z.number().int().nonnegative().optional(),
+  attentionDealIds: z.array(z.string()).optional(),
 });
 export type CuratorWorkspaceResponse = z.infer<typeof CuratorWorkspaceResponseSchema>;

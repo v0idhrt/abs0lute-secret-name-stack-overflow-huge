@@ -60,9 +60,14 @@ import {
   type SubmitEfficiencyMetricsRequest,
   suggestMetricsForSolutionApproach,
 } from '@app/shared';
-import { getDealsRepository, toPublicDeal } from './deals.repository';
+import { hydrateDealFlow04, mentionsUsageInstructions } from './deals.flow04';
+import { getDealsRepository, toPublicDeal as toRawPublicDeal } from './deals.repository';
 import type { DealHiddenContext, StoredProjectDeal } from './deals.schema';
 import { DEMO_DEAL_CURATOR_NAME, DEMO_DEAL_CURATOR_USER_ID } from './deals.seed';
+
+function toPublicDeal(deal: StoredProjectDeal): ProjectDeal {
+  return toRawPublicDeal(hydrateDealFlow04(deal));
+}
 
 const DEAL_OBSERVATION_WINDOW_DEFAULT = 30;
 
@@ -705,6 +710,7 @@ export async function createProjectDeal(
     customerCommissionRebateEligible: false,
     customerCommissionRebateNote: null,
     portfolioCaseId: null,
+    acceptancePeriodDays: input.acceptancePeriodDays ?? 5,
     createdAt: now,
     updatedAt: now,
     hidden: context.hidden,
@@ -739,8 +745,32 @@ export async function createProjectDeal(
     }),
   ];
 
+  const hydratedBase = hydrateDealFlow04(baseDeal);
+  if (input.milestones && input.milestones.length > 0 && hydratedBase.stages) {
+    hydratedBase.stages = hydratedBase.stages.map((stage, index) => {
+      const milestone = input.milestones?.[index];
+      const customCriteria = milestone?.acceptanceCriteria;
+      return {
+        ...stage,
+        usageInstructionsRequired:
+          milestone?.usageInstructionsRequired ??
+          Boolean(
+            stage.usageInstructionsRequired || customCriteria?.some(mentionsUsageInstructions),
+          ),
+        acceptanceCriteria: customCriteria?.length
+          ? customCriteria.map((title, critIndex) => ({
+              id: `${stage.id}-crit-${critIndex + 1}`,
+              title,
+              description: null,
+              required: true,
+            }))
+          : stage.acceptanceCriteria,
+      };
+    });
+  }
+
   recordDomainEvent('deals', 'create_deal', 'safe_deal');
-  return toPublicDeal(await getDealsRepository().saveDeal(baseDeal));
+  return toPublicDeal(await getDealsRepository().saveDeal(hydratedBase));
 }
 
 export async function confirmDealTerms(
@@ -882,7 +912,7 @@ export async function reserveSafeDealPayment(
 
   const now = nowIso();
   const deadline = addDaysFromNow(deal.agreedTimelineDays);
-  const updated: StoredProjectDeal = {
+  const hydrated = hydrateDealFlow04({
     ...deal,
     paymentReservedAt: now,
     workStartedAt: now,
@@ -890,6 +920,42 @@ export async function reserveSafeDealPayment(
     currentDeadlineAt: deadline,
     safeDealStatus: 'in_progress',
     updatedAt: now,
+  });
+  const stages = (hydrated.stages ?? []).map((stage, index) => {
+    if (index !== 0) return stage;
+    const stageDeadline = addDays(now, stage.dueDays);
+    return {
+      ...stage,
+      status: 'in_progress' as const,
+      fundingStatus: 'reserved' as const,
+      startedAt: stage.startedAt ?? now,
+      initialDeadlineAt: stage.initialDeadlineAt ?? stageDeadline,
+      currentDeadlineAt: stage.currentDeadlineAt ?? stageDeadline,
+    };
+  });
+  const firstStage = stages[0];
+  const reserveOp = firstStage
+    ? {
+        id: `finop-${randomUUID()}`,
+        type: 'reserve' as const,
+        status: 'completed' as const,
+        stageId: firstStage.id,
+        amountRub: firstStage.amountRub,
+        commissionNote: 'Демонстрационное резервирование средств первого этапа безопасной сделки.',
+        isDemoOperation: true,
+        initiatedByRole: 'customer' as const,
+        partnerReference: _input.paymentReferenceHint?.trim() || 'escrow-stage-1',
+        failureReason: null,
+        createdAt: now,
+        partnerConfirmedAt: now,
+      }
+    : null;
+  const updated: StoredProjectDeal = {
+    ...hydrated,
+    stages,
+    financialOperations: reserveOp
+      ? [...(hydrated.financialOperations ?? []), reserveOp]
+      : hydrated.financialOperations,
   };
 
   recordDomainEvent('deals', 'reserve_payment', 'ok');
@@ -923,6 +989,8 @@ export async function requestDealDeadlineChange(
     previousDeadlineAt,
     newDeadlineAt,
     reason: input.reason,
+    ...(input.delayReasonCode ? { delayReasonCode: input.delayReasonCode } : {}),
+    ...(input.stageId !== undefined ? { stageId: input.stageId } : {}),
     faultParty: input.faultParty,
     requestedByRole,
     customerConfirmed: requestedByRole === 'customer' || requestedByRole === 'curator',
@@ -931,8 +999,23 @@ export async function requestDealDeadlineChange(
     createdAt: nowIso(),
   };
 
+  const hydrated = hydrateDealFlow04(deal);
+  const updatedStages = (hydrated.stages ?? []).map((stage) => {
+    const matches = input.stageId
+      ? stage.id === input.stageId
+      : stage.status === 'in_progress' || stage.status === 'in_rework';
+    if (!matches) return stage;
+    return {
+      ...stage,
+      currentDeadlineAt: addDays(stage.currentDeadlineAt ?? previousDeadlineAt, input.addDays),
+      delayReason: input.delayReasonCode ?? stage.delayReason,
+      delayFaultParty: input.faultParty,
+    };
+  });
+
   const updated: StoredProjectDeal = {
-    ...deal,
+    ...hydrated,
+    stages: updatedStages,
     currentDeadlineAt: newDeadlineAt,
     deadlineHistory: [...deal.deadlineHistory, record],
     updatedAt: nowIso(),
@@ -954,8 +1037,41 @@ export async function deliverDealWork(
   }
 
   const now = nowIso();
+  const hydrated = deal.format === 'safe_deal' ? hydrateDealFlow04(deal) : deal;
+  const acceptanceDueAt = addDays(now, hydrated.acceptancePeriodDays ?? 5);
+  let deliveredOne = false;
+  const stages =
+    deal.format === 'safe_deal'
+      ? (hydrated.stages ?? []).map((stage) => {
+          if (!deliveredOne && (stage.status === 'in_progress' || stage.status === 'in_rework')) {
+            deliveredOne = true;
+            const nextVersion = stage.currentSubmissionVersion + 1;
+            return {
+              ...stage,
+              status: 'under_acceptance' as const,
+              currentSubmissionVersion: nextVersion,
+              acceptanceDueAt,
+              submissions: [
+                ...stage.submissions,
+                {
+                  version: nextVersion,
+                  submittedAt: now,
+                  description: input.deliverySummaryNote,
+                  fulfilledCriteriaIds: stage.acceptanceCriteria.map((c) => c.id),
+                  artifacts: [],
+                  usageInstructions: null,
+                  acceptanceDueAt,
+                },
+              ],
+            };
+          }
+          return stage;
+        })
+      : hydrated.stages;
+
   const updated: StoredProjectDeal = {
-    ...deal,
+    ...hydrated,
+    stages,
     deliveredAt: now,
     deliverySummaryNote: input.deliverySummaryNote,
     externalStatus: deal.format === 'external' ? 'completed_externally' : deal.externalStatus,
@@ -1067,10 +1183,39 @@ export async function reviewDealDelivery(
       : null;
 
     const accepted = await recordSafeDealAcceptedOnContractor(buildSafeDealAcceptedInput(deal));
+    const hydrated = hydrateDealFlow04(deal);
+    const stages = (hydrated.stages ?? []).map((stage) =>
+      stage.status === 'cancelled'
+        ? stage
+        : {
+            ...stage,
+            status: 'accepted' as const,
+            fundingStatus: 'paid_out' as const,
+            actualCompletedAt: stage.actualCompletedAt ?? now,
+            acceptanceDueAt: null,
+          },
+    );
+    const payoutOp = {
+      id: `finop-${randomUUID()}`,
+      type: 'full_payout' as const,
+      status: 'completed' as const,
+      stageId: stages.at(-1)?.id ?? null,
+      amountRub: deal.agreedCostRub,
+      commissionNote: 'Демонстрационное перечисление средств после приёмки сделки.',
+      isDemoOperation: true,
+      initiatedByRole: 'customer' as const,
+      partnerReference: `payout-demo-${deal.id.slice(-6)}`,
+      failureReason: null,
+      createdAt: now,
+      partnerConfirmedAt: now,
+    };
 
     const updated: StoredProjectDeal = {
-      ...deal,
+      ...hydrated,
+      stages,
+      financialOperations: [...(hydrated.financialOperations ?? []), payoutOp],
       safeDealStatus: 'awaiting_efficiency_evaluation',
+      dealOutcome: 'completed',
       acceptedAt: now,
       contractorPaidOutAt: now,
       launchedInProductionAt: input.launchedInProduction ? now : null,
@@ -1259,12 +1404,12 @@ export async function confirmEfficiencyMetrics(
 
 export async function getCuratorWorkspace(user: AuthUser): Promise<CuratorWorkspaceResponse> {
   const curator = await requireCurator(user);
-  const deals = (await getDealsRepository().listDeals()).filter(
-    (deal) => deal.curatorUserId === curator.id || deal.curatorUserId === null,
-  );
-  const nowMs = Date.now();
+  const deals = (await getDealsRepository().listDeals())
+    .filter((deal) => deal.curatorUserId === curator.id || deal.curatorUserId === null)
+    .map(hydrateDealFlow04);
   const openDisputesCount = deals.reduce(
-    (count, deal) => count + deal.disputes.filter((dispute) => dispute.status === 'open').length,
+    (count, deal) =>
+      count + deal.disputes.filter((dispute) => dispute.status !== 'resolved').length,
     0,
   );
   const pendingMetricsValidationCount = deals.filter(
@@ -1276,15 +1421,12 @@ export async function getCuratorWorkspace(user: AuthUser): Promise<CuratorWorksp
           metric.validationStatus === 'confirmed_by_counterparty',
       ),
   ).length;
-  const overdueDealsCount = deals.filter(
-    (deal) =>
-      deal.currentDeadlineAt !== null &&
-      new Date(deal.currentDeadlineAt).getTime() < nowMs &&
-      deal.safeDealStatus !== null &&
-      ['in_progress', 'under_acceptance', 'delivered', 'returned_for_rework'].includes(
-        deal.safeDealStatus,
-      ),
+  const overdueDealsCount = deals.filter((deal) =>
+    Boolean(deal.attentionFlags?.isOverdue || deal.attentionFlags?.isAcceptanceOverdue),
   ).length;
+  const attentionDeals = deals.filter((deal) =>
+    Boolean(deal.attentionFlags?.requiresCuratorAttention),
+  );
 
   recordDomainEvent('deals', 'curator_queue', 'ok');
   return {
@@ -1294,6 +1436,8 @@ export async function getCuratorWorkspace(user: AuthUser): Promise<CuratorWorksp
     openDisputesCount,
     pendingMetricsValidationCount,
     overdueDealsCount,
+    attentionDealsCount: attentionDeals.length,
+    attentionDealIds: attentionDeals.map((deal) => deal.id),
   };
 }
 
@@ -1336,6 +1480,8 @@ export async function curatorReviewDealCheckpoint(
         previousDeadlineAt: currentDeadline,
         newDeadlineAt: currentDeadline,
         reason: input.comment,
+        ...(input.delayReasonCode ? { delayReasonCode: input.delayReasonCode } : {}),
+        ...(input.stageId !== undefined ? { stageId: input.stageId } : {}),
         faultParty,
         requestedByRole: 'curator',
         customerConfirmed: true,
@@ -1351,8 +1497,21 @@ export async function curatorReviewDealCheckpoint(
         delayFaultParty: contractorDelayFaultParty(faultParty),
         contractorFaultDelaysDelta: faultParty === 'contractor' ? 1 : 0,
       });
+      const hydrated = hydrateDealFlow04(deal);
+      const updatedStages = (hydrated.stages ?? []).map((stage) => {
+        const matches = input.stageId
+          ? stage.id === input.stageId
+          : stage.isOverdue || stage.status === 'in_progress' || stage.status === 'in_rework';
+        if (!matches) return stage;
+        return {
+          ...stage,
+          delayReason: input.delayReasonCode ?? stage.delayReason,
+          delayFaultParty: faultParty,
+        };
+      });
       updated = {
-        ...deal,
+        ...hydrated,
+        stages: updatedStages,
         deadlineHistory: [...deal.deadlineHistory, record],
       };
       break;
@@ -1432,6 +1591,10 @@ export async function curatorReviewDealCheckpoint(
         eventKey: `violation-recorded:${violationId}:v1`,
         violationDecision: violation,
       });
+      updated = {
+        ...deal,
+        activeViolationIds: Array.from(new Set([...(deal.activeViolationIds ?? []), violationId])),
+      };
       break;
     }
     case 'revoke_violation': {
@@ -1448,12 +1611,27 @@ export async function curatorReviewDealCheckpoint(
         eventKey: `violation-revoked:${input.violationId}`,
         revokeViolationId: input.violationId,
       });
+      updated = {
+        ...deal,
+        activeViolationIds: (deal.activeViolationIds ?? []).filter(
+          (id) => id !== input.violationId,
+        ),
+      };
       break;
     }
     default:
       break;
   }
 
+  if (input.action === 'record_violation' || input.action === 'revoke_violation') {
+    if (updated.closureSummary) {
+      updated.closureSummary = {
+        ...updated.closureSummary,
+        confirmedViolationsCount: updated.activeViolationIds?.length ?? 0,
+      };
+    }
+    updated = hydrateDealFlow04(updated);
+  }
   updated = { ...updated, updatedAt: now };
   recordDomainEvent('deals', 'curator_checkpoint', input.action);
   return toPublicDeal(await getDealsRepository().saveDeal(updated));

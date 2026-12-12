@@ -6,6 +6,7 @@ import {
   SAFE_DEAL_STATUS_LABELS,
   type SafeDealOfferVersion,
 } from '@app/shared';
+import { DealFlowPanel } from '@/features/deal-flow';
 import {
   Area,
   button,
@@ -18,6 +19,7 @@ import {
   Specification,
 } from './controls';
 import { ProjectMetrics } from './ProjectMetrics';
+import { workspaceKey } from './rpc';
 import {
   availableActions,
   splitContractorDeals,
@@ -209,6 +211,17 @@ function Project({
             Передать результат заказчику
           </button>
         </Form>
+      )}
+      {p.format === 'safe_deal' && (p.stages?.length ?? 0) > 0 && (
+        <DealFlowPanel
+          token={token}
+          deal={p}
+          viewerRole="executor"
+          invalidateKeys={[
+            workspaceKey(token, 'deals'),
+            workspaceKey(token, 'cooperation-history'),
+          ]}
+        />
       )}
       {p.format === 'safe_deal' && <ProjectMetrics token={token} project={p} />}
     </article>
