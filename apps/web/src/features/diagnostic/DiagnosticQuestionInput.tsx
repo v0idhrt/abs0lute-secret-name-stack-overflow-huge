@@ -48,16 +48,13 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Не удалось обработать ответ';
 }
 
-export function DiagnosticQuestionInput({
+function useQuestionInput({
   token,
   businessRequestId,
   question,
-  stepNumber,
-  documents,
   isSubmitting,
   onSubmitAnswer,
 }: DiagnosticQuestionInputProps) {
-  const idPrefix = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadDocumentMutation = useUploadBusinessDocument(token);
 
@@ -305,9 +302,69 @@ export function DiagnosticQuestionInput({
     });
   };
 
+  return {
+    fileInputRef,
+    uploadDocumentMutation,
+    textValue,
+    setTextValue,
+    selectedOptionId,
+    setSelectedOptionId,
+    selectedOptionIds,
+    numberMode,
+    setNumberMode,
+    numberInput,
+    setNumberInput,
+    rangeMinInput,
+    setRangeMinInput,
+    rangeMaxInput,
+    setRangeMaxInput,
+    yesNoValue,
+    setYesNoValue,
+    selectedFile,
+    selectedDocIds,
+    localError,
+    busy,
+    toggleMultiOption,
+    toggleExistingDoc,
+    handleFileChange,
+    handleSubmit,
+    handleSkip,
+  };
+}
+
+export function DiagnosticQuestionInput(props: DiagnosticQuestionInputProps) {
+  const { question, stepNumber, documents, isSubmitting } = props;
+  const {
+    fileInputRef,
+    uploadDocumentMutation,
+    textValue,
+    setTextValue,
+    selectedOptionId,
+    setSelectedOptionId,
+    selectedOptionIds,
+    numberMode,
+    setNumberMode,
+    numberInput,
+    setNumberInput,
+    rangeMinInput,
+    setRangeMinInput,
+    rangeMaxInput,
+    setRangeMaxInput,
+    yesNoValue,
+    setYesNoValue,
+    selectedFile,
+    selectedDocIds,
+    localError,
+    busy,
+    toggleMultiOption,
+    toggleExistingDoc,
+    handleFileChange,
+    handleSubmit,
+    handleSkip,
+  } = useQuestionInput(props);
+  const idPrefix = useId();
   const unitLabel = question.numberConfig?.unit ?? '';
   const allowRange = question.numberConfig?.allowRange ?? false;
-
   return (
     <form
       onSubmit={(event) => void handleSubmit(event)}

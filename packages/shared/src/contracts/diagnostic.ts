@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { RequestTypeSchema } from './business-profile';
+import {
+  EmployeeRangeSchema,
+  RequestTypeSchema,
+  SystemCategorySchema,
+  SystemUsageStatusSchema,
+} from './business-profile';
 
 export const DiagnosticFunctionL0Schema = z.enum([
   'sales_and_marketing',
@@ -188,26 +193,6 @@ export const DiagnosticTurnRecordSchema = z.object({
 });
 export type DiagnosticTurnRecord = z.infer<typeof DiagnosticTurnRecordSchema>;
 
-export const ProblemConfirmationProposalSchema = z.object({
-  revision: z.number().int().positive(),
-  problemTitle: z.string(),
-  problemStatement: z.string(),
-  affectedProcesses: z.array(z.string()),
-  separatedSymptoms: z.array(z.string()),
-  verifiedFacts: z.array(z.string()),
-  primaryCauses: z.array(
-    z.object({
-      title: z.string(),
-      confidence: DiagnosticHypothesisConfidenceSchema,
-      evidence: z.string(),
-    }),
-  ),
-  businessConsequences: z.array(z.string()),
-  expectedOutcome: z.string(),
-  correctionFeedbackHistory: z.array(z.string()),
-});
-export type ProblemConfirmationProposal = z.infer<typeof ProblemConfirmationProposalSchema>;
-
 export const SolutionApproachSchema = z.enum([
   'organizational_change',
   'process_optimization',
@@ -249,6 +234,58 @@ export const AI_SUITABILITY_VERDICT_LABELS: Record<AiSuitabilityVerdict, string>
   recommended: 'ИИ целесообразен в связке с базовой автоматизацией',
   core_requirement: 'ИИ необходим — работа с неструктурированными данными или семантикой',
 };
+
+export const DesiredTimelineSchema = z.enum([
+  'asap_pilot_2_4_weeks',
+  '1_2_months',
+  '3_4_months',
+  '6_plus_months',
+  'not_defined',
+]);
+export type DesiredTimeline = z.infer<typeof DesiredTimelineSchema>;
+
+export const DESIRED_TIMELINE_LABELS: Record<DesiredTimeline, string> = {
+  asap_pilot_2_4_weeks: 'Быстрый пилот (2–4 недели)',
+  '1_2_months': '1–2 месяца',
+  '3_4_months': '3–4 месяца',
+  '6_plus_months': 'От 6 месяцев (поэтапное внедрение)',
+  not_defined: 'Пока не определён',
+};
+
+export const EstimatedBudgetRangeSchema = z.object({
+  minRub: z.number().int().nonnegative(),
+  maxRub: z.number().int().nonnegative(),
+  formattedLabel: z.string(),
+  breakdownHint: z.string(),
+});
+export type EstimatedBudgetRange = z.infer<typeof EstimatedBudgetRangeSchema>;
+
+export const ProblemConfirmationProposalSchema = z.object({
+  revision: z.number().int().positive(),
+  problemTitle: z.string(),
+  problemStatement: z.string(),
+  affectedProcesses: z.array(z.string()),
+  separatedSymptoms: z.array(z.string()),
+  verifiedFacts: z.array(z.string()),
+  primaryCauses: z.array(
+    z.object({
+      title: z.string(),
+      confidence: DiagnosticHypothesisConfidenceSchema,
+      evidence: z.string(),
+    }),
+  ),
+  businessConsequences: z.array(z.string()),
+  expectedOutcome: z.string(),
+  correctionFeedbackHistory: z.array(z.string()),
+  proposedSolution: SolutionApproachSchema.optional(),
+  approachRationale: z.string().optional(),
+  isAiNeeded: z.boolean().optional(),
+  aiSuitabilityVerdict: AiSuitabilityVerdictSchema.optional(),
+  estimatedBudgetRange: EstimatedBudgetRangeSchema.optional(),
+  desiredTimeline: DesiredTimelineSchema.optional(),
+  definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
+});
+export type ProblemConfirmationProposal = z.infer<typeof ProblemConfirmationProposalSchema>;
 
 export const AiSuitabilityAssessmentSchema = z.object({
   recommendedApproach: SolutionApproachSchema,
@@ -392,11 +429,34 @@ export type UpdateDiagnosticCustomerNoteRequest = z.infer<
   typeof UpdateDiagnosticCustomerNoteRequestSchema
 >;
 
+export const TechnicalSpecSectionSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  content: z.string(),
+});
+export type TechnicalSpecSection = z.infer<typeof TechnicalSpecSectionSchema>;
+
+export const TechnicalSpecificationSchema = z.object({
+  version: z.number().int().positive(),
+  generatedAt: z.string(),
+  approvedAt: z.string().nullable(),
+  title: z.string(),
+  executiveSummary: z.string(),
+  sections: z.array(TechnicalSpecSectionSchema),
+  recommendedApproach: SolutionApproachSchema,
+  isAiNeeded: z.boolean(),
+  estimatedBudgetRange: EstimatedBudgetRangeSchema,
+  desiredTimeline: DesiredTimelineSchema,
+  definedBudgetRub: z.number().int().nonnegative().nullable(),
+});
+export type TechnicalSpecification = z.infer<typeof TechnicalSpecificationSchema>;
+
 export const DiagnosticFinalResultSchema = z.object({
   completedAt: z.string(),
   taskCard: DiagnosticBusinessTaskCardSchema,
   aiAssessment: AiSuitabilityAssessmentSchema,
   customerNote: z.string().nullable().optional(),
+  technicalSpec: TechnicalSpecificationSchema.nullable().optional(),
 });
 export type DiagnosticFinalResult = z.infer<typeof DiagnosticFinalResultSchema>;
 
@@ -464,6 +524,7 @@ export const StartDiagnosticSessionRequestSchema = z.object({
   requestType: RequestTypeSchema,
   rawQuery: z.string().trim().min(5).max(4000),
   websiteUrl: z.string().trim().max(255).optional(),
+  businessDescription: z.string().trim().max(2000).optional(),
   documentIds: z.array(z.string().uuid()).max(10).optional(),
 });
 export type StartDiagnosticSessionRequest = z.infer<typeof StartDiagnosticSessionRequestSchema>;
@@ -486,8 +547,44 @@ export const ConfirmDiagnosticProblemRequestSchema = z.object({
   decision: z.enum(['confirm', 'correct']),
   correctionNote: z.string().trim().max(2000).optional(),
   customerNote: z.string().trim().max(2000).optional(),
+  desiredTimeline: DesiredTimelineSchema.optional(),
+  definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
 });
 export type ConfirmDiagnosticProblemRequest = z.infer<typeof ConfirmDiagnosticProblemRequestSchema>;
+
+export const UpdateDiagnosticConfirmationDraftRequestSchema = z.object({
+  companyName: z.string().trim().min(2).max(120).optional(),
+  website: z.string().trim().max(255).nullable().optional(),
+  industry: z.string().trim().max(160).nullable().optional(),
+  businessDescription: z.string().trim().max(2000).nullable().optional(),
+  activities: z.array(z.string().trim().min(1).max(160)).max(20).optional(),
+  employeeRange: EmployeeRangeSchema.nullable().optional(),
+  systems: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(120),
+        category: SystemCategorySchema,
+        usageStatus: SystemUsageStatusSchema.default('active'),
+      }),
+    )
+    .max(30)
+    .optional(),
+  problemStatement: z.string().trim().min(5).max(2000).optional(),
+  primaryCauses: z.array(z.string().trim().min(3).max(500)).min(1).max(10).optional(),
+  expectedOutcome: z.string().trim().min(5).max(1000).optional(),
+  desiredTimeline: DesiredTimelineSchema.optional(),
+  definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
+});
+export type UpdateDiagnosticConfirmationDraftRequest = z.infer<
+  typeof UpdateDiagnosticConfirmationDraftRequestSchema
+>;
+
+export const ApproveTechnicalSpecRequestSchema = z.object({
+  customerNote: z.string().trim().max(2000).optional(),
+  desiredTimeline: DesiredTimelineSchema.optional(),
+  definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
+});
+export type ApproveTechnicalSpecRequest = z.infer<typeof ApproveTechnicalSpecRequestSchema>;
 
 export const ListDiagnosticSessionsResponseSchema = z.object({
   sessions: z.array(DiagnosticSessionSummarySchema),

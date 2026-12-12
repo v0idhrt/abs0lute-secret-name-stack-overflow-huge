@@ -9,6 +9,7 @@ import {
   type AiSuitabilityAssessment,
   type BusinessProfile,
   type BusinessSystem,
+  type DesiredTimeline,
   type DetectedPainCluster,
   DIAGNOSTIC_FUNCTION_L0_LABELS,
   type DiagnosticBusinessTaskCard,
@@ -30,6 +31,7 @@ import {
   SOLUTION_APPROACH_LABELS,
   type SubmitDiagnosticAnswerRequest,
   type SystemCategory,
+  type UpdateDiagnosticConfirmationDraftRequest,
 } from '@app/shared';
 import {
   DIAGNOSTIC_SCENARIOS,
@@ -44,7 +46,8 @@ import {
   normalizeIndustry,
   TAXONOMY_CATALOG,
 } from './knowledge-base';
-import { assessAiSuitability } from './solution-suitability';
+import { assessAiSuitability, estimateMarketBudgetRange } from './solution-suitability';
+import { generateTechnicalSpecification } from './technical-spec';
 
 export type SlotValue = string | string[] | number | boolean | null;
 
@@ -54,6 +57,14 @@ export interface DiagnosticEngineInternalState {
   deferredRequestIds: string[];
   focusTurnOffset?: number;
   customerNote?: string | null;
+  businessDescription?: string;
+  desiredTimeline?: DesiredTimeline;
+  definedBudgetRub?: number | null;
+  customProblemStatement?: string | null;
+  customPrimaryCauses?: string[] | null;
+  customExpectedOutcome?: string | null;
+  draftConstraints?: string[];
+  tzVersion?: number;
   expertReview?: ExpertReviewRecord | null;
   ragRetrieval?: DiagnosticRagRetrieval;
   slotValues: Record<string, SlotValue>;
@@ -92,6 +103,7 @@ export interface InitializeDiagnosticInput {
   requestType: RequestType;
   rawQuery: string;
   websiteUrl: string | null;
+  businessDescription?: string;
   focus?: DetectedPainCluster;
   ragRetrieval: DiagnosticRagRetrieval;
 }
@@ -123,6 +135,8 @@ export interface ProcessConfirmationInput {
   profile: BusinessProfile;
   decision: 'confirm' | 'correct';
   correctionNote?: string;
+  desiredTimeline?: DesiredTimeline;
+  definedBudgetRub?: number | null;
   customerNote?: string;
   turnsCount: number;
 }
@@ -815,7 +829,49 @@ function buildBusinessConsequences(
   return consequences;
 }
 
+type DiagnosticQuery = { requestType: RequestType; rawQuery: string };
+
+function evaluateSolution(
+  query: DiagnosticQuery,
+  classification: DiagnosticClassification,
+  symptoms: DiagnosticSymptom[],
+  facts: DiagnosticFact[],
+  hypotheses: RootCauseHypothesis[],
+  state: DiagnosticEngineInternalState,
+) {
+  return assessAiSuitability({
+    requestType: query.requestType,
+    rawQuery: query.rawQuery,
+    primaryScenarioId: state.primaryScenarioId,
+    classification,
+    symptoms,
+    facts,
+    hypotheses,
+    slotValues: state.slotValues,
+    weeklyVolume: state.weeklyVolume,
+    constraints: state.constraints,
+  });
+}
+
+function estimateDiagnosticBudget(
+  assessment: AiSuitabilityAssessment,
+  state: DiagnosticEngineInternalState,
+) {
+  const systems = state.slotValues.current_it_systems;
+  const scale = EmployeeRangeSchema.safeParse(state.slotValues.scale_employee_range);
+  return estimateMarketBudgetRange({
+    approach: assessment.recommendedApproach,
+    complexity: assessment.estimatedComplexity,
+    employeeRange: scale.success ? scale.data : state.discoveredEmployeeRange,
+    systemsCount: Array.isArray(systems) ? systems.length : state.discoveredSystems.length,
+    hasOnPremConstraint: state.constraints.some((value) =>
+      /152[- ]?фз|on[-_]?prem|локальн/i.test(value),
+    ),
+  });
+}
+
 function buildProblemProposal(
+  query: DiagnosticQuery,
   classification: DiagnosticClassification,
   symptoms: DiagnosticSymptom[],
   facts: DiagnosticFact[],
@@ -823,6 +879,7 @@ function buildProblemProposal(
   state: DiagnosticEngineInternalState,
   revision: number,
 ): ProblemConfirmationProposal {
+  const assessment = evaluateSolution(query, classification, symptoms, facts, hypotheses, state);
   const activeHypotheses = hypotheses.filter((h) => h.confidence !== 'rejected');
   const leadHypothesis = activeHypotheses[0];
   const l0Label = DIAGNOSTIC_FUNCTION_L0_LABELS[classification.businessFunctionL0];
@@ -843,7 +900,14 @@ function buildProblemProposal(
   return {
     revision,
     problemTitle,
-    problemStatement,
+    problemStatement: state.customProblemStatement ?? problemStatement,
+    proposedSolution: assessment.recommendedApproach,
+    approachRationale: assessment.rationale,
+    isAiNeeded: assessment.isAiNeeded,
+    aiSuitabilityVerdict: assessment.aiSuitabilityVerdict,
+    estimatedBudgetRange: estimateDiagnosticBudget(assessment, state),
+    desiredTimeline: state.desiredTimeline ?? '1_2_months',
+    definedBudgetRub: state.definedBudgetRub ?? null,
     affectedProcesses: [
       `L0: ${l0Label}`,
       `L1: ${classification.processFamilyL1}`,
@@ -857,16 +921,22 @@ function buildProblemProposal(
       facts.length > 0
         ? facts.map((f) => `${f.label}: ${f.value}`)
         : ['Контекст собран из первичного описания обращения'],
-    primaryCauses: activeHypotheses.slice(0, 3).map((h) => ({
-      title: h.title,
-      confidence: h.confidence,
-      evidence:
-        h.supportingFacts.length > 0
-          ? h.supportingFacts.join('; ')
-          : 'Требуется финальное подтверждение заказчиком',
-    })),
+    primaryCauses:
+      state.customPrimaryCauses?.map((title) => ({
+        title,
+        confidence: 'confirmed' as const,
+        evidence: 'Указано заказчиком',
+      })) ??
+      activeHypotheses.slice(0, 3).map((h) => ({
+        title: h.title,
+        confidence: h.confidence,
+        evidence:
+          h.supportingFacts.length > 0
+            ? h.supportingFacts.join('; ')
+            : 'Требуется финальное подтверждение заказчиком',
+      })),
     businessConsequences: buildBusinessConsequences(classification, state.weeklyVolume, symptoms),
-    expectedOutcome: classification.assumedGoal,
+    expectedOutcome: state.customExpectedOutcome ?? classification.assumedGoal,
     correctionFeedbackHistory: [...state.correctionFeedbackHistory],
   };
 }
@@ -1107,129 +1177,88 @@ export async function initializeDiagnosticSession(
   }
 
   const combinedDocText = docTexts.join('\n').slice(0, 8000);
-  if (combinedDocText.length > 0) {
-    symptoms = extractSymptomsFromText(combinedDocText, 'document', symptoms);
-    constraints = extractConstraintsFromText(combinedDocText, constraints);
+  const description = [
+    ...new Set(
+      [input.businessDescription?.trim(), input.profile.businessDescription.value].filter(Boolean),
+    ),
+  ].join('\n');
+  const descriptionConfirmed =
+    Boolean(input.businessDescription?.trim()) ||
+    input.profile.businessDescription.status !== 'unconfirmed';
+  if (description) {
+    facts = upsertFact(facts, {
+      key: 'business_description',
+      label: 'Описание бизнеса',
+      value: description,
+      source: 'business_profile',
+      confirmedByUser: descriptionConfirmed,
+    });
+  }
 
-    const docSystems = detectItSystemsFromText(combinedDocText);
-    if (docSystems.length > 0) {
-      for (const sys of docSystems) {
-        discoveredSystems.push({
-          name: sys.name,
-          category: sys.category,
-          usageStatus: 'active',
-          purpose: sys.purpose,
-        });
-      }
-      if (!slotValues.current_it_systems) {
-        markPrepopulated(
-          'current_it_systems',
-          docSystems.map((s) => s.name),
-        );
-        facts = upsertFact(facts, {
-          key: 'current_it_systems',
-          label: 'ИТ-системы (из документа/ТЗ)',
-          value: docSystems.map((s) => s.name).join(', '),
-          source: 'document',
-          confirmedByUser: false,
-        });
-      } else {
-        facts = upsertFact(facts, {
-          key: 'document_it_systems',
-          label: 'Упомянутые в документе системы',
-          value: docSystems.map((s) => s.name).join(', '),
-          source: 'document',
-          confirmedByUser: false,
-        });
-      }
-    }
-
-    const docEmployeeRange = detectEmployeeRangeFromText(combinedDocText);
-    if (docEmployeeRange && !slotValues.scale_employee_range) {
-      discoveredEmployeeRange = docEmployeeRange;
-      markPrepopulated('scale_employee_range', docEmployeeRange);
-      facts = upsertFact(facts, {
-        key: 'scale_employee_range',
-        label: 'Масштаб штата (из документа)',
-        value: `${docEmployeeRange} сотрудников`,
-        source: 'document',
-        confirmedByUser: false,
-      });
-    }
-
-    const docVolume = extractVolumeFromText(combinedDocText);
-    if (docVolume) {
-      weeklyVolume = docVolume.weeklyEstimate;
-      markPrepopulated('process_volume', docVolume.weeklyEstimate);
-      facts = upsertFact(facts, {
-        key: 'process_volume',
-        label: 'Объём операций (из документа)',
-        value: docVolume.displayText,
-        source: 'document',
-        confirmedByUser: false,
-      });
-    }
-
-    if (constraints.length > 0 && !slotValues.implementation_constraints) {
+  // Prefer the attached specification and the current request for process metrics.
+  // Structured profile values take precedence over inferences from free text.
+  const sources = [
+    { text: combinedDocText, source: 'document', confirmedByUser: false },
+    { text: input.rawQuery, source: 'initial_query', confirmedByUser: true },
+    { text: description, source: 'business_profile', confirmedByUser: descriptionConfirmed },
+  ] as const;
+  const systems = new Map(input.systems.map((system) => [system.name.toLowerCase(), system.name]));
+  for (const { text, source, confirmedByUser } of sources) {
+    if (!text) continue;
+    const addFact = (key: string, label: string, value: string) => {
+      facts = upsertFact(facts, { key, label, value, source, confirmedByUser });
+    };
+    symptoms = extractSymptomsFromText(text, source, symptoms);
+    const nextConstraints = extractConstraintsFromText(text, constraints);
+    if (nextConstraints.length > constraints.length) {
+      constraints = nextConstraints;
       markPrepopulated('implementation_constraints', constraints);
-      facts = upsertFact(facts, {
-        key: 'implementation_constraints',
-        label: 'Ограничения (из документа)',
-        value: constraints.join('; '),
-        source: 'document',
-        confirmedByUser: false,
-      });
+      addFact('implementation_constraints', 'Ограничения', constraints.join('; '));
     }
-
-    const docDataStructure = detectDataStructureHint(combinedDocText);
-    if (docDataStructure && !slotValues.input_data_structure) {
-      markPrepopulated('input_data_structure', docDataStructure);
+    const previousSize = systems.size;
+    for (const system of detectItSystemsFromText(text)) {
+      const key = system.name.toLowerCase();
+      if (systems.has(key)) continue;
+      systems.set(key, system.name);
+      discoveredSystems.push({ ...system, usageStatus: 'active' });
     }
-  }
-
-  // 5. Hydrate from rawQuery
-  symptoms = extractSymptomsFromText(input.rawQuery, 'initial_query', symptoms);
-  constraints = extractConstraintsFromText(input.rawQuery, constraints);
-
-  const querySystems = detectItSystemsFromText(input.rawQuery);
-  for (const sys of querySystems) {
-    if (!discoveredSystems.some((d) => d.name.toLowerCase() === sys.name.toLowerCase())) {
-      discoveredSystems.push({
-        name: sys.name,
-        category: sys.category,
-        usageStatus: 'active',
-        purpose: sys.purpose,
-      });
+    if (systems.size > previousSize) {
+      const names = [...systems.values()];
+      markPrepopulated('current_it_systems', names);
+      addFact('current_it_systems', 'Текущие ИТ-системы', names.join(', '));
     }
-  }
-  if (querySystems.length > 0 && !slotValues.current_it_systems) {
-    facts = upsertFact(facts, {
-      key: 'query_it_systems_hint',
-      label: 'Упомянутые в запросе системы',
-      value: querySystems.map((s) => s.name).join(', '),
-      source: 'initial_query',
-      confirmedByUser: false,
-    });
-  }
-
-  const queryVolume = extractVolumeFromText(input.rawQuery);
-  if (queryVolume && weeklyVolume === null) {
-    weeklyVolume = queryVolume.weeklyEstimate;
-    markPrepopulated('process_volume', queryVolume.weeklyEstimate);
-    facts = upsertFact(facts, {
-      key: 'process_volume',
-      label: 'Объём операций (из обращения)',
-      value: queryVolume.displayText,
-      source: 'initial_query',
-      confirmedByUser: true,
-    });
+    const scale = detectEmployeeRangeFromText(text);
+    if (scale && !slotValues.scale_employee_range) {
+      discoveredEmployeeRange = scale;
+      markPrepopulated('scale_employee_range', scale);
+      addFact('scale_employee_range', 'Масштаб штата', `${scale} сотрудников`);
+    }
+    const volume = extractVolumeFromText(text);
+    if (volume && weeklyVolume === null) {
+      weeklyVolume = volume.weeklyEstimate;
+      markPrepopulated('process_volume', weeklyVolume);
+      addFact('process_volume', 'Объём операций', volume.displayText);
+    }
+    const structure = detectDataStructureHint(text);
+    if (structure && !slotValues.input_data_structure)
+      markPrepopulated('input_data_structure', structure);
+    const pain = /вручную.{0,20}(перенос|копир)/i.test(text)
+      ? 'manual_copy_between_systems'
+      : /долго жд.{0,20}ответ/i.test(text)
+        ? 'slow_customer_replies'
+        : structure === 'unstructured_free_text' && /долго|ошибк|вручную/i.test(text)
+          ? 'unstructured_docs_or_texts'
+          : null;
+    if (pain && !slotValues.underlying_pain_symptom)
+      markPrepopulated('underlying_pain_symptom', pain);
   }
 
   // 6. Hybrid LLM + deterministic classification
   const combinedText = [
     input.rawQuery,
     input.profile.industry.value ?? '',
-    input.profile.businessDescription.value ?? '',
+    description,
+    input.profile.activities.value.join(', '),
     combinedDocText,
   ].join('\n');
 
@@ -1239,6 +1268,7 @@ export async function initializeDiagnosticSession(
     companyName: input.profile.companyName,
     industryHint: input.profile.industry.value,
     documentExcerpts: combinedDocText,
+    latestNote: description || undefined,
   });
 
   for (const extraSym of llmAnalysis.symptomAdditions ?? []) {
@@ -1279,6 +1309,17 @@ export async function initializeDiagnosticSession(
       ? (detectIndustryFromText(combinedText) ?? llmAnalysis.industry ?? null)
       : null;
 
+  if (discoveredIndustry && !slotValues.business_industry) {
+    markPrepopulated('business_industry', discoveredIndustry);
+    facts = upsertFact(facts, {
+      key: 'business_industry',
+      label: 'Отрасль компании',
+      value: discoveredIndustry,
+      source: 'business_profile',
+      confirmedByUser: false,
+    });
+  }
+
   const hypotheses = evaluateHypotheses(
     primaryScenario,
     combinedText,
@@ -1290,6 +1331,7 @@ export async function initializeDiagnosticSession(
 
   const engineState: DiagnosticEngineInternalState = {
     detectedPains,
+    businessDescription: description,
     ragRetrieval: input.ragRetrieval,
     focusedPainId: input.focus?.id ?? null,
     deferredRequestIds: [],
@@ -1315,6 +1357,7 @@ export async function initializeDiagnosticSession(
   if (isSufficient || !nextQuestion) {
     engineState.proposalRevision = 1;
     const problemProposal = buildProblemProposal(
+      input,
       classification,
       symptoms,
       facts,
@@ -1772,6 +1815,7 @@ export async function processDiagnosticAnswer(
       state.proposalRevision + (state.proposalRevision === 0 ? 1 : 0),
     );
     const problemProposal = buildProblemProposal(
+      input,
       classification,
       symptoms,
       facts,
@@ -1830,6 +1874,150 @@ export async function processDiagnosticAnswer(
   };
 }
 
+function applyDataFormatCorrection(
+  slots: Record<string, SlotValue>,
+  facts: DiagnosticFact[],
+  text: string,
+) {
+  const structure = detectDataStructureHint(text);
+  if (!structure) return facts;
+  slots.input_data_structure = structure;
+  if (!slots.document_format_type || !/xml|csv|скан|ocr/i.test(text)) return facts;
+
+  // Replace the conflicting document answer and any inferred pain from the original description.
+  const structured = structure === 'structured_fields';
+  if (structured && slots.underlying_pain_symptom === 'unstructured_docs_or_texts') {
+    slots.underlying_pain_symptom = null;
+  }
+  slots.document_format_type = structured ? 'structured_xml_excel' : 'unstructured_scans_pdf';
+  return upsertFact(facts, {
+    key: 'document_format_type',
+    label: 'Формат документов',
+    value: structured ? 'Структурированные данные XML / CSV' : 'Сканы документов',
+    source: 'answer',
+    confirmedByUser: true,
+  });
+}
+
+export function recalculateDiagnosticConfirmationDraft(
+  current: DiagnosticEngineSnapshot,
+  query: DiagnosticQuery,
+  profile: BusinessProfile,
+  edits: UpdateDiagnosticConfirmationDraftRequest,
+) {
+  const state = structuredClone(current.engineState);
+  const slots = state.slotValues;
+  let facts = [...current.facts];
+  let symptoms = [...current.symptoms];
+  const classification = { ...current.classification };
+  const setFact = (key: string, label: string, value: string | null, slot: SlotValue = value) => {
+    slots[key] = slot;
+    facts = value
+      ? upsertFact(facts, { key, label, value, source: 'answer', confirmedByUser: true })
+      : facts.filter((f) => f.key !== key);
+  };
+
+  if (edits.companyName !== undefined) setFact('company_name', 'Компания', profile.companyName);
+  if (edits.website !== undefined) setFact('website_reference', 'Сайт компании', profile.website);
+  if (edits.industry !== undefined) {
+    state.discoveredIndustry = profile.industry.value;
+    classification.industry = profile.industry.value ?? 'Отрасль не указана';
+    setFact('business_industry', 'Отрасль компании', profile.industry.value);
+  }
+  if (edits.activities !== undefined)
+    setFact('activities', 'Деятельность', edits.activities.join(', '), edits.activities);
+  if (edits.employeeRange !== undefined) {
+    state.discoveredEmployeeRange = edits.employeeRange;
+    setFact(
+      'scale_employee_range',
+      'Масштаб штата',
+      edits.employeeRange ? `${edits.employeeRange} сотрудников` : null,
+      edits.employeeRange,
+    );
+  }
+  if (edits.systems !== undefined) {
+    state.discoveredSystems = edits.systems;
+    const names = edits.systems.map((sys) => sys.name);
+    facts = facts.filter(
+      (f) => f.key !== 'query_it_systems_hint' && f.key !== 'document_it_systems',
+    );
+    setFact('current_it_systems', 'Текущие ИТ-системы', names.join(', '), names);
+  }
+  if (edits.businessDescription !== undefined) {
+    state.businessDescription = profile.businessDescription.value ?? '';
+    setFact('business_description', 'Описание бизнеса', profile.businessDescription.value);
+    symptoms = symptoms.filter((symptom) => symptom.source !== 'business_profile');
+    symptoms = extractSymptomsFromText(state.businessDescription, 'business_profile', symptoms);
+    const volume = extractVolumeFromText(state.businessDescription);
+    const existingVolume = facts.find((f) => f.key === 'process_volume');
+    if (!existingVolume || existingVolume.source === 'business_profile') {
+      state.weeklyVolume = volume?.weeklyEstimate ?? null;
+      slots.process_volume = state.weeklyVolume;
+      facts = facts.filter((f) => f.key !== 'process_volume');
+      if (volume)
+        facts.push({
+          key: 'process_volume',
+          label: 'Объём операций',
+          value: volume.displayText,
+          source: 'business_profile',
+          confirmedByUser: true,
+        });
+    }
+  }
+  if (edits.problemStatement !== undefined) {
+    state.customProblemStatement = edits.problemStatement;
+    setFact('problem_statement', 'Проблема', edits.problemStatement);
+  }
+  if (edits.primaryCauses !== undefined) {
+    state.customPrimaryCauses = edits.primaryCauses;
+    setFact('primary_causes', 'Причины', edits.primaryCauses.join('; '), edits.primaryCauses);
+  }
+  if (edits.expectedOutcome !== undefined) {
+    state.customExpectedOutcome = edits.expectedOutcome;
+    classification.assumedGoal = edits.expectedOutcome;
+    setFact('expected_outcome', 'Ожидаемый результат', edits.expectedOutcome);
+  }
+  if (edits.desiredTimeline !== undefined) state.desiredTimeline = edits.desiredTimeline;
+  if (edits.definedBudgetRub !== undefined) state.definedBudgetRub = edits.definedBudgetRub;
+
+  const editedText = [
+    state.customProblemStatement,
+    ...(state.customPrimaryCauses ?? []),
+    state.customExpectedOutcome,
+    state.businessDescription,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const changedText = [
+    edits.problemStatement,
+    ...(edits.primaryCauses ?? []),
+    edits.expectedOutcome,
+    edits.businessDescription,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  facts = applyDataFormatCorrection(slots, facts, changedText);
+  // Remove only constraints inferred from previous edits. Keep questionnaire and document evidence.
+  const baseline = state.constraints.filter((value) => !state.draftConstraints?.includes(value));
+  state.draftConstraints = extractConstraintsFromText(editedText, []).filter(
+    (value) => !baseline.includes(value),
+  );
+  state.constraints = [...baseline, ...state.draftConstraints];
+  state.proposalRevision++;
+  state.expertReview = null;
+  classification.symptomSummary = symptoms.map((symptom) => symptom.description);
+  const problemProposal = buildProblemProposal(
+    query,
+    classification,
+    symptoms,
+    facts,
+    current.hypotheses,
+    state,
+    state.proposalRevision,
+  );
+  return { engineState: state, facts, classification, symptoms, problemProposal };
+}
+
 export async function processDiagnosticConfirmation(
   input: ProcessConfirmationInput,
 ): Promise<DiagnosticEngineSnapshot> {
@@ -1842,6 +2030,8 @@ export async function processDiagnosticConfirmation(
   }
 
   const state: DiagnosticEngineInternalState = structuredClone(input.current.engineState);
+  if (input.desiredTimeline !== undefined) state.desiredTimeline = input.desiredTimeline;
+  if (input.definedBudgetRub !== undefined) state.definedBudgetRub = input.definedBudgetRub;
   let facts = structuredClone(input.current.facts);
   let symptoms = structuredClone(input.current.symptoms);
 
@@ -1869,10 +2059,7 @@ export async function processDiagnosticConfirmation(
     symptoms = extractSymptomsFromText(note, 'answer', symptoms);
     state.constraints = extractConstraintsFromText(note, state.constraints);
 
-    const detectedStructure = detectDataStructureHint(note);
-    if (detectedStructure) {
-      state.slotValues.input_data_structure = detectedStructure;
-    }
+    facts = applyDataFormatCorrection(state.slotValues, facts, note);
 
     const combinedText = [
       input.rawQuery,
@@ -1928,6 +2115,7 @@ export async function processDiagnosticConfirmation(
     );
 
     const updatedProposal = buildProblemProposal(
+      input,
       classification,
       symptoms,
       facts,
@@ -2003,6 +2191,7 @@ export async function processDiagnosticConfirmation(
   const proposal =
     input.current.problemProposal ??
     buildProblemProposal(
+      input,
       input.current.classification,
       symptoms,
       facts,
@@ -2036,18 +2225,16 @@ export async function processDiagnosticConfirmation(
     );
   }
 
-  const baseAiAssessment = assessAiSuitability({
-    requestType: input.requestType,
-    rawQuery: input.rawQuery,
-    primaryScenarioId: primaryScenario.id,
-    classification: input.current.classification,
+  const baseAiAssessment = evaluateSolution(
+    input,
+    input.current.classification,
     symptoms,
     facts,
-    hypotheses: confirmedHypotheses,
-    slotValues: state.slotValues,
-    weeklyVolume: state.weeklyVolume,
-    constraints: state.constraints,
-  });
+    confirmedHypotheses,
+    state,
+  );
+  const desiredTimeline = state.desiredTimeline ?? '1_2_months';
+  const definedBudgetRub = state.definedBudgetRub ?? null;
 
   const baseTaskCard: DiagnosticBusinessTaskCard = {
     originalUserQuery: input.rawQuery,
@@ -2059,17 +2246,23 @@ export async function processDiagnosticConfirmation(
       value: f.value,
       source: f.source,
     })),
-    rootCauses: confirmedHypotheses
-      .filter((h) => h.confidence !== 'rejected')
-      .slice(0, 4)
-      .map((h) => ({
-        cause: h.title,
-        confirmationLevel: h.confidence,
-        evidence:
-          h.supportingFacts.length > 0
-            ? h.supportingFacts.join('; ')
-            : 'Подтверждено в рамках согласования проблемы с заказчиком',
-      })),
+    rootCauses:
+      state.customPrimaryCauses?.map((cause) => ({
+        cause,
+        confirmationLevel: 'confirmed' as const,
+        evidence: 'Указано заказчиком',
+      })) ??
+      confirmedHypotheses
+        .filter((h) => h.confidence !== 'rejected')
+        .slice(0, 4)
+        .map((h) => ({
+          cause: h.title,
+          confirmationLevel: h.confidence,
+          evidence:
+            h.supportingFacts.length > 0
+              ? h.supportingFacts.join('; ')
+              : 'Подтверждено в рамках согласования проблемы с заказчиком',
+        })),
     businessConsequences: proposal.businessConsequences,
     desiredOutcome: proposal.expectedOutcome,
     knownConstraints:
@@ -2086,8 +2279,12 @@ export async function processDiagnosticConfirmation(
 
   const finalTaskCard: DiagnosticBusinessTaskCard = {
     ...baseTaskCard,
-    confirmedProblem: llmRefinements.confirmedProblem ?? baseTaskCard.confirmedProblem,
-    desiredOutcome: llmRefinements.desiredOutcome ?? baseTaskCard.desiredOutcome,
+    confirmedProblem:
+      state.customProblemStatement ??
+      llmRefinements.confirmedProblem ??
+      baseTaskCard.confirmedProblem,
+    desiredOutcome:
+      state.customExpectedOutcome ?? llmRefinements.desiredOutcome ?? baseTaskCard.desiredOutcome,
   };
 
   const finalAiAssessment: AiSuitabilityAssessment = {
@@ -2097,12 +2294,16 @@ export async function processDiagnosticConfirmation(
   };
 
   if (input.customerNote !== undefined) state.customerNote = input.customerNote.trim() || null;
+  const completedAt = new Date().toISOString();
   const result: DiagnosticFinalResult = {
     customerNote: state.customerNote,
-    completedAt: new Date().toISOString(),
+    completedAt,
     taskCard: finalTaskCard,
     aiAssessment: finalAiAssessment,
   };
+  result.technicalSpec = buildVersionedSpecification(input.profile, state, result, completedAt);
+  state.tzVersion = result.technicalSpec.version;
+  const { estimatedBudgetRange } = result.technicalSpec;
 
   return {
     kbVersion: input.current.kbVersion,
@@ -2115,10 +2316,29 @@ export async function processDiagnosticConfirmation(
     facts,
     hypotheses: confirmedHypotheses,
     currentQuestion: null,
-    problemProposal: proposal,
+    problemProposal: { ...proposal, desiredTimeline, definedBudgetRub, estimatedBudgetRange },
     result,
     engineState: state,
   };
+}
+
+export function buildVersionedSpecification(
+  profile: BusinessProfile,
+  state: DiagnosticEngineInternalState,
+  result: DiagnosticFinalResult,
+  generatedAt = new Date().toISOString(),
+) {
+  return generateTechnicalSpecification({
+    version: (state.tzVersion ?? 0) + 1,
+    generatedAt,
+    profile,
+    description: state.businessDescription,
+    taskCard: result.taskCard,
+    assessment: result.aiAssessment,
+    desiredTimeline: state.desiredTimeline ?? '1_2_months',
+    definedBudgetRub: state.definedBudgetRub ?? null,
+    estimatedBudgetRange: estimateDiagnosticBudget(result.aiAssessment, state),
+  });
 }
 
 export function buildDiagnosticRequestSyncSummary(result: DiagnosticFinalResult): {

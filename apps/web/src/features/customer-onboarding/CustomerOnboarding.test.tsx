@@ -8,8 +8,9 @@ import {
   CUSTOMER_TRACK_OPTIONS,
   type CustomerUser,
   type DemoAccountsResponse,
+  type DiagnosticSession,
   MAX_BUSINESS_DOCUMENT_BYTES,
-  type RegisterCustomerRequest,
+  type StartDiagnosticSessionRequest,
   type VerifyBusinessProfileFieldsRequest,
 } from '@app/shared';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -23,6 +24,7 @@ import {
   clearOnboardingDraft,
   getOnboardingDraft,
   getPendingOnboardingFile,
+  saveOnboardingDraft,
 } from './onboarding-draft-storage';
 
 const NOW_ISO = '2026-12-11T10:00:00.000Z';
@@ -157,6 +159,45 @@ function makeEnrichedWorkspace(
   };
 }
 
+function makeDiagnosticSession(overrides: Partial<DiagnosticSession>): DiagnosticSession {
+  return {
+    id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    businessProfileId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    businessRequestId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    createdByUserId: customerUser.id,
+    kbVersion: 'v1',
+    requestType: 'knows_solution',
+    rawQuery: 'Ускорить обработку заявок B2B',
+    websiteUrl: 'https://vector.ru',
+    attachedDocumentIds: [],
+    status: 'questioning',
+    sufficiencyScore: 0.2,
+    prepopulatedSlotKeys: [],
+    classification: {
+      industry: 'Логистика и складской учёт',
+      businessFunctionL0: 'sales_and_marketing',
+      processFamilyL1: 'Обработка входящих заявок',
+      specificProcessL2: 'Приём и квалификация заявок',
+      workType: 'data_entry_and_sync',
+      businessObject: 'Входящая заявка',
+      symptomSummary: ['Клиенты ждут ответа'],
+      assumedGoal: 'Ускорить обработку заявок',
+      confidence: 0.5,
+    },
+    activeScenarios: [],
+    symptoms: [],
+    facts: [],
+    hypotheses: [],
+    turns: [],
+    currentQuestion: null,
+    problemProposal: null,
+    result: null,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    ...overrides,
+  };
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -187,7 +228,7 @@ describe('CustomerOnboarding', () => {
     vi.restoreAllMocks();
   });
 
-  it('switches among 3 entry scenarios with adaptive prompts, validates INN offline with zero business-profile calls, and opens 3-field Step 2 Auth Gate', async () => {
+  it('renders 3 entry segments and enforces the Stage 1 gate (segment + query or ТЗ file) with zero network calls before Stage 2', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = getRequestUrl(input);
       if (url.endsWith('/api/v1/auth/demo-accounts')) {
@@ -199,87 +240,85 @@ describe('CustomerOnboarding', () => {
     renderWithQueryClient(<CustomerGuestFlow />);
 
     expect(
-      screen.getByText('Шаг 1. Выбор сценария обращения и стартовый контекст'),
+      screen.getByRole('heading', { name: 'Этап 1. Первоначальный запрос' }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/2\. Телефон и код/)).toBeInTheDocument();
+    expect(screen.getByText(/8–9\. Подрядчики/)).toBeInTheDocument();
 
-    // Selecting each of the 3 entry scenarios dynamically updates label & placeholder
+    // All 3 segments are rendered and none is selected by default.
     for (const option of CUSTOMER_TRACK_OPTIONS) {
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(option.title) }));
-      const textarea = screen.getByLabelText(option.queryLabel);
-      expect(textarea).toHaveAttribute('placeholder', option.queryPlaceholder);
+      expect(screen.getByText(option.title)).toBeInTheDocument();
     }
+    expect(screen.getByRole('button', { name: /но не знаю решения/ })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
 
-    fireEvent.click(screen.getByRole('button', { name: /Знаю желаемое решение/ }));
-    fireEvent.change(screen.getByLabelText('ИНН ИП или ООО (необязательно)'), {
-      target: { value: '7707083890' },
-    });
+    // Gate: segment alone is not enough.
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /какое решение хочу/ }));
+    expect(screen.getByRole('button', { name: /какое решение хочу/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
 
-    const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('Контрольная сумма 10-значного ИНН не совпадает');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
-    expect(
-      screen.getByText('Шаг 1. Выбор сценария обращения и стартовый контекст'),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByText('Шаг 2. Регистрация для продолжения и автосбора профиля'),
-    ).not.toBeInTheDocument();
-    expect(fetchSpy).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByLabelText('ИНН ИП или ООО (необязательно)'), {
-      target: { value: '7707083893' },
-    });
-
-    expect(
-      screen.getByText(
-        'Формат ИНН проверен локально (ООО / Юрлицо). Данные компании будут собраны после регистрации.',
-      ),
-    ).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText('Название компании (необязательно)'), {
-      target: { value: 'ООО «Вектор»' },
-    });
-    fireEvent.change(screen.getByLabelText('Сайт компании (необязательно)'), {
-      target: { value: 'https://vector.ru' },
-    });
     const solutionOption = CUSTOMER_TRACK_OPTIONS.find((item) => item.id === 'knows_solution');
     expect(solutionOption).toBeDefined();
+
+    // Text query satisfies the gate.
     fireEvent.change(screen.getByLabelText(solutionOption?.queryLabel ?? ''), {
       target: { value: 'Внедрить ИИ-ассистента для обработки входящих заявок' },
     });
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Whitespace-only text does not satisfy the gate.
+    fireEvent.change(screen.getByLabelText(solutionOption?.queryLabel ?? ''), {
+      target: { value: '   ' },
+    });
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeDisabled();
+
+    // Attached ТЗ satisfies the gate and stays entirely offline.
+    const tzFile = new File(['Требования к автоматизации обработки заявок'], 'tz-logistics.txt', {
+      type: 'text/plain',
+    });
+    fireEvent.change(
+      screen.getByLabelText('Прикрепить существующее ТЗ или документ (необязательно)'),
+      { target: { files: [tzFile] } },
+    );
+
+    expect(screen.getByText(/tz-logistics\.txt/)).toBeInTheDocument();
+    expect(getPendingOnboardingFile()).toBe(tzFile);
+    expect(screen.getByRole('button', { name: 'Продолжить' })).toBeEnabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
 
     expect(
-      screen.getByText('Шаг 2. Регистрация для продолжения и автосбора профиля'),
+      screen.getByRole('heading', { name: 'Этап 2. Регистрация / авторизация' }),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText('Номер телефона')).toBeInTheDocument();
+    expect(screen.getByLabelText('ФИО')).toBeInTheDocument();
+    expect(screen.getByText(/tz-logistics\.txt/)).toBeInTheDocument();
 
     const businessProfileCalls = fetchSpy.mock.calls.filter(([input]) =>
       getRequestUrl(input).includes('/api/v1/business-profile'),
     );
     expect(businessProfileCalls).toHaveLength(0);
-
-    // Registration gate asks ONLY 3 inputs: fullName, email, password
-    const registerForm = screen
-      .getByRole('button', { name: 'Зарегистрироваться и собрать профиль' })
-      .closest('form');
-    expect(registerForm).not.toBeNull();
-    const formScope = within(registerForm as HTMLFormElement);
-    expect(formScope.getByLabelText('Имя и фамилия')).toBeInTheDocument();
-    expect(formScope.getByLabelText('Email')).toBeInTheDocument();
-    expect(formScope.getByLabelText('Пароль')).toBeInTheDocument();
-    expect(registerForm?.querySelectorAll('input')).toHaveLength(3);
-
-    expect(
-      await screen.findByRole('button', { name: 'Быстрый вход демо-заказчиком' }),
-    ).toBeInTheDocument();
   });
 
-  it('keeps attached ТЗ file offline before auth, submits chosen scenario to /onboarding/complete, and auto-uploads FormData to /documents after auth', async () => {
-    let capturedRegisterPayload: RegisterCustomerRequest | null = null;
+  it('verifies a phone code for an existing account, keeps the Stage 1 draft, and runs Stage 3 → Stage 4 → Stage 5 automatically', async () => {
+    let capturedSendPayload: { phone: string; fullName: string } | null = null;
+    let capturedVerifyPayload: {
+      phone: string;
+      fullName: string;
+      code: string;
+      companyName?: string;
+      companyWebsite?: string;
+    } | null = null;
     let capturedOnboardingPayload: CompleteCustomerOnboardingRequest | null = null;
-    let capturedAuthHeader: string | null = null;
-    let capturedUploadAuthHeader: string | null = null;
+    let capturedStartPayload: StartDiagnosticSessionRequest | null = null;
     const capturedUpload: { formData: FormData | null } = { formData: null };
 
     const createdFirstRequest: BusinessRequest = {
@@ -316,28 +355,60 @@ describe('CustomerOnboarding', () => {
       createdAt: NOW_ISO,
     };
 
+    const diagnosticSession = makeDiagnosticSession({
+      businessRequestId: createdFirstRequest.id,
+      attachedDocumentIds: [uploadedDoc.id],
+      rawQuery: 'Ускорить обработку заявок B2B',
+    });
+
     let currentWorkspace = makeEmptyWorkspace();
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = getRequestUrl(input);
+      const method = init?.method ?? 'GET';
 
       if (url.endsWith('/api/v1/auth/demo-accounts')) {
         return jsonResponse(demoAccountsPayload, 200);
       }
 
-      if (url.endsWith('/api/v1/auth/register/customer') && init?.method === 'POST') {
-        capturedRegisterPayload = JSON.parse(String(init.body)) as RegisterCustomerRequest;
-        return jsonResponse(customerSession, 201);
+      if (url.endsWith('/api/v1/auth/customer/phone/send-code') && method === 'POST') {
+        capturedSendPayload = JSON.parse(String(init?.body)) as {
+          phone: string;
+          fullName: string;
+        };
+        return jsonResponse(
+          {
+            normalizedPhone: '+79991234567',
+            isExistingAccount: true,
+            expiresInSeconds: 300,
+            devCode: '123456',
+          },
+          200,
+        );
       }
 
-      if (url.endsWith('/api/v1/business-profile/me') && (!init?.method || init.method === 'GET')) {
+      if (url.endsWith('/api/v1/auth/customer/phone/verify-code') && method === 'POST') {
+        capturedVerifyPayload = JSON.parse(String(init?.body)) as {
+          phone: string;
+          fullName: string;
+          code: string;
+          companyName?: string;
+          companyWebsite?: string;
+        };
+        return jsonResponse({ ...customerSession, reusedExistingAccount: true }, 200);
+      }
+
+      if (url.endsWith('/api/v1/auth/me') && method === 'GET') {
+        return jsonResponse(customerUser, 200);
+      }
+
+      if (url.endsWith('/api/v1/business-profile/me') && method === 'GET') {
         return jsonResponse(currentWorkspace, 200);
       }
 
-      if (url.endsWith('/api/v1/business-profile/onboarding/complete') && init?.method === 'POST') {
-        capturedAuthHeader = new Headers(init.headers).get('authorization');
+      if (url.endsWith('/api/v1/business-profile/onboarding/complete') && method === 'POST') {
         capturedOnboardingPayload = JSON.parse(
-          String(init.body),
+          String(init?.body),
         ) as CompleteCustomerOnboardingRequest;
         currentWorkspace = makeEnrichedWorkspace({
           requests: [createdFirstRequest],
@@ -345,9 +416,8 @@ describe('CustomerOnboarding', () => {
         return jsonResponse(currentWorkspace, 200);
       }
 
-      if (url.endsWith('/api/v1/business-profile/documents') && init?.method === 'POST') {
-        capturedUploadAuthHeader = new Headers(init.headers).get('authorization');
-        capturedUpload.formData = init.body instanceof FormData ? init.body : null;
+      if (url.endsWith('/api/v1/business-profile/documents') && method === 'POST') {
+        capturedUpload.formData = init?.body instanceof FormData ? init.body : null;
         currentWorkspace = {
           ...currentWorkspace,
           documents: [uploadedDoc],
@@ -355,85 +425,80 @@ describe('CustomerOnboarding', () => {
         return jsonResponse(uploadedDoc, 201);
       }
 
+      if (url.endsWith('/api/v1/diagnostic/sessions') && method === 'GET') {
+        return jsonResponse({ sessions: [] }, 200);
+      }
+
+      if (url.endsWith('/api/v1/diagnostic/sessions') && method === 'POST') {
+        capturedStartPayload = JSON.parse(String(init?.body)) as StartDiagnosticSessionRequest;
+        return jsonResponse(diagnosticSession, 201);
+      }
+
+      if (url.includes(`/api/v1/diagnostic/sessions/${diagnosticSession.id}`) && method === 'GET') {
+        return jsonResponse(diagnosticSession, 200);
+      }
+
       return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
     });
 
     const guestView = renderWithQueryClient(<CustomerGuestFlow />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Знаю желаемое решение/ }));
-    fireEvent.change(screen.getByLabelText('Название компании (необязательно)'), {
-      target: { value: 'ООО «Вектор»' },
-    });
-    fireEvent.change(screen.getByLabelText('ИНН ИП или ООО (необязательно)'), {
-      target: { value: '7707083893' },
-    });
-    fireEvent.change(screen.getByLabelText('Сайт компании (необязательно)'), {
-      target: { value: 'https://vector.ru' },
-    });
-
+    fireEvent.click(screen.getByRole('button', { name: /какое решение хочу/ }));
     const solutionOption = CUSTOMER_TRACK_OPTIONS.find((item) => item.id === 'knows_solution');
     fireEvent.change(screen.getByLabelText(solutionOption?.queryLabel ?? ''), {
       target: { value: 'Ускорить обработку заявок B2B' },
     });
 
-    // Attach ТЗ file on Step 1 — must make ZERO network requests before registration
     const tzFile = new File(['Требования к автоматизации обработки заявок'], 'tz-logistics.txt', {
       type: 'text/plain',
     });
     fireEvent.change(
       screen.getByLabelText('Прикрепить существующее ТЗ или документ (необязательно)'),
-      {
-        target: { files: [tzFile] },
-      },
+      { target: { files: [tzFile] } },
     );
-
-    expect(screen.getByText(/tz-logistics\.txt/)).toBeInTheDocument();
-    expect(getPendingOnboardingFile()).toBe(tzFile);
-    expect(fetchSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
 
-    // Auth gate shows summary badge for attached ТЗ without uploading yet
-    expect(
-      screen.getByText(
-        /Документ ТЗ: tz-logistics\.txt — загрузится в защищённое S3-хранилище после регистрации/,
-      ),
-    ).toBeInTheDocument();
-
-    const preRegisterDocumentCalls = fetchSpy.mock.calls.filter(([input]) =>
-      getRequestUrl(input).includes('/api/v1/business-profile/documents'),
-    );
-    expect(preRegisterDocumentCalls).toHaveLength(0);
-
-    fireEvent.change(screen.getByLabelText('Имя и фамилия'), {
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '+7 999 123-45-67' },
+    });
+    fireEvent.change(screen.getByLabelText('ФИО'), {
       target: { value: 'Ольга Соколова' },
     });
-    fireEvent.change(screen.getByLabelText('Email'), {
-      target: { value: 'olga@vector.ru' },
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код на телефон' }));
+
+    expect(
+      await screen.findByText('Тестовый код подтверждения (прототип): 123456'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Найден существующий аккаунт — ваш текущий запрос будет сохранён в нём.'),
+    ).toBeInTheDocument();
+    expect(capturedSendPayload).toEqual({
+      phone: '+79991234567',
+      fullName: 'Ольга Соколова',
     });
-    fireEvent.change(screen.getByLabelText('Пароль'), {
-      target: { value: 'SecretPass123!' },
+
+    fireEvent.change(screen.getByLabelText('Код подтверждения'), {
+      target: { value: '123456' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Зарегистрироваться и собрать профиль' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить и продолжить' }));
 
     await waitFor(() => {
       expect(getStoredAuthToken()).toBe('customer-onboarding-jwt-token');
     });
 
-    expect(capturedRegisterPayload).toEqual({
+    expect(capturedVerifyPayload).toEqual({
+      phone: '+79991234567',
       fullName: 'Ольга Соколова',
-      email: 'olga@vector.ru',
-      password: 'SecretPass123!',
-      companyName: 'ООО «Вектор»',
-      companyWebsite: 'https://vector.ru',
+      code: '123456',
     });
 
-    // Draft and pending file remain available until CustomerBusinessWorkspace claims them
+    // Draft and pending file survive the existing-account login for Stage 3.
     expect(getOnboardingDraft()).toEqual({
       customerTrack: 'knows_solution',
-      companyName: 'ООО «Вектор»',
-      inn: '7707083893',
-      website: 'https://vector.ru',
+      companyName: '',
+      inn: '',
+      website: '',
       initialQuery: 'Ускорить обработку заявок B2B',
       requestType: 'knows_solution',
     });
@@ -449,23 +514,49 @@ describe('CustomerOnboarding', () => {
       />,
     );
 
-    expect(await screen.findByText('Логистика и складской учёт')).toBeInTheDocument();
-    expect(await screen.findByText('tz-logistics.txt')).toBeInTheDocument();
-    // The diagnostic endpoint returns 404 here. Manual start remains available.
-    expect(screen.getByRole('button', { name: 'Запустить AI-диагностику' })).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Этап 3. Контекст бизнеса' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Ускорить обработку заявок B2B')).toBeInTheDocument();
+    expect(screen.getByText('tz-logistics.txt')).toBeInTheDocument();
 
-    expect(capturedAuthHeader).toBe('Bearer customer-onboarding-jwt-token');
+    fireEvent.change(screen.getByLabelText('Ссылка на сайт компании (опционально)'), {
+      target: { value: 'https://vector.ru' },
+    });
+    fireEvent.change(screen.getByLabelText('Описание бизнеса и дополнительная информация'), {
+      target: { value: 'Оператор складской логистики B2B' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти к анализу' }));
+
+    expect(await screen.findByLabelText('Этап 4. Первоначальный анализ')).toBeInTheDocument();
+    expect(screen.getByText('Заявка получена.')).toBeInTheDocument();
+    expect(screen.getByText('Анализируем информацию о компании.')).toBeInTheDocument();
+    expect(screen.getByText('Изучаем первоначальный запрос.')).toBeInTheDocument();
+    expect(screen.getByText('Определяем бизнес-процессы и симптомы.')).toBeInTheDocument();
+    expect(screen.getByText('Формируем уточняющие вопросы.')).toBeInTheDocument();
+
+    // Stage 4 automatically transitions to Stage 5 diagnostics.
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('heading', { name: 'AI-диагностика бизнес-задачи' }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    expect(getOnboardingDraft()).toBeNull();
+    expect(getPendingOnboardingFile()).toBeNull();
+
     expect(capturedOnboardingPayload).toEqual({
       customerTrack: 'knows_solution',
       companyName: 'ООО «Вектор»',
-      inn: '7707083893',
       website: 'https://vector.ru',
+      businessDescription: 'Оператор складской логистики B2B',
       initialQuery: 'Ускорить обработку заявок B2B',
       requestType: 'knows_solution',
     });
 
-    expect(capturedUploadAuthHeader).toBe('Bearer customer-onboarding-jwt-token');
     expect(capturedUpload.formData).not.toBeNull();
     expect(capturedUpload.formData?.get('kind')).toBe('technical_spec');
     expect(capturedUpload.formData?.get('businessRequestId')).toBe(createdFirstRequest.id);
@@ -473,8 +564,60 @@ describe('CustomerOnboarding', () => {
     expect(uploadedEntry).toBeInstanceOf(File);
     expect((uploadedEntry as File).name).toBe('tz-logistics.txt');
 
-    expect(getOnboardingDraft()).toBeNull();
-    expect(getPendingOnboardingFile()).toBeNull();
+    expect(capturedStartPayload).toEqual({
+      businessRequestId: createdFirstRequest.id,
+      requestType: 'knows_solution',
+      rawQuery: 'Ускорить обработку заявок B2B',
+      websiteUrl: 'https://vector.ru',
+      businessDescription: 'Оператор складской логистики B2B',
+      documentIds: [uploadedDoc.id],
+    });
+
+    const diagnosticCalls = fetchSpy.mock.calls.filter(([input]) =>
+      getRequestUrl(input).includes('/api/v1/diagnostic/sessions'),
+    );
+    expect(diagnosticCalls.length).toBeGreaterThan(0);
+  });
+
+  it('pre-populates Stage 3 website and description from the saved company profile', async () => {
+    saveOnboardingDraft({
+      customerTrack: 'knows_solution',
+      companyName: '',
+      inn: '',
+      website: '',
+      initialQuery: 'Снизить нагрузку на первую линию поддержки',
+      requestType: 'knows_solution',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/api/v1/business-profile/me') && (!init?.method || init.method === 'GET')) {
+        return jsonResponse(makeEnrichedWorkspace(), 200);
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    renderWithQueryClient(
+      <CustomerBusinessWorkspace
+        user={customerUser}
+        token="customer-onboarding-jwt-token"
+        onLogout={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Этап 3. Контекст бизнеса' }),
+    ).toBeInTheDocument();
+
+    const websiteInput = screen.getByLabelText('Ссылка на сайт компании (опционально)');
+    const descriptionInput = screen.getByLabelText('Описание бизнеса и дополнительная информация');
+
+    await waitFor(() => {
+      expect(websiteInput).toHaveValue('https://vector.ru');
+      expect(descriptionInput).toHaveValue('Оператор складской логистики для B2B-клиентов');
+    });
+
+    expect(screen.getByText(/Найден ранее сохранённый профиль компании/)).toBeInTheDocument();
   });
 
   it('normalizes legacy test_1/test_2/test_3 drafts in sessionStorage to the 3 entry scenarios', () => {

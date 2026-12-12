@@ -1,5 +1,6 @@
 import type {
   ApiError,
+  ApproveTechnicalSpecRequest,
   ConfirmDiagnosticProblemRequest,
   DiagnosticSession,
   ExpertReviewTriggerReason,
@@ -9,6 +10,7 @@ import type {
   ResolveExpertReviewInput,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
+  UpdateDiagnosticConfirmationDraftRequest,
   UpdateDiagnosticCustomerNoteRequest,
 } from '@app/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -192,6 +194,36 @@ export function useConfirmDiagnosticProblem(token: string | null, sessionId: str
   );
 }
 
+export function useUpdateDiagnosticConfirmationDraft(
+  token: string | null,
+  sessionId: string | null,
+) {
+  return useSessionMutation<UpdateDiagnosticConfirmationDraftRequest>(
+    token,
+    sessionId,
+    (request, options) => sessionApi['confirmation-draft'].$patch(request, options),
+    ['business-profile'],
+  );
+}
+
+export function useReopenDiagnosticConfirmation(token: string | null, sessionId: string | null) {
+  return useSessionMutation<void>(
+    token,
+    sessionId,
+    ({ param }, options) => sessionApi['reopen-confirmation'].$post({ param }, options),
+    ['business-profile'],
+  );
+}
+
+export function useApproveTechnicalSpec(token: string | null, sessionId: string | null) {
+  return useSessionMutation<ApproveTechnicalSpecRequest>(
+    token,
+    sessionId,
+    (request, options) => sessionApi['approve-tz'].$post(request, options),
+    ['business-profile'],
+  );
+}
+
 export function useFocusDiagnosticPain(token: string | null, sessionId: string | null) {
   return useSessionMutation<FocusMixedPainRequest>(
     token,
@@ -206,6 +238,7 @@ export function useUpdateDiagnosticCustomerNote(token: string | null, sessionId:
     token,
     sessionId,
     (request, options) => sessionApi.note.$patch(request, options),
+    ['project-matching', token, sessionId],
   );
 }
 
@@ -225,6 +258,10 @@ export function useResolveExpertReview(token: string | null, sessionId: string |
 }
 
 export function useDiagnosticApproval(token: string, session: DiagnosticSession) {
+  const reopen = useReopenDiagnosticConfirmation(token, session.id);
+  const approve = useApproveTechnicalSpec(token, session.id);
+  const [viewSpec, setViewSpec] = useState(false);
+  const spec = session.result?.technicalSpec;
   const update = useUpdateDiagnosticCustomerNote(token, session.id);
   const request = useRequestExpertReview(token, session.id);
   const resolve = useResolveExpertReview(token, session.id);
@@ -252,6 +289,16 @@ export function useDiagnosticApproval(token: string, session: DiagnosticSession)
     setConclusion,
     recommendation,
     confirmInput: { decision: 'confirm', ...note } as const,
+    showMatching: Boolean(spec?.approvedAt) && !viewSpec,
+    setViewSpec,
+    reopen: () => reopen.mutate(),
+    approve: () =>
+      approve.mutate({
+        customerNote: customerNote.trim(),
+        desiredTimeline: spec?.desiredTimeline,
+        definedBudgetRub: spec?.definedBudgetRub,
+      }),
+    specError: reopen.error ?? approve.error,
     saveNote: () =>
       update.mutate({ customerNote: customerNote.trim() }, { onSuccess: () => setNoteDraft(null) }),
     requestReview: () => request.mutate(comment.trim() ? { customerComment: comment.trim() } : {}),
@@ -260,7 +307,12 @@ export function useDiagnosticApproval(token: string, session: DiagnosticSession)
         ...(conclusion.trim() ? { expertConclusion: conclusion.trim() } : {}),
         ...(session.status === 'awaiting_confirmation' ? note : {}),
       }),
-    isPending: update.isPending || request.isPending || resolve.isPending,
+    isPending:
+      reopen.isPending ||
+      approve.isPending ||
+      update.isPending ||
+      request.isPending ||
+      resolve.isPending,
     noteError: update.error,
     reviewError: request.error ?? resolve.error,
   };

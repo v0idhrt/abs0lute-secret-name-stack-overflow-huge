@@ -23,6 +23,7 @@ import {
 } from '@app/shared';
 import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { DiagnosticWorkspacePanel } from '@/features/diagnostic';
+import { Stage3BusinessContext, Stage4InitialAnalysis } from './CustomerAnalysisStages';
 import {
   downloadBusinessDocument,
   formatFileSize,
@@ -889,10 +890,13 @@ function WorkspaceProfileView({
       <header className="space-y-3 text-xs text-slate-300">
         <ol aria-label="Этапы обращения" className="flex flex-wrap gap-2">
           <li>1. Запрос</li>
-          <li>2. Регистрация + параллельный Deep-Search</li>
-          <li>3. Общение</li>
-          <li>4. Утв. ТЗ / 4.1 Тех. эксперт</li>
-          <li className="text-slate-400">5. Подбор исполнителей (скоро)</li>
+          <li>2. Телефон и код</li>
+          <li>3. Контекст бизнеса</li>
+          <li>4. Анализ</li>
+          <li className="font-medium text-slate-100">5. Диагностика</li>
+          <li>6. Подтверждение</li>
+          <li>7. ТЗ</li>
+          <li>8–9. Подрядчики</li>
         </ol>
         {!isFocusedPipelineMode && pipelineControls}
       </header>
@@ -924,6 +928,7 @@ function WorkspaceProfileView({
           token={token}
           initialActiveSessionId={pipeline.initialActiveSessionId}
           profile={profile}
+          systems={systems}
           requests={requests}
           documents={documents}
           selectedRequest={selectedDiagnosticRequest}
@@ -1512,8 +1517,17 @@ export function CustomerBusinessWorkspace({
   const {
     workspaceQuery,
     completeOnboardingMutation,
-    isProcessingDraft,
     autoUploadError,
+    onboardingStage,
+    analysisStepIndex,
+    analysisError,
+    draft,
+    pendingFileName,
+    contextWebsite,
+    contextBusinessDescription,
+    setContextWebsite,
+    setContextBusinessDescription,
+    runInitialAnalysis,
     pipeline,
   } = useCustomerPipeline(token, user.customerProfile.companyName);
 
@@ -1557,18 +1571,34 @@ export function CustomerBusinessWorkspace({
     );
   }
 
-  if (completeOnboardingMutation.isPending || isProcessingDraft) {
+  const workspace = workspaceQuery.data;
+
+  if (onboardingStage === 'stage4_analysis') {
+    return <Stage4InitialAnalysis stepIndex={analysisStepIndex} />;
+  }
+
+  if (onboardingStage === 'stage3_context' && draft) {
     return (
-      <section
-        aria-busy="true"
-        className="rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-sm text-slate-300"
-      >
-        Собираем контекст компании (Deep-Search) и готовим диагностику…
-      </section>
+      <Stage3BusinessContext
+        draft={draft}
+        pendingFileName={pendingFileName}
+        website={contextWebsite}
+        businessDescription={contextBusinessDescription}
+        hasExistingProfile={Boolean(workspace?.profile)}
+        isSubmitting={completeOnboardingMutation.isPending}
+        errorMessage={analysisError}
+        onWebsiteChange={setContextWebsite}
+        onBusinessDescriptionChange={setContextBusinessDescription}
+        onSubmit={() => {
+          void runInitialAnalysis({
+            website: contextWebsite,
+            businessDescription: contextBusinessDescription,
+          });
+        }}
+      />
     );
   }
 
-  const workspace = workspaceQuery.data;
   if (!workspace || workspace.profile === null) {
     return (
       <EmptyProfileSetupCard

@@ -1,4 +1,10 @@
 export {
+  Stage3BusinessContext,
+  type Stage3BusinessContextProps,
+  Stage4InitialAnalysis,
+  type Stage4InitialAnalysisProps,
+} from './CustomerAnalysisStages';
+export {
   CustomerBusinessWorkspace,
   type CustomerBusinessWorkspaceProps,
 } from './CustomerBusinessWorkspace';

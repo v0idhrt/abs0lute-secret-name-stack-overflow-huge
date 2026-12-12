@@ -1,22 +1,29 @@
+import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
 import type {
   AuthSessionResponse,
   AuthUser,
+  CustomerPhoneVerifyResponse,
   DemoAccountsResponse,
   LoginRequest,
   RegisterCustomerRequest,
   RegisterExecutorRequest,
+  SendCustomerPhoneCodeRequest,
+  SendCustomerPhoneCodeResponse,
   UserRole,
+  VerifyCustomerPhoneCodeRequest,
 } from '@app/shared';
 import { hashPassword, issueAccessToken, verifyAccessToken, verifyPassword } from './auth.crypto';
 import { getAuthRepository, type StoredAuthUser } from './auth.repository';
 import { getDemoAccountsPreview, normalizeEmail } from './auth.seed';
+import { consumePhoneCode, issuePhoneCode, PHONE_CODE_TTL_SECONDS } from './phone-codes';
 
 function toAuthUser(user: StoredAuthUser): AuthUser {
   const base = {
     id: user.id,
     email: user.email,
+    phone: user.phone ?? null,
     fullName: user.fullName,
     isDemo: user.isDemo,
     createdAt: user.createdAt.toISOString(),
@@ -190,3 +197,54 @@ export async function getCurrentUserFromHeader(authHeader: string | undefined): 
     throw unauthorized();
   }
 }
+
+async function findCustomerByPhone(phone: string) {
+  const user = await getAuthRepository().findByPhone(phone);
+  if (user?.role === 'executor') {
+    throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту исполнителя', 403);
+  }
+  return user;
+}
+
+export async function sendCustomerPhoneCode(
+  input: SendCustomerPhoneCodeRequest,
+): Promise<SendCustomerPhoneCodeResponse> {
+  const existing = await findCustomerByPhone(input.phone);
+  const devCode = issuePhoneCode(input.phone);
+  recordDomainEvent('auth', 'customer_phone_code_sent', 'ok');
+  return {
+    normalizedPhone: input.phone,
+    isExistingAccount: existing !== null,
+    expiresInSeconds: PHONE_CODE_TTL_SECONDS,
+    devCode,
+  };
+}
+
+export async function verifyCustomerPhoneCode(
+  input: VerifyCustomerPhoneCodeRequest,
+): Promise<CustomerPhoneVerifyResponse> {
+  consumePhoneCode(input.phone, input.code);
+  const existing = await findCustomerByPhone(input.phone);
+  const user =
+    existing ??
+    (await getAuthRepository().create({
+      phone: input.phone,
+      email: `phone-${input.phone.replace(/\D+/g, '')}-${randomUUID().slice(0, 8)}@customer.local`,
+      passwordHash: hashPassword(randomUUID()),
+      role: 'customer',
+      fullName: input.fullName.trim(),
+      customerProfile: {
+        companyName: input.companyName?.trim() || 'Компания заказчика',
+        companyWebsite: input.companyWebsite?.trim() || null,
+        businessDescription: input.businessDescription?.trim() || null,
+        position: null,
+        industry: null,
+        businessGoal: null,
+      },
+    }));
+  const session = await createSession(user);
+  recordDomainEvent('auth', existing ? 'customer_phone_login' : 'customer_phone_registered', 'ok');
+  return { ...session, reusedExistingAccount: existing !== null };
+}
+
+export { resetPhoneVerificationCodesForTests } from './phone-codes';

@@ -1,6 +1,7 @@
 import { recordErrorEvent } from '@api/core/metrics';
 import {
   ApiErrorSchema,
+  ApproveTechnicalSpecRequestSchema,
   ConfirmDiagnosticProblemRequestSchema,
   DiagnosticSessionSchema,
   FocusMixedPainRequestSchema,
@@ -9,18 +10,22 @@ import {
   ResolveExpertReviewInputSchema,
   StartDiagnosticSessionRequestSchema,
   SubmitDiagnosticAnswerRequestSchema,
+  UpdateDiagnosticConfirmationDraftRequestSchema,
   UpdateDiagnosticCustomerNoteRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
+  approveMyTechnicalSpec,
   confirmMyDiagnosticProblem,
   focusMyDiagnosticPain,
   getMyDiagnosticSession,
   listMyDiagnosticSessions,
+  reopenMyDiagnosticConfirmation,
   requestMyExpertReview,
   resolveMyExpertReview,
   startMyDiagnosticSession,
   submitMyDiagnosticAnswer,
+  updateMyDiagnosticConfirmationDraft,
   updateMyDiagnosticNote,
 } from './diagnostic.service';
 
@@ -322,6 +327,76 @@ export const diagnosticRoutes = new OpenAPIHono({
     );
     return c.json(updated, 200);
   })
+  .openapi(
+    createRoute({
+      method: 'patch',
+      path: '/sessions/{sessionId}/confirmation-draft',
+      tags: ['Diagnostic'],
+      summary: 'Edit the business profile and recalculate the proposal',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: UpdateDiagnosticConfirmationDraftRequestSchema },
+          },
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) =>
+      c.json(
+        await updateMyDiagnosticConfirmationDraft(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/reopen-confirmation',
+      tags: ['Diagnostic'],
+      summary: 'Return to diagnostic confirmation',
+      request: { params: SessionIdParamSchema },
+      responses: sessionResponses,
+    }),
+    async (c) =>
+      c.json(
+        await reopenMyDiagnosticConfirmation(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/approve-tz',
+      tags: ['Diagnostic'],
+      summary: 'Approve the technical specification',
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: ApproveTechnicalSpecRequestSchema } },
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) =>
+      c.json(
+        await approveMyTechnicalSpec(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
   .openapi(confirmProblemRoute, async (c) => {
     const { sessionId } = c.req.valid('param');
     const updated = await confirmMyDiagnosticProblem(

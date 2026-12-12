@@ -10,8 +10,10 @@ import type {
   DiagnosticSession,
   DiagnosticSessionSummary,
   ExpertReviewRecord,
+  ProblemConfirmationProposal,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
+  TechnicalSpecification,
 } from '@app/shared';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -448,6 +450,7 @@ describe('DiagnosticEngine UI', () => {
     };
     const writes: string[] = [];
     const starts: StartDiagnosticSessionRequest[] = [];
+    const uploadedFor: FormDataEntryValue[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = getRequestUrl(input);
       if (url.endsWith('/business-profile/me')) return jsonResponse(workspace);
@@ -458,6 +461,8 @@ describe('DiagnosticEngine UI', () => {
       }
       if (url.endsWith('/business-profile/documents')) {
         writes.push('upload');
+        if (init?.body instanceof FormData)
+          uploadedFor.push(...init.body.getAll('businessRequestId'));
         workspace = { ...workspace, documents: [existingDoc] };
         return jsonResponse(existingDoc, 201);
       }
@@ -472,16 +477,22 @@ describe('DiagnosticEngine UI', () => {
     renderWithQueryClient(
       <CustomerBusinessWorkspace user={customerUser} token={TOKEN} onLogout={vi.fn()} />,
     );
-    expect(await screen.findByText(Q_SINGLE_CHOICE.title)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Перейти к анализу' }));
+    expect(
+      await screen.findByRole('region', { name: 'Этап 4. Первоначальный анализ' }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(Q_SINGLE_CHOICE.title, {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
     expect(writes).toEqual(['complete', 'upload', 'start']);
+    expect(uploadedFor).toEqual([REQUEST_ID]);
     expect(starts).toEqual([
-      {
-        businessRequestId: REQUEST_ID,
+      expect.objectContaining({
         requestType: 'knows_problem',
         rawQuery: businessRequest.rawQuery,
         websiteUrl: 'https://logistik.ru',
         documentIds: [EXISTING_DOC_ID],
-      },
+      }),
     ]);
     const context = screen.getByRole('region', {
       name: 'Параллельно собранный контекст компании (Deep-Search)',
@@ -621,6 +632,259 @@ describe('DiagnosticEngine UI', () => {
       expect(rag).toHaveTextContent(text);
   });
 
+  it('не повторяет вопрос, ответ на который получен до диагностики', async () => {
+    const session = makeBaseSession({ prepopulatedSlotKeys: [Q_SINGLE_CHOICE.slotKey] });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      jsonResponse(getRequestUrl(input).endsWith('/sessions') ? { sessions: [] } : session),
+    );
+    renderWithQueryClient(
+      <DiagnosticWorkspacePanel
+        token={TOKEN}
+        profile={businessProfile}
+        requests={[]}
+        documents={[]}
+        initialActiveSessionId={SESSION_ID}
+      />,
+    );
+    expect(await screen.findByText('Этап 5. Интеллектуальная диагностика')).toBeInTheDocument();
+    expect(screen.getByText(/известные факты повторно не запрашиваются/)).toBeInTheDocument();
+    expect(screen.queryByText(Q_SINGLE_CHOICE.title)).not.toBeInTheDocument();
+  });
+
+  it('пересчитывает результат после правок, возвращает из ТЗ к диагностике и утверждает новую версию', async () => {
+    const estimatedBudgetRange = {
+      minRub: 100000,
+      maxRub: 200000,
+      formattedLabel: '100–200 тыс. ₽',
+      breakdownHint: 'Интеграция и запуск',
+    };
+    const initial: ProblemConfirmationProposal = {
+      revision: 1,
+      problemTitle: 'Обработка заявок',
+      problemStatement: 'Заявки обрабатывают вручную',
+      affectedProcesses: [],
+      separatedSymptoms: [],
+      verifiedFacts: ['Пять филиалов'],
+      primaryCauses: [{ title: 'Нет связи с CRM', confidence: 'high', evidence: 'Интервью' }],
+      businessConsequences: [],
+      expectedOutcome: 'Ускорить обработку',
+      correctionFeedbackHistory: [],
+      proposedSolution: 'system_integration',
+      approachRationale: 'Достаточно интеграции',
+      isAiNeeded: false,
+      aiSuitabilityVerdict: 'not_needed',
+      estimatedBudgetRange,
+    };
+    const terms = { desiredTimeline: '3_4_months', definedBudgetRub: 350000 } as const;
+    const revised: ProblemConfirmationProposal = {
+      ...initial,
+      ...terms,
+      revision: 2,
+      problemStatement: 'Требуется разбор свободного текста',
+      primaryCauses: [{ title: 'Разные шаблоны', confidence: 'high', evidence: 'Обращения' }],
+      expectedOutcome: 'Распознавать письма',
+      proposedSolution: 'combined_solution',
+      approachRationale: 'Письма приходят в свободной форме',
+      isAiNeeded: true,
+      aiSuitabilityVerdict: 'recommended',
+      estimatedBudgetRange: {
+        ...estimatedBudgetRange,
+        minRub: 300000,
+        maxRub: 400000,
+        formattedLabel: '300–400 тыс. ₽',
+      },
+    };
+    const spec: TechnicalSpecification = {
+      ...terms,
+      version: 1,
+      generatedAt: NOW_ISO,
+      approvedAt: null,
+      title: 'Разбор писем',
+      executiveSummary: 'Автоматизировать входящие заявки',
+      sections: [
+        { id: 'requirements', title: 'Требования', content: 'Извлекать адрес доставки' },
+        { id: 'test', title: 'Приёмка', content: 'Точность выше 95%' },
+      ],
+      recommendedApproach: 'combined_solution',
+      isAiNeeded: true,
+      estimatedBudgetRange: revised.estimatedBudgetRange ?? estimatedBudgetRange,
+    };
+    const awaiting = makeBaseSession({
+      status: 'awaiting_confirmation',
+      currentQuestion: null,
+      problemProposal: initial,
+    });
+    const calls: unknown[] = [];
+    let version = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
+      if (url.endsWith(`/diagnostic/sessions/${SESSION_ID}`)) return jsonResponse(awaiting);
+      if (url.endsWith(`/matching/projects/${SESSION_ID}`))
+        return jsonResponse({
+          sessionId: SESSION_ID,
+          projectTitle: 'Проект разбора писем',
+          approvedTz: { ...spec, version, approvedAt: NOW_ISO },
+          ...terms,
+          estimatedBudgetRange: spec.estimatedBudgetRange,
+          recommendedContractors: [
+            {
+              contractor: {
+                id: 'studio',
+                name: 'Интегратор',
+                headline: 'Внедрение CRM',
+                city: 'Казань',
+                organizationType: 'studio',
+                description: 'Интеграции',
+                competencies: ['CRM'],
+                services: ['Внедрение'],
+                systemsStack: ['1С'],
+                verifiedResultsSummary: [],
+                verificationStatus: 'verified_company',
+                reputationScore: 5,
+                completedPilotsCount: 1,
+              },
+              relevanceScore: 88,
+              matchArguments: ['Опыт интеграций'],
+              relevantCases: [],
+            },
+          ],
+          proposals: [],
+          customerNote: 'Только пилот',
+        });
+      const action = url.split('/').pop();
+      const payload = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push([init?.method, action, payload]);
+      if (action === 'confirmation-draft' || action === 'reopen-confirmation')
+        return jsonResponse({ ...awaiting, problemProposal: revised });
+      if (action === 'confirm') version++;
+      if (action === 'confirm' || action === 'approve-tz')
+        return jsonResponse({
+          ...awaiting,
+          status: 'completed',
+          problemProposal: revised,
+          result: {
+            ...makeNonAiResult(),
+            customerNote: payload.customerNote,
+            technicalSpec: {
+              ...spec,
+              version,
+              approvedAt: action === 'approve-tz' ? NOW_ISO : null,
+            },
+          },
+        });
+      return jsonResponse({}, 404);
+    });
+    const client = createQueryClient(false);
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    render(
+      <QueryClientProvider client={client}>
+        <DiagnosticWorkspacePanel
+          token={TOKEN}
+          profile={businessProfile}
+          requests={[]}
+          documents={[]}
+          systems={[
+            {
+              id: EXISTING_DOC_ID,
+              businessProfileId: PROFILE_ID,
+              name: 'Старая система',
+              category: 'CRM',
+              usageStatus: 'partial',
+              purpose: null,
+              updatedAt: NOW_ISO,
+            },
+          ]}
+          initialActiveSessionId={SESSION_ID}
+        />
+      </QueryClientProvider>,
+    );
+    const left = await screen.findByRole('region', { name: 'Профиль бизнеса' });
+    expect(left).toHaveTextContent('Пять филиалов');
+    expect(left).toHaveTextContent('Старая система');
+    const right = screen.getByRole('region', { name: 'Результат диагностики' });
+    expect(right).toHaveTextContent('100–200 тыс. ₽');
+    fireEvent.click(screen.getByText(/Самостоятельно отредактировать/));
+    const change = (label: string | RegExp, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    change('Название компании', 'Новая компания');
+    change('Отрасль', 'Производство и промышленность');
+    expect(screen.queryByLabelText('Своя отрасль')).not.toBeInTheDocument();
+    change('Отрасль', 'Другая отрасль');
+    change('Своя отрасль', 'Почтовая логистика');
+    change(/Масштаб компании/, '201-500');
+    fireEvent.click(screen.getByText('Удалить систему 1'));
+    fireEvent.click(screen.getByText('Добавить систему'));
+    change('Категория системы 1', 'ERP');
+    change('Название системы 1', '1С');
+    change('Выявленная проблема', revised.problemStatement);
+    change(/Причины проблемы/, 'А');
+    fireEvent.click(screen.getByText('Сохранить и пересчитать рекомендации'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Укажите от 1 до 10 причин');
+    expect(calls).toHaveLength(0);
+    change(/Причины проблемы/, 'Разные шаблоны');
+    change('Желаемый результат', revised.expectedOutcome);
+    change('Желаемый срок реализации', terms.desiredTimeline);
+    change(/Целевой бюджет/, '350000');
+    fireEvent.click(screen.getByText('Сохранить и пересчитать рекомендации'));
+    expect(await screen.findByText('Редакция #2')).toBeInTheDocument();
+    expect(calls[0]).toEqual([
+      'PATCH',
+      'confirmation-draft',
+      {
+        ...terms,
+        companyName: 'Новая компания',
+        industry: 'Почтовая логистика',
+        employeeRange: '201-500',
+        systems: [{ category: 'ERP', name: '1С', usageStatus: 'active' }],
+        primaryCauses: ['Разные шаблоны'],
+        problemStatement: revised.problemStatement,
+        expectedOutcome: revised.expectedOutcome,
+      },
+    ]);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['business-profile'] });
+    for (const text of [
+      'Комбинированное решение',
+      'ИИ целесообразен',
+      '300–400 тыс. ₽',
+      'Письма приходят в свободной форме',
+    ])
+      expect(right).toHaveTextContent(text);
+    fireEvent.click(screen.getByText('Подтвердить результат'));
+    expect(await screen.findByText('Версия ТЗ v1')).toBeInTheDocument();
+    const tz = screen.getByRole('region', { name: 'Техническое задание' });
+    expect(tz).toHaveTextContent('Основной текст ТЗ напрямую не редактируется.');
+    const article = within(tz).getByRole('article');
+    expect(article).toHaveTextContent('Извлекать адрес доставки');
+    expect(article).toHaveTextContent('Точность выше 95%');
+    expect(article).toHaveTextContent('3–4 месяца');
+    expect(article.querySelector('input,textarea,[contenteditable]')).toBeNull();
+    fireEvent.click(screen.getByText(/Изменить существенные требования/));
+    fireEvent.click(await screen.findByText('Подтвердить результат'));
+    expect(await screen.findByText('Версия ТЗ v2')).toBeInTheDocument();
+    change('Дополнительные примечания заказчика', '  Только пилот ');
+    fireEvent.click(screen.getByText('Утвердить ТЗ и подобрать подрядчиков'));
+    expect(await screen.findByText('Проект разбора писем')).toBeInTheDocument();
+    expect(calls.slice(1)).toEqual([
+      ['POST', 'confirm', { decision: 'confirm', ...terms }],
+      ['POST', 'reopen-confirmation', undefined],
+      ['POST', 'confirm', { decision: 'confirm', ...terms }],
+      ['POST', 'approve-tz', { ...terms, customerNote: 'Только пилот' }],
+    ]);
+    fireEvent.click(screen.getByLabelText('Выбрать для предложения'));
+    change(/Сопроводительное письмо/, 'Черновик письма');
+    fireEvent.click(screen.getByText('Этап 7. Утверждённое ТЗ'));
+    expect(
+      screen.queryByRole('form', { name: 'Предложение сотрудничества' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Версия ТЗ v2')).toBeInTheDocument();
+    expect(screen.getByText('Вернуться к результатам диагностики')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Этапы 8–9. Подбор подрядчиков и предложения'));
+    expect(screen.getByRole('heading', { name: 'Этап 8. Подбор подрядчиков' })).toBeVisible();
+    expect(screen.getByLabelText('Выбрать для предложения')).toBeChecked();
+    expect(screen.getByLabelText(/Сопроводительное письмо/)).toHaveValue('Черновик письма');
+  });
+
   it('saves and edits the customer note, then verifies the task with an expert and records a RAG case', async () => {
     const proposal = makeBaseSession({
       status: 'awaiting_confirmation',
@@ -696,10 +960,8 @@ describe('DiagnosticEngine UI', () => {
     const note = await screen.findByLabelText('Примечание заказчика к ТЗ (необязательно)');
     expect(screen.getByText(/Рекомендуем проверку.*Несколько итераций/)).toBeInTheDocument();
     fireEvent.change(note, { target: { value: '  Начать с отдела продаж  ' } });
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Подтвердить проблему и сформировать карточку задачи' }),
-    );
-    const editor = await screen.findByLabelText('Примечание заказчика для исполнителей');
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить результат' }));
+    const editor = await screen.findByLabelText('Дополнительные примечания заказчика');
     expect(editor).toHaveValue('Начать с отдела продаж');
     fireEvent.change(editor, { target: { value: '  Пилот в Москве  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить примечание к ТЗ' }));
@@ -708,9 +970,7 @@ describe('DiagnosticEngine UI', () => {
     );
     expect(screen.getByText('Пилот в Москве', { selector: 'p' })).toBeInTheDocument();
 
-    const expert = within(
-      screen.getByRole('region', { name: 'Шаг 4.1. Утверждение ТЗ с тех. экспертом' }),
-    );
+    const expert = within(screen.getByRole('region', { name: 'Проверка ТЗ с тех. экспертом' }));
     expect(expert.getByText(/Депозит ревью/)).toBeInTheDocument();
     fireEvent.change(
       expert.getByLabelText('Комментарий или вопрос тех. эксперту (необязательно)'),
@@ -731,12 +991,21 @@ describe('DiagnosticEngine UI', () => {
     expect(expert.getByText('API подходит')).toBeInTheDocument();
     expect(expert.getByText('Кейс сохранён в базу RAG (case-13)')).toBeInTheDocument();
     const readiness = screen.getByRole('region', {
-      name: 'Готовность к Шагу 5: Подбор исполнителей',
+      name: 'Готовность к подбору подрядчиков',
     });
     expect(readiness).toHaveTextContent('Проверено тех. экспертом');
     expect(readiness).toHaveTextContent('Интеграция систем');
     expect(calls).toEqual([
-      ['POST', 'confirm', { decision: 'confirm', customerNote: 'Начать с отдела продаж' }],
+      [
+        'POST',
+        'confirm',
+        {
+          decision: 'confirm',
+          desiredTimeline: 'not_defined',
+          definedBudgetRub: null,
+          customerNote: 'Начать с отдела продаж',
+        },
+      ],
       ['PATCH', 'note', { customerNote: 'Пилот в Москве' }],
       ['POST', 'expert-review', { customerComment: 'Проверьте интеграцию' }],
       ['POST', 'expert-review/resolve', { expertConclusion: 'API подходит' }],
@@ -1080,17 +1349,15 @@ describe('DiagnosticEngine UI', () => {
     );
     fireEvent.click(diagScope.getByRole('button', { name: 'Отправить ответ' }));
 
-    // 7. Strict Problem Confirmation Gate — NO solution recommendations yet!
     expect(
-      await diagScope.findByText(
-        /Этап подтверждения проблемы: Ручной перенос структурированных заявок/,
-      ),
+      await diagScope.findByText('Этап 6. Подтверждение результатов диагностики'),
     ).toBeInTheDocument();
-    expect(
-      diagScope.getByText(
-        /Проверьте, правильно ли система отделила симптомы от реальной проблемы\. До вашего подтверждения итоговые рекомендации не формируются\./,
-      ),
-    ).toBeInTheDocument();
+    expect(diagScope.getByRole('region', { name: 'Профиль бизнеса' })).toHaveTextContent(
+      businessProfile.companyName,
+    );
+    expect(diagScope.getByRole('region', { name: 'Результат диагностики' })).toHaveTextContent(
+      'Ручной перенос структурированных заявок',
+    );
     expect(
       diagScope.queryByRole('region', {
         name: 'Оценка необходимости ИИ и рекомендуемый класс решения',
@@ -1130,7 +1397,9 @@ describe('DiagnosticEngine UI', () => {
 
     // 8. Submit problem correction first (decision: 'correct')
     fireEvent.click(
-      diagScope.getByRole('button', { name: 'Система поняла неточно — скорректировать' }),
+      diagScope.getByRole('button', {
+        name: 'Указать, что система определила неправильно (скорректировать с ИИ)',
+      }),
     );
     fireEvent.change(diagScope.getByLabelText('Уточнение или корректировка проблемы'), {
       target: { value: 'Нужно также учесть отсутствие автомаршрутизации заявок по менеджерам' },
@@ -1145,7 +1414,7 @@ describe('DiagnosticEngine UI', () => {
     // 9. Confirm problem (decision: 'confirm') -> reveals 10-block task card & honest non-AI verdict
     fireEvent.click(
       diagScope.getByRole('button', {
-        name: 'Подтвердить проблему и сформировать карточку задачи',
+        name: 'Подтвердить результат',
       }),
     );
 
@@ -1188,6 +1457,8 @@ describe('DiagnosticEngine UI', () => {
       },
       {
         decision: 'confirm',
+        desiredTimeline: 'not_defined',
+        definedBudgetRub: null,
       },
     ]);
   });

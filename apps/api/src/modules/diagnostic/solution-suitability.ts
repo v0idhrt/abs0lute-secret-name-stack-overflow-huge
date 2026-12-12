@@ -3,6 +3,8 @@ import type {
   DiagnosticClassification,
   DiagnosticFact,
   DiagnosticSymptom,
+  EmployeeRange,
+  EstimatedBudgetRange,
   RequestType,
   RootCauseHypothesis,
   SolutionApproach,
@@ -432,5 +434,55 @@ export function assessAiSuitability(input: SuitabilityEvaluationInput): AiSuitab
     estimatedComplexity: 'low',
     suggestedNextStep:
       'Описать целевой процесс без лишних ручных шагов и проверить, какие этапы закрываются настройкой текущего ПО.',
+  };
+}
+
+// Indicative project costs in RUB before scale, complexity and deployment adjustments.
+const BASE_BUDGETS: Record<SolutionApproach, [number, number]> = {
+  organizational_change: [30000, 100000],
+  process_optimization: [60000, 180000],
+  existing_software_config: [80000, 250000],
+  off_the_shelf_software: [120000, 400000],
+  algorithmic_automation: [160000, 500000],
+  system_integration: [220000, 650000],
+  ai_solution: [450000, 1400000],
+  custom_development: [500000, 1800000],
+  combined_solution: [650000, 2100000],
+  no_implementation_needed: [0, 0],
+};
+const SCALE_FACTORS: Record<EmployeeRange, number> = {
+  '1': 0.7,
+  '2-10': 0.85,
+  '11-50': 1,
+  '51-200': 1.2,
+  '201-500': 1.45,
+  '501-1000': 1.7,
+  '1000+': 2,
+};
+
+export function estimateMarketBudgetRange(input: {
+  approach: SolutionApproach;
+  complexity: AiSuitabilityAssessment['estimatedComplexity'];
+  employeeRange: EmployeeRange | null;
+  systemsCount: number;
+  hasOnPremConstraint: boolean;
+}): EstimatedBudgetRange {
+  const [min, max] = BASE_BUDGETS[input.approach];
+  const complexity = { low: 0.75, medium: 1, high: 1.6 }[input.complexity];
+  const scale = input.employeeRange ? SCALE_FACTORS[input.employeeRange] : 1;
+  const factor =
+    complexity * scale * (1 + 0.1 * input.systemsCount) * (input.hasOnPremConstraint ? 1.3 : 1);
+  const minRub = Math.round((min * factor) / 1000) * 1000;
+  const maxRub = Math.round((max * factor) / 1000) * 1000;
+  const level = { low: 'низкая', medium: 'средняя', high: 'высокая' }[input.complexity];
+  return {
+    minRub,
+    maxRub,
+    formattedLabel: maxRub
+      ? `${minRub.toLocaleString('ru-RU')}–${maxRub.toLocaleString('ru-RU')} ₽`
+      : '0 ₽',
+    breakdownHint: maxRub
+      ? `Предварительная оценка. Сложность — ${level}, штат — ${input.employeeRange ?? 'не указан'}, систем — ${input.systemsCount}${input.hasOnPremConstraint ? ', локальное развёртывание' : ''}.`
+      : 'Внедрение ПО пока не требуется.',
   };
 }

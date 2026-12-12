@@ -8,6 +8,7 @@ import { metricsMiddleware, renderPrometheusMetrics } from './core/metrics';
 import { authRoutes } from './modules/auth';
 import { businessProfileRoutes } from './modules/business-profile';
 import { diagnosticRoutes } from './modules/diagnostic';
+import { matchingRoutes } from './modules/matching';
 import { systemRoutes } from './modules/system';
 
 export function createApp() {
@@ -32,7 +33,8 @@ export function createApp() {
     .route('/api/v1/system', systemRoutes)
     .route('/api/v1/auth', authRoutes)
     .route('/api/v1/business-profile', businessProfileRoutes)
-    .route('/api/v1/diagnostic', diagnosticRoutes);
+    .route('/api/v1/diagnostic', diagnosticRoutes)
+    .route('/api/v1/matching', matchingRoutes);
 
   base.get('/api/metrics', (c) => {
     return c.body(renderPrometheusMetrics(), 200, {

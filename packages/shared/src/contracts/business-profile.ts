@@ -33,6 +33,7 @@ export function normalizeCustomerTrack(
 export interface CustomerTrackOption {
   id: CustomerTrack;
   title: string;
+  heroTitle: string;
   shortLabel: string;
   description: string;
   queryLabel: string;
@@ -42,34 +43,61 @@ export interface CustomerTrackOption {
 export const CUSTOMER_TRACK_OPTIONS: ReadonlyArray<CustomerTrackOption> = [
   {
     id: 'knows_problem',
-    title: 'Есть конкретная проблема',
+    title: 'Знаю свою проблему, но не знаю решения.',
+    heroTitle: 'Знаю свою проблему, но не знаю решения.',
     shortLabel: 'Знаю проблему',
     description:
       'Понимаю узкое место или симптом в процессе и хочу найти оптимальный способ его устранить.',
-    queryLabel: 'Опишите проблему или симптом в бизнесе (необязательно)',
+    queryLabel: 'Опишите ваш запрос в свободной форме',
     queryPlaceholder:
       'Например: менеджеры вручную переносят заявки из мессенджеров и сверяют накладные, из-за чего клиенты ждут ответа часами',
   },
   {
     id: 'knows_solution',
-    title: 'Знаю желаемое решение',
+    title: 'Знаю свою проблему и знаю, какое решение хочу.',
+    heroTitle: 'Знаю свою проблему и знаю, какое решение хочу.',
     shortLabel: 'Знаю желаемое решение',
     description:
       'Есть идея внедрить конкретный инструмент, интеграцию или ИИ — нужно проверить целесообразность и собрать ТЗ.',
-    queryLabel: 'Какое решение хотите внедрить и для какого процесса (необязательно)',
+    queryLabel: 'Опишите проблему и желаемое решение в свободной форме',
     queryPlaceholder:
       'Например: хотим внедрить ИИ-ассистента для первой линии поддержки и ответов по базе знаний',
   },
   {
     id: 'seeks_growth',
-    title: 'Ищу точки роста',
+    title: 'Хочу найти точки роста и возможности оптимизации бизнеса.',
+    heroTitle: 'Хочу найти точки роста и возможности оптимизации бизнеса.',
     shortLabel: 'Ищу точки роста',
     description:
       'Хочу провести диагностику процессов бизнеса и найти зоны оптимизации с измеримым экономическим эффектом.',
-    queryLabel: 'Какие направления или процессы хотите продиагностировать (необязательно)',
+    queryLabel: 'Опишите бизнес-направления или запрос в свободной форме',
     queryPlaceholder:
       'Например: отдел B2B-продаж и складская логистика — хотим снизить рутину и ускорить обработку заказов',
   },
+];
+
+export const INITIAL_ANALYSIS_STEPS = [
+  { id: 'request_received', label: 'Заявка получена.' },
+  { id: 'analyzing_company', label: 'Анализируем информацию о компании.' },
+  { id: 'studying_query', label: 'Изучаем первоначальный запрос.' },
+  { id: 'identifying_processes', label: 'Определяем бизнес-процессы и симптомы.' },
+  { id: 'forming_questions', label: 'Формируем уточняющие вопросы.' },
+] as const;
+
+export type InitialAnalysisStepId = (typeof INITIAL_ANALYSIS_STEPS)[number]['id'];
+
+export const INDUSTRY_DICTIONARY_OPTIONS: ReadonlyArray<string> = [
+  'Оптовая и розничная торговля / E-commerce',
+  'Производство и промышленность',
+  'Логистика, склад и транспорт',
+  'Строительство и недвижимость',
+  'Финансы, бухгалтерия и консалтинг',
+  'ИТ, SaaS и цифровые сервисы',
+  'Медицина и фармацевтика',
+  'Образование и EdTech',
+  'HoReCa и сфера услуг',
+  'Агропромышленный сектор',
+  'Другая отрасль',
 ];
 
 export const LegalEntityTypeSchema = z.enum(['legal_entity', 'sole_proprietor', 'other']);
@@ -439,6 +467,8 @@ export const InteractionHistoryItemSchema = z.object({
     'diagnostic_problem_confirmed',
     'diagnostic_problem_corrected',
     'diagnostic_completed',
+    'tz_approved',
+    'collaboration_proposal_sent',
   ]),
   summary: z.string(),
   payload: z.record(z.string(), z.unknown()),
@@ -461,7 +491,8 @@ export const CompleteCustomerOnboardingRequestSchema = z.object({
   companyName: z.string().trim().min(2).max(120).optional(),
   inn: RussianInnSchema.optional(),
   website: z.string().trim().max(255).optional(),
-  initialQuery: z.string().trim().max(1000).optional(),
+  businessDescription: z.string().trim().max(2000).optional(),
+  initialQuery: z.string().trim().max(4000).optional(),
   requestType: RequestTypeSchema.optional(),
 });
 export type CompleteCustomerOnboardingRequest = z.infer<

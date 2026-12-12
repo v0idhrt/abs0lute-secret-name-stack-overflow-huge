@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
 import {
+  applyStage6ProfileDraftEdits,
   createDeferredDiagnosticRequest,
   type DiagnosticProfileDocument,
   ensureDiagnosticBusinessRequest,
@@ -11,6 +12,7 @@ import {
   validateSafePublicUrl,
 } from '@api/modules/business-profile';
 import type {
+  ApproveTechnicalSpecRequest,
   ConfirmDiagnosticProblemRequest,
   DiagnosticSession,
   FocusMixedPainRequest,
@@ -19,15 +21,18 @@ import type {
   ResolveExpertReviewInput,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
+  UpdateDiagnosticConfirmationDraftRequest,
   UpdateDiagnosticCustomerNoteRequest,
 } from '@app/shared';
 import { SOLUTION_APPROACH_LABELS } from '@app/shared';
 import {
   buildDiagnosticRequestSyncSummary,
+  buildVersionedSpecification,
   type DiagnosticEngineInternalState,
   initializeDiagnosticSession,
   processDiagnosticAnswer,
   processDiagnosticConfirmation,
+  recalculateDiagnosticConfirmationDraft,
 } from './diagnostic.engine';
 import {
   getDiagnosticRepository,
@@ -35,6 +40,7 @@ import {
   toPublicDiagnosticSession,
 } from './diagnostic.repository';
 import { approachNeedsAi, approvedRagCase, describeRetrieval } from './knowledge-base/rag-cases';
+import { approveTechnicalSpecification } from './technical-spec';
 
 function focusedQuery(session: StoredDiagnosticSession): string {
   const state = session.engineState;
@@ -121,7 +127,7 @@ export async function startMyDiagnosticSession(
 ): Promise<DiagnosticSession> {
   const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
 
-  let validatedWebsiteUrl: string | null = null;
+  let validatedWebsiteUrl = workspace.profile.website;
   if (input.websiteUrl && input.websiteUrl.trim().length > 0) {
     const parsedUrl = await validateSafePublicUrl(input.websiteUrl.trim(), {
       skipDnsLookup: true,
@@ -140,6 +146,7 @@ export async function startMyDiagnosticSession(
   });
 
   const snapshot = await initializeDiagnosticSession({
+    businessDescription: input.businessDescription,
     ragRetrieval: await retrieveCases(input.rawQuery),
     profile: workspace.profile,
     systems: workspace.systems,
@@ -290,6 +297,120 @@ export async function submitMyDiagnosticAnswer(
   return toPublicDiagnosticSession(updated);
 }
 
+export async function updateMyDiagnosticConfirmationDraft(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: UpdateDiagnosticConfirmationDraftRequest,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  if (session.status !== 'awaiting_confirmation')
+    throw new AppError(
+      'INVALID_SESSION_STATE',
+      'Редактирование доступно на этапе подтверждения диагностики',
+      409,
+    );
+  const hasProfileEdits = [
+    'companyName',
+    'website',
+    'industry',
+    'businessDescription',
+    'activities',
+    'employeeRange',
+    'systems',
+  ].some((key) => key in input);
+  const profile = hasProfileEdits
+    ? await applyStage6ProfileDraftEdits(user.id, input)
+    : workspace.profile;
+  const patch = recalculateDiagnosticConfirmationDraft(
+    session,
+    { requestType: session.requestType, rawQuery: focusedQuery(session) },
+    profile,
+    input,
+  );
+  patch.engineState.ragRetrieval = await retrieveCases(
+    patch.engineState.customProblemStatement ?? focusedQuery(session),
+    patch.engineState,
+  );
+  const updated = await getDiagnosticRepository().updateSession(sessionId, {
+    ...patch,
+    ...(input.website !== undefined ? { websiteUrl: profile.website } : {}),
+  });
+  recordDomainEvent('diagnostic', 'update_confirmation_draft', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function reopenMyDiagnosticConfirmation(
+  authHeader: string | undefined,
+  sessionId: string,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  if (session.status !== 'completed')
+    throw new AppError(
+      'INVALID_SESSION_STATE',
+      'Вернуться к подтверждению можно только после завершения диагностики',
+      409,
+    );
+  const updated = await getDiagnosticRepository().updateSession(sessionId, {
+    status: 'awaiting_confirmation',
+    result: null,
+    engineState: { ...session.engineState, expertReview: null },
+  });
+  await syncDiagnosticOutcomeToBusinessProfile({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    businessRequestId: session.businessRequestId,
+    actionType: 'diagnostic_problem_corrected',
+    summary: 'Заказчик вернулся к подтверждению диагностики',
+    payload: { sessionId },
+    requestPatch: { status: 'diagnosing' },
+  });
+  recordDomainEvent('diagnostic', 'reopen_confirmation', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function approveMyTechnicalSpec(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: ApproveTechnicalSpecRequest,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  if (session.status !== 'completed' || !session.result)
+    throw new AppError('INVALID_SESSION_STATE', 'Для утверждения необходимо сформировать ТЗ', 409);
+  // Completed sessions created before Stage 7 have a task card but no specification.
+  const spec =
+    session.result.technicalSpec ??
+    buildVersionedSpecification(workspace.profile, session.engineState, session.result);
+  const customerNote =
+    input.customerNote === undefined
+      ? session.result.customerNote
+      : input.customerNote.trim() || null;
+  const terms = {
+    desiredTimeline: input.desiredTimeline ?? spec.desiredTimeline,
+    definedBudgetRub:
+      input.definedBudgetRub === undefined ? spec.definedBudgetRub : input.definedBudgetRub,
+  };
+  const technicalSpec = approveTechnicalSpecification(spec, terms);
+  const updated = await getDiagnosticRepository().updateSession(sessionId, {
+    engineState: { ...session.engineState, ...terms, customerNote, tzVersion: spec.version },
+    problemProposal: session.problemProposal ? { ...session.problemProposal, ...terms } : null,
+    result: { ...session.result, technicalSpec, customerNote },
+  });
+  await syncDiagnosticOutcomeToBusinessProfile({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    businessRequestId: session.businessRequestId,
+    actionType: 'tz_approved',
+    summary: `Заказчик утвердил ТЗ (версия ${spec.version})`,
+    payload: { sessionId, version: spec.version },
+    requestPatch: { status: 'solution_matched' },
+  });
+  recordDomainEvent('diagnostic', 'approve_tz', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
 export async function confirmMyDiagnosticProblem(
   authHeader: string | undefined,
   sessionId: string,
@@ -304,6 +425,8 @@ export async function confirmMyDiagnosticProblem(
     rawQuery: focusedQuery(session),
     profile: workspace.profile,
     decision: input.decision,
+    desiredTimeline: input.desiredTimeline,
+    definedBudgetRub: input.definedBudgetRub,
     correctionNote: input.correctionNote,
     customerNote: input.customerNote,
     turnsCount: session.turns.length - (session.engineState.focusTurnOffset ?? 0),
@@ -398,6 +521,7 @@ export async function focusMyDiagnosticPain(
           documents: await resolveSelectedProfileDocuments(user.id, session.attachedDocumentIds),
           requestType: session.requestType,
           rawQuery: pain.fragment,
+          businessDescription: state.businessDescription,
           websiteUrl: session.websiteUrl,
           focus: pain,
           ragRetrieval: await retrieveCases(pain.fragment),
@@ -407,6 +531,7 @@ export async function focusMyDiagnosticPain(
     next.detectedPains = state.detectedPains;
     next.deferredRequestIds = state.deferredRequestIds;
     next.customerNote = state.customerNote;
+    next.tzVersion = state.tzVersion;
     next.focusTurnOffset = session.turns.length;
   }
   if (input.saveOthersAsDraftRequests && !next.deferredRequestIds.length) {
@@ -521,6 +646,7 @@ export async function resolveMyExpertReview(
   const conclusion =
     input.expertConclusion?.trim() ||
     `Проверено ТЗ по процессу «${result.taskCard.affectedProcesses[1] ?? result.taskCard.confirmedProblem}». Рекомендуется: ${SOLUTION_APPROACH_LABELS[approach]}. До масштабирования согласовать метрики пилота, права доступа и порядок обработки исключений.`;
+  const problemProposal = snapshot?.problemProposal ?? session.problemProposal;
   if (input.recommendedApproachOverride) {
     assessment.recommendedApproach = approach;
     assessment.isAiNeeded = approachNeedsAi(approach);
@@ -531,6 +657,20 @@ export async function resolveMyExpertReview(
     assessment.rationale = conclusion;
     assessment.suggestedNextStep =
       'Проверить согласованный с экспертом подход на пилотном участке.';
+    // The initial confirmation and expert resolution can be part of the same operation.
+    result.technicalSpec = buildVersionedSpecification(
+      workspace.profile,
+      session.engineState,
+      result,
+    );
+    state.tzVersion = result.technicalSpec.version;
+    if (problemProposal) {
+      problemProposal.proposedSolution = approach;
+      problemProposal.isAiNeeded = assessment.isAiNeeded;
+      problemProposal.aiSuitabilityVerdict = assessment.aiSuitabilityVerdict;
+      problemProposal.approachRationale = assessment.rationale;
+      problemProposal.estimatedBudgetRange = result.technicalSpec.estimatedBudgetRange;
+    }
   }
   state.expertReview = {
     ...review,
@@ -550,6 +690,7 @@ export async function resolveMyExpertReview(
   }
   const updated = await repository.updateSession(session.id, {
     ...snapshot,
+    problemProposal,
     engineState: state,
     result,
   });

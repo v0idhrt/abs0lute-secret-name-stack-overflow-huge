@@ -455,7 +455,8 @@ export function detectEmployeeRangeFromText(text: string): EmployeeRange | null 
     /(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?\s*(?:сотрудник(?:ов|а)?|человек|менеджер(?:ов|а)?|оператор(?:ов|а)?)/i,
   );
 
-  const hit = match ?? reverseMatch;
+  // «40 сотрудников, 300 заявок» — the next number belongs to a different metric.
+  const hit = reverseMatch ?? match;
   if (!hit) {
     return null;
   }

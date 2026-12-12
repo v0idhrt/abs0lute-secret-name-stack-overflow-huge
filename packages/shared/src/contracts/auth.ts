@@ -29,6 +29,7 @@ export type ExecutorProfile = z.infer<typeof ExecutorProfileSchema>;
 const BaseUserFields = {
   id: z.string().uuid(),
   email: z.string().email(),
+  phone: z.string().nullable().optional(),
   fullName: z.string().min(2).max(120),
   isDemo: z.boolean(),
   createdAt: z.string(),
@@ -106,3 +107,64 @@ export const DemoAccountsResponseSchema = z.object({
   accounts: z.array(DemoAccountPreviewSchema),
 });
 export type DemoAccountsResponse = z.infer<typeof DemoAccountsResponseSchema>;
+
+/**
+ * Normalizes Russian and international phone numbers to E.164-like canonical format (+7XXXXXXXXXX or +XXXXXXXXXXX).
+ */
+export function normalizePhoneNumber(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const digits = trimmed.replace(/\D+/g, '');
+  if (digits.length === 10 && digits.startsWith('9')) {
+    return `+7${digits}`;
+  }
+  if (digits.length === 11 && (digits.startsWith('7') || digits.startsWith('8'))) {
+    return `+7${digits.slice(1)}`;
+  }
+  if (digits.length >= 10 && digits.length <= 15) {
+    return `+${digits}`;
+  }
+  return null;
+}
+
+export const PhoneNumberSchema = z
+  .string()
+  .trim()
+  .refine((value) => normalizePhoneNumber(value) !== null, {
+    message: 'Введите корректный номер телефона (например, +7 999 123-45-67)',
+  })
+  .transform((value) => normalizePhoneNumber(value) ?? value);
+
+export const SendCustomerPhoneCodeRequestSchema = z.object({
+  phone: PhoneNumberSchema,
+  fullName: z.string().trim().min(2).max(120),
+});
+export type SendCustomerPhoneCodeRequest = z.infer<typeof SendCustomerPhoneCodeRequestSchema>;
+
+export const SendCustomerPhoneCodeResponseSchema = z.object({
+  normalizedPhone: z.string(),
+  isExistingAccount: z.boolean(),
+  expiresInSeconds: z.number().int().positive(),
+  devCode: z.string().optional(),
+});
+export type SendCustomerPhoneCodeResponse = z.infer<typeof SendCustomerPhoneCodeResponseSchema>;
+
+export const VerifyCustomerPhoneCodeRequestSchema = z.object({
+  phone: PhoneNumberSchema,
+  fullName: z.string().trim().min(2).max(120),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{4,6}$/, 'Введите код подтверждения из 4–6 цифр'),
+  companyName: z.string().trim().min(2).max(120).optional(),
+  companyWebsite: z.string().trim().max(255).optional(),
+  businessDescription: z.string().trim().max(500).optional(),
+});
+export type VerifyCustomerPhoneCodeRequest = z.infer<typeof VerifyCustomerPhoneCodeRequestSchema>;
+
+export const CustomerPhoneVerifyResponseSchema = AuthSessionResponseSchema.extend({
+  reusedExistingAccount: z.boolean(),
+});
+export type CustomerPhoneVerifyResponse = z.infer<typeof CustomerPhoneVerifyResponseSchema>;

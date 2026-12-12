@@ -198,11 +198,13 @@ describe('App customer onboarding, executor button & workspace integration', () 
     );
 
     expect(
-      screen.getByRole('heading', { name: 'Шаг 1. Выбор сценария обращения и стартовый контекст' }),
+      screen.getByRole('heading', { name: 'Этап 1. Первоначальный запрос' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Есть конкретная проблема')).toBeInTheDocument();
-    expect(screen.getByText('Знаю желаемое решение')).toBeInTheDocument();
-    expect(screen.getByText('Ищу точки роста')).toBeInTheDocument();
+    expect(screen.getByText('Знаю свою проблему, но не знаю решения.')).toBeInTheDocument();
+    expect(screen.getByText('Знаю свою проблему и знаю, какое решение хочу.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Хочу найти точки роста и возможности оптимизации бизнеса.'),
+    ).toBeInTheDocument();
 
     // Switch to Executor screen via the secondary button and return back
     fireEvent.click(screen.getByRole('button', { name: 'Я исполнитель' }));
@@ -210,7 +212,7 @@ describe('App customer onboarding, executor button & workspace integration', () 
 
     fireEvent.click(screen.getByRole('button', { name: '← К онбордингу заказчика' }));
     expect(
-      screen.getByRole('heading', { name: 'Шаг 1. Выбор сценария обращения и стартовый контекст' }),
+      screen.getByRole('heading', { name: 'Этап 1. Первоначальный запрос' }),
     ).toBeInTheDocument();
 
     // Open direct login / demo showcase and log in as demo customer
@@ -230,7 +232,7 @@ describe('App customer onboarding, executor button & workspace integration', () 
     await waitFor(() => {
       expect(
         screen.getByRole('heading', {
-          name: 'Шаг 1. Выбор сценария обращения и стартовый контекст',
+          name: 'Этап 1. Первоначальный запрос',
         }),
       ).toBeInTheDocument();
     });

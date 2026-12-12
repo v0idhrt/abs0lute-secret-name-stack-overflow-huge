@@ -2,13 +2,18 @@ import {
   CUSTOMER_TRACK_OPTIONS,
   type CustomerTrack,
   type DemoAccountPreview,
-  parseRussianInn,
-  type RegisterCustomerRequest,
+  normalizePhoneNumber,
   type RequestType,
+  type SendCustomerPhoneCodeResponse,
   SUPPORTED_DOCUMENT_ACCEPT,
 } from '@app/shared';
 import { type ChangeEvent, type FormEvent, useId, useRef, useState } from 'react';
-import { useDemoAccounts, useLoginCustomer, useRegisterCustomer } from '@/features/auth';
+import {
+  useDemoAccounts,
+  useLoginCustomer,
+  useSendCustomerPhoneCode,
+  useVerifyCustomerPhoneCode,
+} from '@/features/auth';
 import {
   type CustomerOnboardingDraft,
   getOnboardingDraft,
@@ -24,9 +29,19 @@ export interface CustomerGuestFlowProps {
 }
 
 type FlowStage = 'step1' | 'auth_gate';
-type AuthGateMode = 'register' | 'login';
 
-const DEFAULT_TRACK: CustomerTrack = 'knows_problem';
+const FALLBACK_TRACK: CustomerTrack = 'knows_problem';
+
+const FLOW_STAGES_LABELS = [
+  '1. Запрос',
+  '2. Телефон и код',
+  '3. Контекст бизнеса',
+  '4. Анализ',
+  '5. Диагностика',
+  '6. Подтверждение',
+  '7. ТЗ',
+  '8–9. Подрядчики',
+] as const;
 
 const INPUT_CLASS =
   'mt-1 block w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-500 focus:outline-none';
@@ -52,95 +67,102 @@ interface AuthGatePanelProps {
 
 function AuthGatePanel({ draft, pendingFile, onBack }: AuthGatePanelProps) {
   const idPrefix = useId();
-  const [authMode, setAuthMode] = useState<AuthGateMode>('register');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const [phone, setPhone] = useState('');
   const [fullName, setFullName] = useState('');
-  const [registerEmail, setRegisterEmail] = useState('');
-  const [registerPassword, setRegisterPassword] = useState('');
-
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [sendCodeResponse, setSendCodeResponse] = useState<SendCustomerPhoneCodeResponse | null>(
+    null,
+  );
 
   const demoAccountsQuery = useDemoAccounts();
-  const registerCustomerMutation = useRegisterCustomer();
   const loginCustomerMutation = useLoginCustomer();
+  const sendCodeMutation = useSendCustomerPhoneCode();
+  const verifyCodeMutation = useVerifyCustomerPhoneCode();
 
   const customerDemoAccount: DemoAccountPreview | null =
     demoAccountsQuery.data?.accounts.find((account) => account.role === 'customer') ?? null;
 
-  const isSubmitting = registerCustomerMutation.isPending || loginCustomerMutation.isPending;
+  const isSubmitting =
+    sendCodeMutation.isPending || verifyCodeMutation.isPending || loginCustomerMutation.isPending;
 
-  const handleModeChange = (nextMode: AuthGateMode) => {
-    setAuthMode(nextMode);
-    setErrorMessage(null);
+  const persistDraft = () => {
+    saveOnboardingDraft(draft);
+    setPendingOnboardingFile(pendingFile);
   };
 
-  const handleRegisterSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const getIdentity = (): { phone: string; fullName: string } | null => {
+    const normalizedPhone = normalizePhoneNumber(phone);
+    const trimmedFullName = fullName.trim();
+
+    if (!normalizedPhone) {
+      setErrorMessage('Введите корректный номер телефона (например, +7 999 123-45-67)');
+      return null;
+    }
+    if (trimmedFullName.length < 2) {
+      setErrorMessage('Укажите ФИО');
+      return null;
+    }
+    return { phone: normalizedPhone, fullName: trimmedFullName };
+  };
+
+  const handleSendCode = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
 
-    const trimmedFullName = fullName.trim();
-    const trimmedEmail = registerEmail.trim();
-
-    if (!trimmedFullName || !trimmedEmail || !registerPassword) {
-      setErrorMessage('Заполните имя и фамилию, email и пароль');
+    const identity = getIdentity();
+    if (!identity) {
       return;
     }
 
-    if (registerPassword.length < 8) {
-      setErrorMessage('Пароль должен содержать не менее 8 символов');
-      return;
-    }
-
-    const trimmedCompanyName = draft.companyName.trim();
-    const trimmedWebsite = draft.website.trim();
-
-    const payload: RegisterCustomerRequest = {
-      fullName: trimmedFullName,
-      email: trimmedEmail,
-      password: registerPassword,
-      companyName: trimmedCompanyName.length >= 2 ? trimmedCompanyName : 'Компания заказчика',
-      ...(trimmedWebsite.length > 0 ? { companyWebsite: trimmedWebsite } : {}),
-    };
-
-    saveOnboardingDraft(draft);
-    setPendingOnboardingFile(pendingFile);
+    persistDraft();
 
     try {
-      await registerCustomerMutation.mutateAsync(payload);
+      const sent = await sendCodeMutation.mutateAsync(identity);
+      setSendCodeResponse(sent);
+      setCode('');
     } catch (error) {
       setErrorMessage(toErrorMessage(error));
     }
   };
 
-  const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleVerifyCode = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
 
-    const trimmedEmail = loginEmail.trim();
-    if (!trimmedEmail || !loginPassword) {
-      setErrorMessage('Заполните email и пароль');
+    const identity = getIdentity();
+    if (!identity) {
+      return;
+    }
+    if (!/^\d{4,6}$/.test(code.trim())) {
+      setErrorMessage('Введите код подтверждения из 4–6 цифр');
       return;
     }
 
-    saveOnboardingDraft(draft);
-    setPendingOnboardingFile(pendingFile);
+    persistDraft();
 
     try {
-      await loginCustomerMutation.mutateAsync({
-        email: trimmedEmail,
-        password: loginPassword,
+      await verifyCodeMutation.mutateAsync({
+        ...identity,
+        code: code.trim(),
+        ...(draft.companyName.trim().length >= 2 ? { companyName: draft.companyName.trim() } : {}),
+        ...(draft.website.trim().length > 0 ? { companyWebsite: draft.website.trim() } : {}),
       });
     } catch (error) {
       setErrorMessage(toErrorMessage(error));
     }
   };
 
+  const handleResetPhone = () => {
+    setSendCodeResponse(null);
+    setCode('');
+    setErrorMessage(null);
+  };
+
   const handleDemoCustomerLogin = async (account: DemoAccountPreview) => {
     setErrorMessage(null);
-    saveOnboardingDraft(draft);
-    setPendingOnboardingFile(pendingFile);
+    persistDraft();
 
     try {
       await loginCustomerMutation.mutateAsync({
@@ -155,9 +177,7 @@ function AuthGatePanel({ draft, pendingFile, onBack }: AuthGatePanelProps) {
   return (
     <div className="space-y-4">
       <header className="space-y-2 border-b border-slate-800 pb-4">
-        <h2 className="text-base font-medium text-slate-100">
-          Шаг 2. Регистрация для продолжения и автосбора профиля
-        </h2>
+        <h2 className="text-base font-medium text-slate-100">Этап 2. Регистрация / авторизация</h2>
         <div className="space-y-2 rounded-md border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -165,56 +185,28 @@ function AuthGatePanel({ draft, pendingFile, onBack }: AuthGatePanelProps) {
               <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 font-medium text-slate-100">
                 {getTrackTitle(draft.customerTrack)}
               </span>
-              {draft.companyName.trim().length > 0 && (
-                <span className="text-slate-400">· {draft.companyName.trim()}</span>
-              )}
             </div>
             <button
               type="button"
               onClick={onBack}
               className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800"
             >
-              Назад к шагу 1
+              Назад к Этапу 1
             </button>
           </div>
+          {draft.initialQuery.trim().length > 0 && (
+            <p className="text-slate-300">
+              Запрос: <span className="text-slate-100">{draft.initialQuery.trim()}</span>
+            </p>
+          )}
           {pendingFile && (
             <p className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200">
               Документ ТЗ: {pendingFile.name} — загрузится в защищённое S3-хранилище после
-              регистрации ({formatFileSize(pendingFile.size)})
+              подтверждения ({formatFileSize(pendingFile.size)})
             </p>
           )}
         </div>
       </header>
-
-      <fieldset className="space-y-2">
-        <legend className="text-xs font-medium text-slate-400">Способ входа</legend>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            aria-pressed={authMode === 'register'}
-            onClick={() => handleModeChange('register')}
-            className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-              authMode === 'register'
-                ? 'border-slate-500 bg-slate-800 text-slate-100'
-                : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-            }`}
-          >
-            Регистрация заказчика
-          </button>
-          <button
-            type="button"
-            aria-pressed={authMode === 'login'}
-            onClick={() => handleModeChange('login')}
-            className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-              authMode === 'login'
-                ? 'border-slate-500 bg-slate-800 text-slate-100'
-                : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-            }`}
-          >
-            Уже есть аккаунт (Войти)
-          </button>
-        </div>
-      </fieldset>
 
       {errorMessage && (
         <p
@@ -225,116 +217,110 @@ function AuthGatePanel({ draft, pendingFile, onBack }: AuthGatePanelProps) {
         </p>
       )}
 
-      {authMode === 'register' ? (
-        <form onSubmit={handleRegisterSubmit} className="space-y-4">
-          <p className="text-xs text-slate-400">
-            После регистрации данные компании по указанным ИНН и сайту соберутся автоматически и
-            откроются для проверки.
-          </p>
+      <form onSubmit={handleSendCode} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor={`${idPrefix}-phone`} className={LABEL_CLASS}>
+              Номер телефона
+            </label>
+            <input
+              id={`${idPrefix}-phone`}
+              name="phone"
+              type="tel"
+              required
+              autoComplete="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              placeholder="+7 999 123-45-67"
+              className={INPUT_CLASS}
+            />
+          </div>
 
-          <fieldset className="space-y-3">
-            <div>
-              <label htmlFor={`${idPrefix}-reg-fullName`} className={LABEL_CLASS}>
-                Имя и фамилия
+          <div>
+            <label htmlFor={`${idPrefix}-fullName`} className={LABEL_CLASS}>
+              ФИО
+            </label>
+            <input
+              id={`${idPrefix}-fullName`}
+              name="fullName"
+              type="text"
+              required
+              autoComplete="name"
+              value={fullName}
+              onChange={(event) => setFullName(event.target.value)}
+              placeholder="Иванов Иван Иванович"
+              className={INPUT_CLASS}
+            />
+          </div>
+        </div>
+
+        {!sendCodeResponse && (
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {sendCodeMutation.isPending ? 'Отправка кода...' : 'Получить код на телефон'}
+          </button>
+        )}
+      </form>
+
+      {sendCodeResponse && (
+        <div className="space-y-3 rounded-md border border-slate-800 bg-slate-950/60 p-3">
+          {sendCodeResponse.isExistingAccount && (
+            <p className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200">
+              Найден существующий аккаунт — ваш текущий запрос будет сохранён в нём.
+            </p>
+          )}
+
+          {sendCodeResponse.devCode && (
+            <p className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200">
+              Тестовый код подтверждения (прототип): {sendCodeResponse.devCode}
+            </p>
+          )}
+
+          <form onSubmit={handleVerifyCode} className="space-y-3">
+            <fieldset className="space-y-1">
+              <legend className="text-xs font-medium text-slate-300">
+                Подтверждение через код на телефон
+              </legend>
+              <label htmlFor={`${idPrefix}-phone-code`} className="sr-only">
+                Код подтверждения
               </label>
               <input
-                id={`${idPrefix}-reg-fullName`}
-                name="fullName"
+                id={`${idPrefix}-phone-code`}
+                name="phoneCode"
                 type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 required
-                autoComplete="name"
-                value={fullName}
-                onChange={(event) => setFullName(event.target.value)}
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                placeholder="6-значный код"
+                aria-label="Код подтверждения"
                 className={INPUT_CLASS}
               />
-            </div>
+            </fieldset>
 
-            <div>
-              <label htmlFor={`${idPrefix}-reg-email`} className={LABEL_CLASS}>
-                Email
-              </label>
-              <input
-                id={`${idPrefix}-reg-email`}
-                name="email"
-                type="email"
-                required
-                autoComplete="email"
-                value={registerEmail}
-                onChange={(event) => setRegisterEmail(event.target.value)}
-                className={INPUT_CLASS}
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {verifyCodeMutation.isPending ? 'Проверка кода...' : 'Подтвердить и продолжить'}
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleResetPhone}
+                className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Изменить номер / отправить код повторно
+              </button>
             </div>
-
-            <div>
-              <label htmlFor={`${idPrefix}-reg-password`} className={LABEL_CLASS}>
-                Пароль
-              </label>
-              <input
-                id={`${idPrefix}-reg-password`}
-                name="password"
-                type="password"
-                required
-                minLength={8}
-                autoComplete="new-password"
-                value={registerPassword}
-                onChange={(event) => setRegisterPassword(event.target.value)}
-                className={INPUT_CLASS}
-              />
-            </div>
-          </fieldset>
-
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isSubmitting ? 'Регистрация...' : 'Зарегистрироваться и собрать профиль'}
-          </button>
-        </form>
-      ) : (
-        <form onSubmit={handleLoginSubmit} className="space-y-4">
-          <fieldset className="space-y-3">
-            <div>
-              <label htmlFor={`${idPrefix}-login-email`} className={LABEL_CLASS}>
-                Email
-              </label>
-              <input
-                id={`${idPrefix}-login-email`}
-                name="email"
-                type="email"
-                required
-                autoComplete="email"
-                value={loginEmail}
-                onChange={(event) => setLoginEmail(event.target.value)}
-                className={INPUT_CLASS}
-              />
-            </div>
-
-            <div>
-              <label htmlFor={`${idPrefix}-login-password`} className={LABEL_CLASS}>
-                Пароль
-              </label>
-              <input
-                id={`${idPrefix}-login-password`}
-                name="password"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={loginPassword}
-                onChange={(event) => setLoginPassword(event.target.value)}
-                className={INPUT_CLASS}
-              />
-            </div>
-          </fieldset>
-
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isSubmitting ? 'Вход...' : 'Войти и продолжить'}
-          </button>
-        </form>
+          </form>
+        </div>
       )}
 
       {customerDemoAccount && (
@@ -362,30 +348,34 @@ export function CustomerGuestFlow({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [stage, setStage] = useState<FlowStage>('step1');
-  const [customerTrack, setCustomerTrack] = useState<CustomerTrack>(
-    initialDraft?.customerTrack ?? DEFAULT_TRACK,
+  const [customerTrack, setCustomerTrack] = useState<CustomerTrack | null>(
+    initialDraft?.customerTrack ?? null,
   );
-  const [companyName, setCompanyName] = useState(initialDraft?.companyName ?? '');
   const [initialQuery, setInitialQuery] = useState(initialDraft?.initialQuery ?? '');
-  const [inn, setInn] = useState(initialDraft?.inn ?? '');
-  const [website, setWebsite] = useState(initialDraft?.website ?? '');
   const [requestType, setRequestType] = useState<RequestType>(
-    initialDraft?.requestType ?? initialDraft?.customerTrack ?? DEFAULT_TRACK,
+    initialDraft?.requestType ?? FALLBACK_TRACK,
   );
   const [pendingFile, setPendingFile] = useState<File | null>(() => getPendingOnboardingFile());
   const [fileError, setFileError] = useState<string | null>(null);
 
-  const selectedTrackOption =
-    CUSTOMER_TRACK_OPTIONS.find((option) => option.id === customerTrack) ??
-    CUSTOMER_TRACK_OPTIONS[0];
+  // Backward-compatible fields are preserved from legacy drafts but are no longer
+  // requested on Stage 1 (the company context moves to Stage 3).
+  const [companyName] = useState(initialDraft?.companyName ?? '');
+  const [inn] = useState(initialDraft?.inn ?? '');
+  const [website] = useState(initialDraft?.website ?? '');
 
-  const trimmedInn = inn.trim();
-  const parsedInn = trimmedInn.length > 0 ? parseRussianInn(trimmedInn) : null;
+  const selectedTrackOption =
+    customerTrack !== null
+      ? (CUSTOMER_TRACK_OPTIONS.find((option) => option.id === customerTrack) ?? null)
+      : null;
+
+  const hasQueryOrFile = initialQuery.trim().length > 0 || pendingFile !== null;
+  const canProceed = customerTrack !== null && hasQueryOrFile;
 
   const currentDraft: CustomerOnboardingDraft = {
-    customerTrack,
+    customerTrack: customerTrack ?? FALLBACK_TRACK,
     companyName: companyName.trim(),
-    inn: parsedInn?.valid ? parsedInn.normalized : trimmedInn,
+    inn: inn.trim(),
     website: website.trim(),
     initialQuery: initialQuery.trim(),
     requestType,
@@ -431,7 +421,7 @@ export function CustomerGuestFlow({
   const handleStep1Submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if ((parsedInn && !parsedInn.valid) || fileError !== null) {
+    if (!canProceed || customerTrack === null || fileError !== null) {
       return;
     }
 
@@ -446,29 +436,33 @@ export function CustomerGuestFlow({
       className="space-y-5 rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-slate-200 sm:p-5"
     >
       <ol aria-label="Этапы обращения" className="flex flex-wrap gap-2 text-xs text-slate-300">
-        <li aria-current={stage === 'step1' ? 'step' : undefined}>1. Запрос</li>
-        <li aria-current={stage !== 'step1' ? 'step' : undefined}>
-          → 2. Регистрация (параллельно сбор контекста)
-        </li>
-        <li>→ 3. Общение</li>
-        <li>→ 4. Утверждение ТЗ / 4.1 Тех. эксперт</li>
+        {FLOW_STAGES_LABELS.map((label, index) => {
+          const isCurrent =
+            (stage === 'step1' && index === 0) || (stage === 'auth_gate' && index === 1);
+          return (
+            <li
+              key={label}
+              aria-current={isCurrent ? 'step' : undefined}
+              className={isCurrent ? 'font-medium text-slate-100' : undefined}
+            >
+              {index > 0 ? `→ ${label}` : label}
+            </li>
+          );
+        })}
       </ol>
+
       {stage === 'step1' ? (
         <form onSubmit={handleStep1Submit} className="space-y-4">
           <header className="space-y-1 border-b border-slate-800 pb-3">
-            <h2 className="text-base font-medium text-slate-100">
-              Шаг 1. Выбор сценария обращения и стартовый контекст
-            </h2>
+            <h2 className="text-base font-medium text-slate-100">Этап 1. Первоначальный запрос</h2>
             <p className="text-xs text-slate-400">
-              Выберите входной сценарий и при желании добавьте вводные или ТЗ — автосбор данных
-              компании и загрузка документов начнутся только после регистрации.
+              Выберите, с чем вы пришли, и опишите запрос в свободной форме или прикрепите
+              существующее ТЗ. До подтверждения телефона никакие данные компании не запрашиваются.
             </p>
           </header>
 
           <fieldset className="space-y-2">
-            <legend className="text-xs font-medium text-slate-300">
-              С чем вы пришли на платформу
-            </legend>
+            <legend className="text-xs font-medium text-slate-300">Что вам ближе</legend>
             <div className="grid gap-2 sm:grid-cols-3">
               {CUSTOMER_TRACK_OPTIONS.map((option) => {
                 const isSelected = customerTrack === option.id;
@@ -494,24 +488,9 @@ export function CustomerGuestFlow({
 
           <fieldset className="space-y-3">
             <div>
-              <label htmlFor={`${idPrefix}-company-name`} className={LABEL_CLASS}>
-                Название компании (необязательно)
-              </label>
-              <input
-                id={`${idPrefix}-company-name`}
-                name="companyName"
-                type="text"
-                value={companyName}
-                onChange={(event) => setCompanyName(event.target.value)}
-                placeholder="Например: ООО «Вектор»"
-                className={INPUT_CLASS}
-              />
-            </div>
-
-            <div>
               <label htmlFor={`${idPrefix}-initial-query`} className={LABEL_CLASS}>
                 {selectedTrackOption?.queryLabel ??
-                  'Кратко опишите задачу или с чем пришли (необязательно)'}
+                  'Опишите ваш запрос в свободной форме (или прикрепите ТЗ ниже)'}
               </label>
               <textarea
                 id={`${idPrefix}-initial-query`}
@@ -521,7 +500,7 @@ export function CustomerGuestFlow({
                 onChange={(event) => setInitialQuery(event.target.value)}
                 placeholder={
                   selectedTrackOption?.queryPlaceholder ??
-                  'Например: автоматизировать обработку входящих заявок'
+                  'Например: менеджеры вручную обрабатывают заявки, из-за чего клиенты ждут ответа часами'
                 }
                 className={INPUT_CLASS}
               />
@@ -542,7 +521,7 @@ export function CustomerGuestFlow({
               />
               <p className="mt-1 text-xs text-slate-400">
                 Допустимы форматы .txt, .md, .csv, .json, .pdf, .docx до 10 МБ. Файл не отправляется
-                на сервер до регистрации.
+                на сервер до подтверждения телефона.
               </p>
               {fileError && (
                 <p
@@ -568,59 +547,18 @@ export function CustomerGuestFlow({
                 </div>
               )}
             </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor={`${idPrefix}-inn`} className={LABEL_CLASS}>
-                  ИНН ИП или ООО (необязательно)
-                </label>
-                <input
-                  id={`${idPrefix}-inn`}
-                  name="inn"
-                  type="text"
-                  inputMode="numeric"
-                  value={inn}
-                  onChange={(event) => setInn(event.target.value)}
-                  placeholder="10 цифр (ООО) или 12 цифр (ИП)"
-                  aria-invalid={parsedInn ? !parsedInn.valid : undefined}
-                  className={INPUT_CLASS}
-                />
-                {parsedInn?.valid && (
-                  <p className="mt-1.5 text-xs text-slate-300">
-                    Формат ИНН проверен локально ({parsedInn.legalLabel}). Данные компании будут
-                    собраны после регистрации.
-                  </p>
-                )}
-                {parsedInn && !parsedInn.valid && (
-                  <p
-                    role="alert"
-                    className="mt-1.5 rounded-md border border-slate-600 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
-                  >
-                    {parsedInn.error ?? 'Некорректный ИНН'}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor={`${idPrefix}-website`} className={LABEL_CLASS}>
-                  Сайт компании (необязательно)
-                </label>
-                <input
-                  id={`${idPrefix}-website`}
-                  name="website"
-                  type="text"
-                  value={website}
-                  onChange={(event) => setWebsite(event.target.value)}
-                  placeholder="https://example.ru"
-                  className={INPUT_CLASS}
-                />
-              </div>
-            </div>
           </fieldset>
+
+          {!canProceed && (
+            <p className="rounded-md border border-slate-700 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">
+              Чтобы продолжить, выберите один из трёх сегментов и опишите запрос либо прикрепите ТЗ.
+            </p>
+          )}
 
           <button
             type="submit"
-            className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700"
+            disabled={!canProceed}
+            className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Продолжить
           </button>

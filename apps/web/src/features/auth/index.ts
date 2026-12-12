@@ -7,4 +7,6 @@ export {
   useLoginExecutor,
   useRegisterCustomer,
   useRegisterExecutor,
+  useSendCustomerPhoneCode,
+  useVerifyCustomerPhoneCode,
 } from './use-auth';

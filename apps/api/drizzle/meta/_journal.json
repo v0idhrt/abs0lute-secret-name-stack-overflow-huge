@@ -43,6 +43,13 @@
       "when": 1797027716136,
       "tag": "0005_huge_pete_wisdom",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797065386343,
+      "tag": "0006_awesome_the_initiative",
+      "breakpoints": true
     }
   ]
 }

@@ -16,6 +16,7 @@ import {
 import { beforeEach, describe, expect, it } from 'vitest';
 import { detectPainClusters } from './diagnostic.engine';
 import { computeDeterministicRagEmbedding, RAG_SEED_CASES } from './knowledge-base/rag-cases';
+import { estimateMarketBudgetRange } from './solution-suitability';
 
 const DEMO_CUSTOMER = {
   email: 'customer@demo.platform.ru',
@@ -686,7 +687,7 @@ describe('diagnostic module', () => {
   async function change(token: string, id: string, path: string, body: unknown) {
     const res = await requestJson(app, `${base}/${id}/${path}`, {
       token,
-      method: path === 'note' ? 'PATCH' : 'POST',
+      method: path === 'note' || path === 'confirmation-draft' ? 'PATCH' : 'POST',
       body,
     });
     expect(res.status).toBe(200);
@@ -716,14 +717,310 @@ describe('diagnostic module', () => {
     return session;
   }
 
+  async function workspaceFor(token: string) {
+    return BusinessWorkspaceResponseSchema.parse(
+      await (await requestJson(app, '/api/v1/business-profile/me', { token })).json(),
+    );
+  }
+
+  it('combines Stage 3 descriptions and existing fields without asking for known facts again', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'context@example.ru', 'ООО Контекст');
+    const businessDescription =
+      'Логистика, 40 сотрудников, используем amoCRM. Вручную переносим заявки, возникают ошибки.';
+    const onboard = await requestJson(app, '/api/v1/business-profile/onboarding/complete', {
+      method: 'POST',
+      token,
+      body: { customerTrack: 'knows_problem', businessDescription, initialQuery: leads },
+    });
+    const workspace = BusinessWorkspaceResponseSchema.parse(await onboard.json());
+    expect(workspace.profile?.companyName).toBe('ООО Контекст');
+    expect(workspace.profile?.businessDescription).toMatchObject({
+      value: businessDescription,
+      source: 'user_input',
+      status: 'confirmed',
+    });
+    const response = await requestJson(app, base, {
+      method: 'POST',
+      token,
+      body: {
+        rawQuery: leads,
+        requestType: 'knows_problem',
+        businessDescription: 'Обрабатываем 350 заявок в неделю через Битрикс24.',
+        businessRequestId: workspace.requests[0]?.id,
+      },
+    });
+    const initial = DiagnosticSessionSchema.parse(await response.json());
+    const known = [
+      'business_industry',
+      'scale_employee_range',
+      'current_it_systems',
+      'process_volume',
+    ];
+    for (const key of known) expect(initial.prepopulatedSlotKeys).toContain(key);
+    expect(initial.facts.find((f) => f.key === 'process_volume')?.value).toContain('350');
+    expect(initial.facts.find((f) => f.key === 'current_it_systems')?.value).toContain('Битрикс24');
+    expect(initial.symptoms.some((s) => s.source === 'business_profile')).toBe(true);
+    const draft = await answerAll(token, initial);
+    expect(draft.turns.some((turn) => known.includes(turn.question.slotKey))).toBe(false);
+    expect((await workspaceFor(token)).profile?.employeeRange).toBe('11-50');
+    expect(draft.problemProposal).toMatchObject({
+      desiredTimeline: '1_2_months',
+      definedBudgetRub: null,
+    });
+    const corrected = await change(token, draft.id, 'confirm', {
+      decision: 'correct',
+      correctionNote: 'Нужен локальный контур по 152-ФЗ',
+    });
+    expect(corrected.problemProposal?.revision).toBe(2);
+    expect(corrected.problemProposal?.estimatedBudgetRange?.maxRub).toBeGreaterThan(
+      draft.problemProposal?.estimatedBudgetRange?.maxRub ?? 0,
+    );
+    expect(corrected.problemProposal?.approachRationale).toBeTruthy();
+  });
+
+  it('recalculates both blocks, generates read-only specifications and keeps approval scoped to one version', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'spec@example.ru', 'ООО Спецификация');
+    const draft = await answerAll(token, await start(token, invoices));
+    const { id } = draft;
+    const first = draft.problemProposal;
+    expect(first?.proposedSolution).toBeTruthy();
+    expect(first?.aiSuitabilityVerdict).toBeTruthy();
+    expect(typeof first?.isAiNeeded).toBe('boolean');
+    const edits = {
+      companyName: 'ООО Новый контур',
+      website: 'https://example.org',
+      industry: 'Логистика',
+      businessDescription: 'Перевозка грузов',
+      employeeRange: '1000+',
+      activities: ['Грузоперевозки'],
+      systems: [
+        { name: 'Моя ERP', category: 'ERP' },
+        { name: 'Воронка', category: 'CRM' },
+      ],
+      problemStatement: 'Счета теряются при приёме груза',
+      primaryCauses: ['Не определён ответственный'],
+      expectedOutcome: 'Сократить время сверки до часа',
+      desiredTimeline: '3_4_months',
+      definedBudgetRub: 700000,
+    };
+    const updated = await change(token, id, 'confirmation-draft', edits);
+    expect(updated.status).toBe('awaiting_confirmation');
+    expect(updated.result).toBeNull();
+    expect(updated.problemProposal).toMatchObject({
+      revision: 2,
+      problemStatement: edits.problemStatement,
+      primaryCauses: [{ title: edits.primaryCauses[0] }],
+      expectedOutcome: edits.expectedOutcome,
+      desiredTimeline: edits.desiredTimeline,
+      definedBudgetRub: 700000,
+    });
+    expect(updated.problemProposal?.estimatedBudgetRange?.maxRub).toBeGreaterThan(
+      first?.estimatedBudgetRange?.maxRub ?? 0,
+    );
+    expect(updated.facts.find((f) => f.key === 'current_it_systems')?.value).toBe(
+      'Моя ERP, Воронка',
+    );
+    const workspace = await workspaceFor(token);
+    expect(workspace.profile).toMatchObject({
+      companyName: edits.companyName,
+      employeeRange: '1000+',
+      industry: { value: edits.industry, status: 'confirmed' },
+      businessDescription: { value: edits.businessDescription },
+      activities: { value: edits.activities },
+      website: 'https://example.org/',
+    });
+    expect(workspace.systems).toHaveLength(2);
+    expect(workspace.systems.every((item) => item.usageStatus === 'active')).toBe(true);
+    const refreshed = await requestJson(app, '/api/v1/business-profile/onboarding/complete', {
+      method: 'POST',
+      token,
+      body: { customerTrack: 'knows_problem', initialQuery: 'Нужна новая сверка документов' },
+    });
+    const refreshedProfile = BusinessWorkspaceResponseSchema.parse(await refreshed.json()).profile;
+    expect(refreshedProfile?.industry).toEqual(workspace.profile?.industry);
+    expect(refreshedProfile?.businessDescription).toEqual(workspace.profile?.businessDescription);
+    expect(refreshedProfile?.activities).toEqual(workspace.profile?.activities);
+    const completed = await change(token, id, 'confirm', {
+      decision: 'confirm',
+      desiredTimeline: '6_plus_months',
+      definedBudgetRub: null,
+    });
+    const spec = completed.result?.technicalSpec;
+    expect(spec).toMatchObject({
+      version: 1,
+      approvedAt: null,
+      recommendedApproach: updated.problemProposal?.proposedSolution,
+      isAiNeeded: updated.problemProposal?.isAiNeeded,
+      estimatedBudgetRange: updated.problemProposal?.estimatedBudgetRange,
+      desiredTimeline: '6_plus_months',
+      definedBudgetRub: null,
+    });
+    expect(spec?.sections).toHaveLength(7);
+    expect(spec?.sections.every((section) => section.content.length > 0)).toBe(true);
+    const text = spec?.sections.map((section) => section.content).join(' ');
+    for (const value of [
+      edits.companyName,
+      edits.problemStatement,
+      edits.primaryCauses[0],
+      edits.expectedOutcome,
+      'Моя ERP',
+    ])
+      expect(text).toContain(value);
+    const approved = await change(token, id, 'approve-tz', {
+      customerNote: 'Позвонить утром',
+      desiredTimeline: '1_2_months',
+      definedBudgetRub: 0,
+      sections: [],
+      title: 'Заменить ТЗ',
+    });
+    expect(approved.result?.technicalSpec?.approvedAt).toBeTruthy();
+    expect(approved.result?.technicalSpec?.sections.slice(0, 6)).toEqual(
+      spec?.sections.slice(0, 6),
+    );
+    expect(approved.result?.technicalSpec).toMatchObject({
+      title: spec?.title,
+      definedBudgetRub: 0,
+      desiredTimeline: '1_2_months',
+    });
+    expect(approved.result?.customerNote).toBe('Позвонить утром');
+    const after = await workspaceFor(token);
+    expect(after.requests.find((item) => item.id === draft.businessRequestId)?.status).toBe(
+      'solution_matched',
+    );
+    expect(after.recentInteractions.some((i) => i.actionType === 'tz_approved')).toBe(true);
+    expect(
+      (
+        await requestJson(app, `${base}/${id}/confirmation-draft`, {
+          token,
+          method: 'PATCH',
+          body: { companyName: 'Лишние правки' },
+        })
+      ).status,
+    ).toBe(409);
+    const reopened = await change(token, id, 'reopen-confirmation', undefined);
+    expect(reopened.status).toBe('awaiting_confirmation');
+    expect(reopened.result).toBeNull();
+    expect(reopened.problemProposal).toEqual(approved.problemProposal);
+    const second = await change(token, id, 'confirmation-draft', {
+      systems: [],
+      employeeRange: null,
+      website: null,
+      definedBudgetRub: null,
+      expectedOutcome: 'Сверять за пять минут',
+    });
+    expect(second.problemProposal?.revision).toBe(3);
+    expect(second.problemProposal?.problemStatement).toBe(edits.problemStatement);
+    expect(second.facts.some((f) => f.key === 'current_it_systems')).toBe(false);
+    expect((await workspaceFor(token)).systems).toHaveLength(0);
+    const regenerated = await change(token, id, 'confirm', { decision: 'confirm' });
+    expect(regenerated.result?.technicalSpec).toMatchObject({
+      version: 2,
+      approvedAt: null,
+      definedBudgetRub: null,
+      desiredTimeline: '1_2_months',
+    });
+    expect(regenerated.result?.technicalSpec?.executiveSummary).toContain('Сверять за пять минут');
+    expect(regenerated.result?.customerNote).toBe('Позвонить утром');
+  });
+
+  it('changes the approach and AI verdict when the user replaces scans with structured input', async () => {
+    const { token } = await registerCustomerWithProfile(
+      app,
+      'recalculation@example.ru',
+      'ООО Сверка',
+    );
+    const draft = await answerAll(token, await start(token, invoices));
+    expect(draft.problemProposal?.isAiNeeded).toBe(true);
+    const revised = await change(token, draft.id, 'confirmation-draft', {
+      problemStatement: 'Переносим поля из XML по API в учётную систему',
+      primaryCauses: ['Нет прямого обмена между системами'],
+    });
+    expect(revised.problemProposal).toMatchObject({
+      proposedSolution: 'system_integration',
+      isAiNeeded: false,
+      aiSuitabilityVerdict: 'not_needed',
+    });
+    expect(revised.problemProposal?.approachRationale).not.toBe(
+      draft.problemProposal?.approachRationale,
+    );
+    const done = await change(token, draft.id, 'confirm', { decision: 'confirm' });
+    expect(done.result?.technicalSpec).toMatchObject({
+      recommendedApproach: 'system_integration',
+      isAiNeeded: false,
+    });
+  });
+
+  it('validates ownership, stage and profile edits before modifying a draft', async () => {
+    const { token } = await registerCustomerWithProfile(app, 'guard@example.ru', 'ООО Проверка');
+    const other = await registerCustomerWithProfile(app, 'unrelated@example.ru', 'ООО Другая');
+    const executor = await login(app, 'executor', DEMO_EXECUTOR.email, DEMO_EXECUTOR.password);
+    const session = await start(token, invoices);
+    for (const path of ['confirmation-draft', 'approve-tz', 'reopen-confirmation']) {
+      const method = path === 'confirmation-draft' ? 'PATCH' : 'POST';
+      const endpoint = `${base}/${session.id}/${path}`;
+      const body = { companyName: 'Изменено' };
+      for (const [bearer, status] of [
+        [undefined, 401],
+        [executor.token, 403],
+        [other.token, 404],
+        [token, 409],
+      ] as const) {
+        expect((await requestJson(app, endpoint, { method, token: bearer, body })).status).toBe(
+          status,
+        );
+      }
+    }
+    await answerAll(token, session);
+    for (const body of [
+      { website: 'http://127.0.0.1', companyName: 'Изменено' },
+      { definedBudgetRub: -1 },
+    ]) {
+      expect(
+        (
+          await requestJson(app, `${base}/${session.id}/confirmation-draft`, {
+            token,
+            method: 'PATCH',
+            body,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    expect((await workspaceFor(token)).profile?.companyName).toBe('ООО Проверка');
+  });
+
+  it('adjusts the RUB estimate for each independent cost driver', () => {
+    const baseInput = {
+      approach: 'system_integration',
+      complexity: 'medium',
+      employeeRange: '11-50',
+      systemsCount: 1,
+      hasOnPremConstraint: false,
+    } as const;
+    const baseline = estimateMarketBudgetRange(baseInput);
+    for (const update of [
+      { approach: 'combined_solution' },
+      { complexity: 'high' },
+      { employeeRange: '501-1000' },
+      { systemsCount: 4 },
+      { hasOnPremConstraint: true },
+    ] as const) {
+      const estimate = estimateMarketBudgetRange({ ...baseInput, ...update });
+      expect(estimate.minRub).toBeGreaterThan(baseline.minRub);
+      expect(estimate.maxRub).toBeGreaterThan(estimate.minRub);
+      expect(estimate.formattedLabel).toContain('₽');
+    }
+  });
+
   it('orders knockout before enrichment, retaining detail for low-volume unstructured scans', async () => {
     const { token } = await registerCustomerWithProfile(app, 'phases@example.ru', 'Фазы');
     const session = await answerAll(token, await start(token, invoices), 5);
+    // The initial request already names 1С, so the IT systems question is skipped.
+    expect(session.prepopulatedSlotKeys).toContain('current_it_systems');
+    expect(session.turns.some((t) => t.question.slotKey === 'current_it_systems')).toBe(false);
     expect(session.turns.map((t) => t.question.phase)).toEqual([
       'knockout',
       'knockout',
       'knockout',
-      'enrichment',
       'enrichment',
       'enrichment',
     ]);
@@ -873,6 +1170,12 @@ describe('diagnostic module', () => {
     });
     expect(reviewed.result?.completedAt).toBe(confirmed.result?.completedAt);
     expect(reviewed.result?.aiAssessment).toMatchObject({
+      recommendedApproach: 'ai_solution',
+      isAiNeeded: true,
+    });
+    expect(reviewed.result?.technicalSpec).toMatchObject({
+      version: 2,
+      approvedAt: null,
       recommendedApproach: 'ai_solution',
       isAiNeeded: true,
     });

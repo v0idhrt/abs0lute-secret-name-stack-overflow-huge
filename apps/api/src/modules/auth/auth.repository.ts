@@ -6,9 +6,11 @@ import { eq } from 'drizzle-orm';
 import { hashPassword } from './auth.crypto';
 import { users } from './auth.schema';
 import { demoUserSeeds, normalizeEmail } from './auth.seed';
+import { resetPhoneVerificationCodesForTests } from './phone-codes';
 
 export interface StoredAuthUser {
   id: string;
+  phone: string | null;
   email: string;
   passwordHash: string;
   role: UserRole;
@@ -20,6 +22,7 @@ export interface StoredAuthUser {
 }
 
 export interface CreateAuthUserInput {
+  phone?: string | null;
   email: string;
   passwordHash: string;
   role: UserRole;
@@ -30,12 +33,18 @@ export interface CreateAuthUserInput {
 }
 
 export interface AuthRepository {
+  findByPhone(phone: string): Promise<StoredAuthUser | null>;
   findByEmail(email: string): Promise<StoredAuthUser | null>;
   findById(id: string): Promise<StoredAuthUser | null>;
   create(input: CreateAuthUserInput): Promise<StoredAuthUser>;
 }
 
 export class DrizzleAuthRepository implements AuthRepository {
+  async findByPhone(phone: string): Promise<StoredAuthUser | null> {
+    const [row] = await getDb().select().from(users).where(eq(users.phone, phone)).limit(1);
+    return row ?? null;
+  }
+
   async findByEmail(email: string): Promise<StoredAuthUser | null> {
     const [row] = await getDb()
       .select()
@@ -56,6 +65,7 @@ export class DrizzleAuthRepository implements AuthRepository {
       .insert(users)
       .values({
         email: normalizeEmail(input.email),
+        phone: input.phone ?? null,
         passwordHash: input.passwordHash,
         role: input.role,
         fullName: input.fullName,
@@ -80,6 +90,7 @@ function getDemoUsersTemplate(): StoredAuthUser[] {
     const createdAt = new Date();
     demoUsersTemplate = demoUserSeeds.map((seed) => ({
       id: seed.id,
+      phone: null,
       email: normalizeEmail(seed.email),
       passwordHash: hashPassword(seed.demoPassword),
       role: seed.role,
@@ -118,6 +129,13 @@ export class InMemoryAuthRepository implements AuthRepository {
     return null;
   }
 
+  async findByPhone(phone: string): Promise<StoredAuthUser | null> {
+    for (const user of this.store.values()) {
+      if (user.phone === phone) return user;
+    }
+    return null;
+  }
+
   async findById(id: string): Promise<StoredAuthUser | null> {
     return this.store.get(id) ?? null;
   }
@@ -126,6 +144,7 @@ export class InMemoryAuthRepository implements AuthRepository {
     const user: StoredAuthUser = {
       id: randomUUID(),
       email: normalizeEmail(input.email),
+      phone: input.phone ?? null,
       passwordHash: input.passwordHash,
       role: input.role,
       fullName: input.fullName,
@@ -161,4 +180,5 @@ export function getAuthRepository(): AuthRepository {
 
 export function resetAuthRepository(): void {
   inMemoryAuthRepository.reset();
+  resetPhoneVerificationCodesForTests();
 }

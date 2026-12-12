@@ -9,7 +9,6 @@ import {
   type DeleteBusinessDocumentResponse,
   type EnrichBusinessProfileRequest,
   MAX_BUSINESS_DOCUMENT_BYTES,
-  parseRussianInn,
   SUPPORTED_DOCUMENT_EXTENSIONS,
   type UpsertAdaptiveContextRequest,
   type VerifyBusinessProfileFieldsRequest,
@@ -367,74 +366,162 @@ export async function downloadBusinessDocument(
   return { blob, filename };
 }
 
+export type CustomerOnboardingStage = 'stage3_context' | 'stage4_analysis' | 'done';
+
+export interface RunInitialAnalysisInput {
+  website: string;
+  businessDescription: string;
+}
+
+const ANALYSIS_STEP_DELAY_MS = 220;
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+}
+
 export function useCustomerPipeline(token: string, fallbackCompanyName: string) {
   const workspaceQuery = useMyBusinessWorkspace(token);
   const completeOnboardingMutation = useCompleteCustomerOnboarding(token);
-  const { mutate: complete } = completeOnboardingMutation;
   const { mutateAsync: upload } = useUploadBusinessDocument(token);
   const { mutateAsync: start } = useStartDiagnosticSession(token);
+
   const [draft] = useState(getOnboardingDraft);
-  const claimed = useRef(false);
-  const [isProcessingDraft, setProcessingDraft] = useState(Boolean(draft));
-  const [isFocusedPipelineMode, setFocused] = useState(Boolean(draft));
+  const [pendingFile] = useState(getPendingOnboardingFile);
+  const [onboardingStage, setOnboardingStage] = useState<CustomerOnboardingStage>(
+    draft ? 'stage3_context' : 'done',
+  );
+  const [analysisStepIndex, setAnalysisStepIndex] = useState(0);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [isFocusedPipelineMode, setFocused] = useState(false);
   const [initialActiveSessionId, setInitialActiveSessionId] = useState<string | null>(null);
   const [autoUploadError, setAutoUploadError] = useState<string | null>(null);
 
+  // Stage 3 context form. Existing company profile values are used as a fallback
+  // so the customer does not have to re-enter previously saved information.
+  const [contextWebsite, setContextWebsite] = useState(draft?.website.trim() ?? '');
+  const [contextBusinessDescription, setContextBusinessDescription] = useState('');
+  const prefilledContext = useRef(false);
+
+  const workspaceProfile = workspaceQuery.data?.profile ?? null;
+
   useEffect(() => {
-    if (!workspaceQuery.isSuccess || !draft || claimed.current) return;
-    claimed.current = true;
-    const pendingFile = getPendingOnboardingFile();
-    const companyName = draft.companyName.trim();
-    const inn = draft.inn.trim() ? parseRussianInn(draft.inn.trim()) : null;
-    const website = draft.website.trim();
+    if (!workspaceQuery.isSuccess || !draft || prefilledContext.current) {
+      return;
+    }
+    prefilledContext.current = true;
+
+    setContextWebsite((current) =>
+      current.trim().length > 0 ? current : draft.website.trim() || workspaceProfile?.website || '',
+    );
+    setContextBusinessDescription((current) =>
+      current.trim().length > 0 ? current : (workspaceProfile?.businessDescription.value ?? ''),
+    );
+  }, [workspaceQuery.isSuccess, draft, workspaceProfile]);
+
+  const runInitialAnalysis = async ({ website, businessDescription }: RunInitialAnalysisInput) => {
+    if (!draft) {
+      setOnboardingStage('done');
+      return;
+    }
+
+    const trimmedWebsite = website.trim();
+    const trimmedDescription = businessDescription.trim();
     const rawQuery = draft.initialQuery.trim();
-    complete(
-      {
+
+    setAnalysisError(null);
+    setAnalysisStepIndex(0);
+    setOnboardingStage('stage4_analysis');
+
+    try {
+      await delay(ANALYSIS_STEP_DELAY_MS);
+
+      const companyName = workspaceProfile?.companyName ?? fallbackCompanyName;
+      const workspace = await completeOnboardingMutation.mutateAsync({
         customerTrack: draft.customerTrack,
-        companyName: companyName.length >= 2 ? companyName : fallbackCompanyName,
-        ...(inn?.valid ? { inn: inn.normalized } : {}),
-        ...(website ? { website } : {}),
+        companyName,
+        ...(trimmedWebsite ? { website: trimmedWebsite } : {}),
+        ...(trimmedDescription ? { businessDescription: trimmedDescription } : {}),
         ...(rawQuery ? { initialQuery: rawQuery } : {}),
         requestType: draft.requestType,
-      },
-      {
-        onError: () => setProcessingDraft(false),
-        onSuccess: async (workspace) => {
-          const firstRequestId = workspace.requests[0]?.id;
-          const request = firstRequestId ? { businessRequestId: firstRequestId } : {};
-          let uploadedDoc: BusinessDocument | undefined;
-          if (pendingFile) {
-            try {
-              uploadedDoc = await upload({ file: pendingFile, kind: 'technical_spec', ...request });
-            } catch (error) {
-              setAutoUploadError(
-                `Не удалось автоматически загрузить файл ТЗ в S3: ${error instanceof Error ? error.message : 'Ошибка загрузки'}`,
-              );
-            }
-          }
+      });
 
-          if (rawQuery.length >= 5) {
-            // A failed automatic start leaves the regular start form available.
-            const session = await start({
-              ...request,
-              requestType: draft.requestType,
-              rawQuery,
-              ...(website ? { websiteUrl: website } : {}),
-              ...(uploadedDoc ? { documentIds: [uploadedDoc.id] } : {}),
-            }).catch(() => null);
-            setInitialActiveSessionId(session?.id ?? null);
-          }
-          setProcessingDraft(false);
-        },
-      },
-    );
-  }, [workspaceQuery.isSuccess, draft, fallbackCompanyName, complete, upload, start]);
+      setAnalysisStepIndex(1);
+      await delay(ANALYSIS_STEP_DELAY_MS);
+
+      const createdRequestId = rawQuery ? workspace.requests[0]?.id : undefined;
+      let uploadedDoc: BusinessDocument | undefined;
+      if (pendingFile) {
+        try {
+          uploadedDoc = await upload({
+            file: pendingFile,
+            kind: 'technical_spec',
+            ...(createdRequestId ? { businessRequestId: createdRequestId } : {}),
+          });
+        } catch (error) {
+          setAutoUploadError(
+            `Не удалось автоматически загрузить файл ТЗ в S3: ${error instanceof Error ? error.message : 'Ошибка загрузки'}`,
+          );
+        }
+      }
+
+      setAnalysisStepIndex(2);
+      await delay(ANALYSIS_STEP_DELAY_MS);
+
+      const queryForDiagnostics =
+        rawQuery.length >= 5
+          ? rawQuery
+          : rawQuery.length > 0
+            ? `${rawQuery} (запрос заказчика)`
+            : `Анализ прикреплённого ТЗ: ${pendingFile?.name ?? 'документ заказчика'}`;
+
+      // A failed automatic start leaves the regular start form available in Stage 5.
+      const session = await start({
+        ...(createdRequestId ? { businessRequestId: createdRequestId } : {}),
+        requestType: draft.requestType,
+        rawQuery: queryForDiagnostics,
+        ...(trimmedWebsite ? { websiteUrl: trimmedWebsite } : {}),
+        ...(trimmedDescription ? { businessDescription: trimmedDescription } : {}),
+        ...(uploadedDoc ? { documentIds: [uploadedDoc.id] } : {}),
+      }).catch(() => null);
+
+      setAnalysisStepIndex(3);
+      await delay(ANALYSIS_STEP_DELAY_MS);
+      setAnalysisStepIndex(4);
+      await delay(ANALYSIS_STEP_DELAY_MS);
+      setAnalysisStepIndex(5);
+
+      setInitialActiveSessionId(session?.id ?? null);
+      clearOnboardingDraft();
+      setFocused(true);
+      await delay(ANALYSIS_STEP_DELAY_MS);
+      setOnboardingStage('done');
+    } catch (error) {
+      setAnalysisError(
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : 'Не удалось запустить первоначальный анализ',
+      );
+      setAnalysisStepIndex(0);
+      setOnboardingStage('stage3_context');
+    }
+  };
 
   return {
     workspaceQuery,
     completeOnboardingMutation,
-    isProcessingDraft,
     autoUploadError,
+    onboardingStage,
+    analysisStepIndex,
+    analysisError,
+    draft,
+    pendingFileName: pendingFile?.name ?? null,
+    contextWebsite,
+    contextBusinessDescription,
+    setContextWebsite,
+    setContextBusinessDescription,
+    runInitialAnalysis,
     pipeline: {
       initialActiveSessionId,
       isFocusedPipelineMode,

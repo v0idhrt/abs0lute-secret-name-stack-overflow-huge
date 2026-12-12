@@ -16,7 +16,7 @@ export function App() {
   };
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center gap-6 px-4 py-10">
+    <main className="mx-auto flex min-h-screen max-w-5xl flex-col justify-center gap-6 px-4 py-10">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
         <div className="space-y-1.5">
           <p className="font-mono text-xs uppercase tracking-wider text-slate-400">

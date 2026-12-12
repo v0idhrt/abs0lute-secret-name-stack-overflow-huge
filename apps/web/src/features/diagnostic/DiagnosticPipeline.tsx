@@ -108,7 +108,7 @@ export function CustomerNoteEditor({ approval }: { approval: Approval }) {
   return (
     <fieldset className="space-y-2" disabled={approval.isPending}>
       <label className="block">
-        Примечание заказчика для исполнителей
+        Дополнительные примечания заказчика
         <textarea
           className={INPUT}
           rows={2}
@@ -135,10 +135,8 @@ export function ExpertReviewSection({
   isConfirming: boolean;
 }) {
   return (
-    <section aria-label="Шаг 4.1. Утверждение ТЗ с тех. экспертом" className={SECTION}>
-      <h4 className="font-medium text-sm text-slate-100">
-        Шаг 4.1. Утверждение ТЗ с тех. экспертом
-      </h4>
+    <section aria-label="Проверка ТЗ с тех. экспертом" className={SECTION}>
+      <h4 className="font-medium text-sm text-slate-100">Проверка ТЗ с тех. экспертом</h4>
       {approval.recommendation && (
         <p className={BADGE}>
           Рекомендуем проверку. {EXPERT_REVIEW_TRIGGER_LABELS[approval.recommendation]}

@@ -146,6 +146,8 @@ export async function completeCustomerOnboarding(
   const repository = getBusinessProfileRepository();
   const nowIso = new Date().toISOString();
 
+  const existing = await repository.findProfileByOwnerUserId(user.id);
+  const description = input.businessDescription?.trim();
   const normalizedWebsiteInput = input.website?.trim() || undefined;
   const normalizedInitialQuery = input.initialQuery?.trim() || undefined;
   const parsedInn = input.inn ? parseRussianInn(input.inn) : null;
@@ -159,23 +161,32 @@ export async function completeCustomerOnboarding(
   }
 
   const shouldRunDeepSearch = Boolean(
-    input.inn || normalizedWebsiteInput || normalizedInitialQuery,
+    input.inn || normalizedWebsiteInput || normalizedInitialQuery || description,
   );
 
   let deepSearch: DeepSearchOutput | null = null;
   if (shouldRunDeepSearch) {
     assertDeepSearchQuota(user.id);
     deepSearch = await runAgenticCompanyDeepSearch({
-      companyName: input.companyName?.trim() || undefined,
-      inn: input.inn,
-      website: validatedWebsiteUrl?.toString(),
+      companyName: input.companyName?.trim() || existing?.companyName,
+      inn: input.inn ?? existing?.inn ?? undefined,
+      website: validatedWebsiteUrl?.toString() ?? existing?.website ?? undefined,
       descriptionHint:
-        normalizedInitialQuery ?? user.customerProfile.businessDescription ?? undefined,
+        [
+          description,
+          normalizedInitialQuery,
+          existing?.businessDescription.value ?? user.customerProfile.businessDescription,
+          existing?.industry.value,
+          existing?.activities.value.join(', '),
+        ]
+          .filter(Boolean)
+          .join('\n') || undefined,
     });
   }
 
   const resolvedCompanyName =
     input.companyName?.trim() ||
+    existing?.companyName ||
     deepSearch?.companyName ||
     user.customerProfile.companyName?.trim() ||
     'Компания заказчика';
@@ -184,17 +195,42 @@ export async function completeCustomerOnboarding(
     ownerUserId: user.id,
     customerTrack: input.customerTrack,
     companyName: resolvedCompanyName,
-    inn: parsedInn?.valid ? parsedInn.normalized : null,
-    legalEntityType: parsedInn?.valid ? parsedInn.legalEntityType : null,
-    website: deepSearch?.website ?? validatedWebsiteUrl?.toString() ?? null,
-    industry: deepSearch?.industry ?? emptyScalarField(nowIso),
-    businessDescription: deepSearch?.businessDescription ?? emptyScalarField(nowIso),
-    businessModel: deepSearch?.businessModel ?? emptyScalarField(nowIso),
-    activities: deepSearch?.activities ?? emptyListField(nowIso),
-    productsAndServices: deepSearch?.productsAndServices ?? emptyListField(nowIso),
-    clientCategories: deepSearch?.clientCategories ?? emptyListField(nowIso),
-    geography: deepSearch?.geography ?? emptyScalarField(nowIso),
-    lastDeepSearch: deepSearch?.summary ?? null,
+    inn: parsedInn?.valid ? parsedInn.normalized : (existing?.inn ?? null),
+    legalEntityType: parsedInn?.valid
+      ? parsedInn.legalEntityType
+      : (existing?.legalEntityType ?? null),
+    website: validatedWebsiteUrl?.toString() ?? existing?.website ?? deepSearch?.website ?? null,
+    industry: mergeScalarField(
+      existing?.industry ?? emptyScalarField(nowIso),
+      deepSearch?.industry ?? emptyScalarField(nowIso),
+    ),
+    businessDescription: description
+      ? { value: description, source: 'user_input', status: 'confirmed', updatedAt: nowIso }
+      : mergeScalarField(
+          existing?.businessDescription ?? emptyScalarField(nowIso),
+          deepSearch?.businessDescription ?? emptyScalarField(nowIso),
+        ),
+    businessModel: mergeScalarField(
+      existing?.businessModel ?? emptyScalarField(nowIso),
+      deepSearch?.businessModel ?? emptyScalarField(nowIso),
+    ),
+    activities: mergeListField(
+      existing?.activities ?? emptyListField(nowIso),
+      deepSearch?.activities ?? emptyListField(nowIso),
+    ),
+    productsAndServices: mergeListField(
+      existing?.productsAndServices ?? emptyListField(nowIso),
+      deepSearch?.productsAndServices ?? emptyListField(nowIso),
+    ),
+    clientCategories: mergeListField(
+      existing?.clientCategories ?? emptyListField(nowIso),
+      deepSearch?.clientCategories ?? emptyListField(nowIso),
+    ),
+    geography: mergeScalarField(
+      existing?.geography ?? emptyScalarField(nowIso),
+      deepSearch?.geography ?? emptyScalarField(nowIso),
+    ),
+    lastDeepSearch: deepSearch?.summary ?? existing?.lastDeepSearch ?? null,
     ownerPosition: user.customerProfile.position ?? null,
   });
 
@@ -964,12 +1000,65 @@ export interface DiscoveredBusinessSystemInput {
   purpose?: string | null;
 }
 
+export async function applyStage6ProfileDraftEdits(
+  userId: string,
+  edits: {
+    companyName?: string;
+    website?: string | null;
+    businessDescription?: string | null;
+    industry?: string | null;
+    activities?: string[];
+    employeeRange?: EmployeeRange | null;
+    systems?: DiscoveredBusinessSystemInput[];
+  },
+): Promise<BusinessProfile> {
+  const repository = getBusinessProfileRepository();
+  const { profile, systems } = await repository.getWorkspaceByUserId(userId);
+  if (!profile) throw profileNotFoundError();
+
+  const patch: UpdateProfilePatch = {};
+  const confirmed = {
+    source: 'user_input',
+    status: 'confirmed',
+    updatedAt: new Date().toISOString(),
+  } as const;
+  if (edits.companyName !== undefined) patch.companyName = edits.companyName.trim();
+  if (edits.website !== undefined) {
+    const website = edits.website?.trim();
+    patch.website = website
+      ? (await validateSafePublicUrl(website, { skipDnsLookup: true })).toString()
+      : null;
+  }
+  for (const key of ['industry', 'businessDescription'] as const) {
+    if (edits[key] !== undefined) patch[key] = { ...confirmed, value: edits[key]?.trim() || null };
+  }
+  if (edits.activities !== undefined) patch.activities = { ...confirmed, value: edits.activities };
+  if (edits.employeeRange !== undefined) patch.employeeRange = edits.employeeRange;
+
+  const updated = Object.keys(patch).length
+    ? await repository.updateProfile(profile.id, patch)
+    : profile;
+  if (edits.systems !== undefined) {
+    await repository.replaceSystems(
+      profile.id,
+      edits.systems.map((system) => ({
+        ...system,
+        usageStatus: system.usageStatus ?? 'active',
+        purpose:
+          system.purpose ?? systems.find((item) => item.name === system.name)?.purpose ?? null,
+      })),
+    );
+  }
+  return updated;
+}
+
 export type DiagnosticInteractionActionType = Extract<
   InteractionHistoryItem['actionType'],
   | 'diagnostic_started'
   | 'diagnostic_answer_recorded'
   | 'diagnostic_problem_confirmed'
   | 'diagnostic_problem_corrected'
+  | 'tz_approved'
   | 'diagnostic_completed'
 >;
 

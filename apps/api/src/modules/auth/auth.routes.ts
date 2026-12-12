@@ -3,10 +3,14 @@ import {
   ApiErrorSchema,
   AuthSessionResponseSchema,
   AuthUserSchema,
+  CustomerPhoneVerifyResponseSchema,
   DemoAccountsResponseSchema,
   LoginRequestSchema,
   RegisterCustomerRequestSchema,
   RegisterExecutorRequestSchema,
+  SendCustomerPhoneCodeRequestSchema,
+  SendCustomerPhoneCodeResponseSchema,
+  VerifyCustomerPhoneCodeRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import {
@@ -16,7 +20,20 @@ import {
   loginExecutor,
   registerCustomer,
   registerExecutor,
+  sendCustomerPhoneCode,
+  verifyCustomerPhoneCode,
 } from './auth.service';
+
+const phoneErrors = {
+  400: {
+    description: 'Invalid phone, name or verification code',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  403: {
+    description: 'Phone belongs to an executor',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+};
 
 const demoAccountsRoute = createRoute({
   method: 'get',
@@ -285,6 +302,48 @@ export const authRoutes = new OpenAPIHono({
     );
   },
 })
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/customer/phone/send-code',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: SendCustomerPhoneCodeRequestSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Customer phone verification',
+          content: { 'application/json': { schema: SendCustomerPhoneCodeResponseSchema } },
+        },
+        ...phoneErrors,
+      },
+    }),
+    async (c) => c.json(await sendCustomerPhoneCode(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/customer/phone/verify-code',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: VerifyCustomerPhoneCodeRequestSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Customer phone verification',
+          content: { 'application/json': { schema: CustomerPhoneVerifyResponseSchema } },
+        },
+        ...phoneErrors,
+      },
+    }),
+    async (c) => c.json(await verifyCustomerPhoneCode(c.req.valid('json')), 200),
+  )
   .openapi(demoAccountsRoute, (c) => {
     return c.json(listDemoAccounts(), 200);
   })

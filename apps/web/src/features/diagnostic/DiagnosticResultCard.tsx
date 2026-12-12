@@ -262,12 +262,10 @@ export function DiagnosticResultCard({
       )}
 
       <section
-        aria-label="Готовность к Шагу 5: Подбор исполнителей"
+        aria-label="Готовность к подбору подрядчиков"
         className="space-y-3 rounded border border-slate-700 p-3 text-xs text-slate-300"
       >
-        <h4 className="text-sm font-medium text-slate-100">
-          Готовность к Шагу 5: Подбор исполнителей
-        </h4>
+        <h4 className="text-sm font-medium text-slate-100">Готовность к подбору подрядчиков</h4>
         <dl className="grid gap-3 sm:grid-cols-2">
           <div>
             <dt className="text-slate-400">Рекомендуемый класс решения</dt>
@@ -296,13 +294,12 @@ export function DiagnosticResultCard({
                 ? 'Проверено тех. экспертом'
                 : reviewStatus === 'pending'
                   ? 'На проверке у тех. эксперта'
-                  : 'Подтверждено заказчиком'}
+                  : result.technicalSpec?.approvedAt
+                    ? 'Утверждено заказчиком'
+                    : 'Диагностика подтверждена'}
             </dd>
           </div>
         </dl>
-        <p>
-          Параметры первичного отбора зафиксированы. Подбор исполнителей по ним появится на шаге 5.
-        </p>
       </section>
     </div>
   );

@@ -8,6 +8,7 @@ import { boolean, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-c
 export const users = pgTable('users', {
   id: uuid('id').defaultRandom().primaryKey(),
   email: text('email').notNull().unique(),
+  phone: text('phone').unique(),
   passwordHash: text('password_hash').notNull(),
   role: text('role').$type<UserRole>().notNull(),
   fullName: text('full_name').notNull(),

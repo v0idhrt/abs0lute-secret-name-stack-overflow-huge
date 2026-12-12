@@ -1,10 +1,12 @@
-import type {
-  AuthSessionResponse,
-  DemoAccountPreview,
-  ExperienceLevel,
-  RegisterCustomerRequest,
-  RegisterExecutorRequest,
-  UserRole,
+import {
+  type AuthSessionResponse,
+  type DemoAccountPreview,
+  type ExperienceLevel,
+  normalizePhoneNumber,
+  type RegisterCustomerRequest,
+  type RegisterExecutorRequest,
+  type SendCustomerPhoneCodeResponse,
+  type UserRole,
 } from '@app/shared';
 import { type FormEvent, useEffect, useId, useState } from 'react';
 import {
@@ -13,6 +15,8 @@ import {
   useLoginExecutor,
   useRegisterCustomer,
   useRegisterExecutor,
+  useSendCustomerPhoneCode,
+  useVerifyCustomerPhoneCode,
 } from './use-auth';
 
 export interface AuthPortalProps {
@@ -78,6 +82,12 @@ export function AuthPortal({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
+  // Customer phone login state
+  const [phoneFullName, setPhoneFullName] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [phoneCode, setPhoneCode] = useState('');
+  const [phoneCodeSent, setPhoneCodeSent] = useState<SendCustomerPhoneCodeResponse | null>(null);
+
   // Customer registration state (lightweight: 4 required + optional details)
   const [customerFullName, setCustomerFullName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -102,12 +112,16 @@ export function AuthPortal({
   const loginExecutorMutation = useLoginExecutor();
   const registerCustomerMutation = useRegisterCustomer();
   const registerExecutorMutation = useRegisterExecutor();
+  const sendCustomerPhoneCodeMutation = useSendCustomerPhoneCode();
+  const verifyCustomerPhoneCodeMutation = useVerifyCustomerPhoneCode();
 
   const isSubmitting =
     loginCustomerMutation.isPending ||
     loginExecutorMutation.isPending ||
     registerCustomerMutation.isPending ||
-    registerExecutorMutation.isPending;
+    registerExecutorMutation.isPending ||
+    sendCustomerPhoneCodeMutation.isPending ||
+    verifyCustomerPhoneCodeMutation.isPending;
 
   const handleRoleChange = (nextRole: UserRole) => {
     setRole(nextRole);
@@ -149,6 +163,60 @@ export function AuthPortal({
         role === 'customer'
           ? await loginCustomerMutation.mutateAsync({ email, password: loginPassword })
           : await loginExecutorMutation.mutateAsync({ email, password: loginPassword });
+      onAuthenticated?.(session);
+    } catch (error) {
+      setErrorMessage(toErrorMessage(error));
+    }
+  };
+
+  const handleSendCustomerPhoneCode = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    const trimmedFullName = phoneFullName.trim();
+    if (!normalizedPhone) {
+      setErrorMessage('Введите корректный номер телефона (например, +7 999 123-45-67)');
+      return;
+    }
+    if (trimmedFullName.length < 2) {
+      setErrorMessage('Укажите ФИО');
+      return;
+    }
+
+    try {
+      const sent = await sendCustomerPhoneCodeMutation.mutateAsync({
+        phone: normalizedPhone,
+        fullName: trimmedFullName,
+      });
+      setPhoneCodeSent(sent);
+      setPhoneCode('');
+    } catch (error) {
+      setErrorMessage(toErrorMessage(error));
+    }
+  };
+
+  const handleVerifyCustomerPhoneCode = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    const trimmedFullName = phoneFullName.trim();
+    if (!normalizedPhone) {
+      setErrorMessage('Введите корректный номер телефона (например, +7 999 123-45-67)');
+      return;
+    }
+    if (!/^\d{4,6}$/.test(phoneCode.trim())) {
+      setErrorMessage('Введите код подтверждения из 4–6 цифр');
+      return;
+    }
+
+    try {
+      const session = await verifyCustomerPhoneCodeMutation.mutateAsync({
+        phone: normalizedPhone,
+        fullName: trimmedFullName,
+        code: phoneCode.trim(),
+      });
       onAuthenticated?.(session);
     } catch (error) {
       setErrorMessage(toErrorMessage(error));
@@ -364,6 +432,106 @@ export function AuthPortal({
             {role === 'customer' ? 'Войти как заказчик' : 'Войти как исполнитель'}
           </button>
         </form>
+      )}
+
+      {mode === 'login' && role === 'customer' && (
+        <details className="rounded-md border border-slate-800 bg-slate-950/40 p-3">
+          <summary className="cursor-pointer text-xs font-medium text-slate-300 hover:text-slate-100">
+            Вход по номеру телефона (код подтверждения)
+          </summary>
+
+          <div className="mt-3 space-y-3">
+            <form onSubmit={handleSendCustomerPhoneCode} className="space-y-3">
+              <div>
+                <label htmlFor={`${idPrefix}-phone-fullName`} className={LABEL_CLASS}>
+                  ФИО
+                </label>
+                <input
+                  id={`${idPrefix}-phone-fullName`}
+                  name="phoneFullName"
+                  type="text"
+                  autoComplete="name"
+                  value={phoneFullName}
+                  onChange={(event) => setPhoneFullName(event.target.value)}
+                  placeholder="Иванов Иван Иванович"
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              <div>
+                <label htmlFor={`${idPrefix}-phone-number`} className={LABEL_CLASS}>
+                  Номер телефона
+                </label>
+                <input
+                  id={`${idPrefix}-phone-number`}
+                  name="phone"
+                  type="tel"
+                  autoComplete="tel"
+                  value={phoneNumber}
+                  onChange={(event) => setPhoneNumber(event.target.value)}
+                  placeholder="+7 999 123-45-67"
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-md border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {sendCustomerPhoneCodeMutation.isPending
+                    ? 'Отправка кода...'
+                    : 'Получить код на телефон'}
+                </button>
+                {phoneCodeSent && (
+                  <span className="text-xs text-slate-300">
+                    {phoneCodeSent.isExistingAccount
+                      ? 'Найден существующий аккаунт — войдём в него.'
+                      : 'Аккаунт будет создан после подтверждения кода.'}
+                  </span>
+                )}
+              </div>
+            </form>
+
+            {phoneCodeSent?.devCode && (
+              <p className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200">
+                Тестовый код подтверждения (прототип): {phoneCodeSent.devCode}
+              </p>
+            )}
+
+            {phoneCodeSent && (
+              <form onSubmit={handleVerifyCustomerPhoneCode} className="space-y-3">
+                <div>
+                  <label htmlFor={`${idPrefix}-phone-code`} className={LABEL_CLASS}>
+                    Код подтверждения
+                  </label>
+                  <input
+                    id={`${idPrefix}-phone-code`}
+                    name="phoneCode"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={phoneCode}
+                    onChange={(event) => setPhoneCode(event.target.value)}
+                    placeholder="6 цифр"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-md border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {verifyCustomerPhoneCodeMutation.isPending
+                    ? 'Проверка кода...'
+                    : 'Подтвердить и войти'}
+                </button>
+              </form>
+            )}
+          </div>
+        </details>
       )}
 
       {mode === 'register' && role === 'customer' && (

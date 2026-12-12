@@ -66,6 +66,7 @@ export interface CreateDiagnosticSessionRecordInput {
 }
 
 export interface UpdateDiagnosticSessionRecordPatch {
+  websiteUrl?: string | null;
   prepopulatedSlotKeys?: string[];
   attachedDocumentIds?: string[];
   status?: DiagnosticSessionStatus;

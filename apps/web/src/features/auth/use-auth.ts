@@ -6,6 +6,9 @@ import type {
   LoginRequest,
   RegisterCustomerRequest,
   RegisterExecutorRequest,
+  SendCustomerPhoneCodeRequest,
+  SendCustomerPhoneCodeResponse,
+  VerifyCustomerPhoneCodeRequest,
 } from '@app/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useSyncExternalStore } from 'react';
@@ -156,6 +159,34 @@ export function useRegisterCustomer() {
 export function useRegisterExecutor() {
   return useAuthSessionMutation<RegisterExecutorRequest>(async (input) => {
     const response = await apiClient.api.v1.auth.register.executor.$post({ json: input });
+    if (!response.ok) {
+      throw new Error(await extractApiErrorMessage(response));
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
+export function useSendCustomerPhoneCode() {
+  return useMutation({
+    mutationFn: async (
+      input: SendCustomerPhoneCodeRequest,
+    ): Promise<SendCustomerPhoneCodeResponse> => {
+      const response = await apiClient.api.v1.auth.customer.phone['send-code'].$post({
+        json: input,
+      });
+      if (!response.ok) {
+        throw new Error(await extractApiErrorMessage(response));
+      }
+      return (await response.json()) as SendCustomerPhoneCodeResponse;
+    },
+  });
+}
+
+export function useVerifyCustomerPhoneCode() {
+  return useAuthSessionMutation<VerifyCustomerPhoneCodeRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth.customer.phone['verify-code'].$post({
+      json: input,
+    });
     if (!response.ok) {
       throw new Error(await extractApiErrorMessage(response));
     }
