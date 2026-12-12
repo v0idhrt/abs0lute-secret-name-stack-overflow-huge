@@ -13,6 +13,7 @@ export function useSaveCase(token: string, caseId?: string) {
     async (data) => {
       const commercial = value(data, 'projectKind') === 'commercial';
       const isNda = data.has('isNda');
+      const completionStatus = value(data, 'completionStatus');
       const json = UpsertPortfolioCaseRequestSchema.parse({
         ...Object.fromEntries(data),
         nonCommercialSubtype: commercial ? null : value(data, 'nonCommercialSubtype'),
@@ -23,6 +24,7 @@ export function useSaveCase(token: string, caseId?: string) {
         servicesProvided: list(data, 'servicesProvided'),
         technologies: list(data, 'technologies'),
         isNda,
+        completionStatus: completionStatus || undefined,
         publicDisclosureScope: {
           hideClientName: isNda || data.has('hideClientName'),
           hideProjectCost: data.has('hideProjectCost'),

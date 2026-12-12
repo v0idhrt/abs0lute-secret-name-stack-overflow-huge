@@ -11,6 +11,7 @@ import { collaborationRoutes } from './modules/collaboration';
 import { contractorRoutes } from './modules/contractor';
 import { dealsRoutes } from './modules/deals';
 import { diagnosticRoutes } from './modules/diagnostic';
+import { expertRoutes } from './modules/expert';
 import { matchingRoutes } from './modules/matching';
 import { systemRoutes } from './modules/system';
 
@@ -37,6 +38,7 @@ export function createApp() {
     .route('/api/v1/auth', authRoutes)
     .route('/api/v1/business-profile', businessProfileRoutes)
     .route('/api/v1/diagnostic', diagnosticRoutes)
+    .route('/api/v1/expert', expertRoutes)
     .route('/api/v1/contractor', contractorRoutes)
     .route('/api/v1/matching', matchingRoutes)
     .route('/api/v1/collaboration', collaborationRoutes)

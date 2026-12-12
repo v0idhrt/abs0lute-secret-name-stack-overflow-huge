@@ -16,6 +16,7 @@ import {
   useLoginCurator,
   useLoginCustomer,
   useLoginExecutor,
+  useLoginExpert,
   useLoginManager,
   useRegisterCustomer,
   useRegisterExecutor,
@@ -45,6 +46,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
   executor: 'Исполнитель',
   manager: 'Менеджер верификации',
   curator: 'Куратор безопасных сделок',
+  expert: 'Профильный эксперт Ассоциации',
 };
 
 const INPUT_CLASS =
@@ -123,6 +125,7 @@ export function AuthPortal({
     executor: useLoginExecutor(),
     manager: useLoginManager(),
     curator: useLoginCurator(),
+    expert: useLoginExpert(),
   };
   const sendOtp = useSendExecutorPhoneCode();
   const verifyOtp = useVerifyExecutorPhoneCode();
@@ -332,7 +335,7 @@ export function AuthPortal({
         <fieldset className="space-y-2">
           <legend className="text-xs font-medium text-slate-400">Роль</legend>
           <div className="grid grid-cols-2 gap-2">
-            {(['customer', 'executor', 'manager', 'curator'] as const).map((option) => (
+            {(['customer', 'executor', 'manager', 'curator', 'expert'] as const).map((option) => (
               <button
                 key={option}
                 type="button"
@@ -379,6 +382,14 @@ export function AuthPortal({
           </fieldset>
         )}
       </div>
+
+      {!canRegister && (
+        <p className="rounded-md border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
+          {role === 'expert'
+            ? 'Открытая регистрация экспертов недоступна: допуск профильных экспертов осуществляется Ассоциацией. Войдите с учётной записью, выданной Ассоциацией.'
+            : 'Вход только для сотрудников Ассоциации. Открытая регистрация недоступна.'}
+        </p>
+      )}
 
       {errorMessage && (
         <p

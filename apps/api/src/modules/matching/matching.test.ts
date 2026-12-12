@@ -1,4 +1,5 @@
 import { handleError } from '@api/core/errors';
+import { emitMatchingInvalidation } from '@api/core/matching-invalidation';
 import { authRoutes, resetAuthRepository } from '@api/modules/auth';
 import {
   businessProfileRoutes,
@@ -8,8 +9,12 @@ import { diagnosticRoutes, resetDiagnosticRepository } from '@api/modules/diagno
 import {
   AuthSessionResponseSchema,
   CollaborationProposalSchema,
+  type ContractorFullProfile,
   ContractorProfileDetailResponseSchema,
+  type ContractorSummary,
   CustomerProjectMarketplaceStateSchema,
+  computeFlow06ReputationSnapshot,
+  computeNeutralCatalogueRotationHash,
   type DiagnosticSession,
   DiagnosticSessionSchema,
   ExecutorProposalInboxItemSchema,
@@ -19,15 +24,27 @@ import {
   ListMarketplaceOrdersResponseSchema,
   ListMyBidsResponseSchema,
   ListOrderChatThreadsResponseSchema,
+  ListPublicContractorCasesResponseSchema,
+  ManualInviteCompatibilityResponseSchema,
   MarketplaceOrderSchema,
+  MatchingRunDetailResponseSchema,
   OrderBidSchema,
   OrderChatThreadSchema,
   ProjectMatchingResponseSchema,
+  PublicPortfolioCaseDetailSchema,
+  ReputationSnapshotSchema,
   SendCollaborationProposalsResponseSchema,
 } from '@app/shared';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { evaluateContractorForRanking, matchingRoutes, resetMatchingRepository } from './index';
+import {
+  buildEngineContractorRecord,
+  evaluateContractorForRanking,
+  matchingRoutes,
+  reprojectCandidateWithLiveNda,
+  resetMatchingRepository,
+  runIntelligentMatchingEngine,
+} from './index';
 import {
   DEFAULT_CONTRACTORS,
   DEMO_CONTRACTOR_ID,
@@ -737,9 +754,13 @@ describe('matching module', () => {
     expect(customerBidsRes.status).toBe(403);
   });
 
-  it('browses and filters the general contractor catalogue with optional session relevance', async () => {
+  it('browses and filters the general contractor catalogue with guest read-only access and optional session relevance', async () => {
     const anonRes = await requestJson(app, '/api/v1/matching/contractors');
-    expect(anonRes.status).toBe(401);
+    expect(anonRes.status).toBe(200);
+    const anonCatalogue = ListContractorCatalogueResponseSchema.parse(await anonRes.json());
+    expect(anonCatalogue.contractors.length).toBeGreaterThanOrEqual(DEFAULT_CONTRACTORS.length);
+    expect(anonCatalogue.appliedSortBy).toBe('neutral_rotation');
+    expect(anonCatalogue.rotationSeed).toBeTruthy();
 
     const customer = await registerCustomerWithProfile(
       app,
@@ -1464,5 +1485,1200 @@ describe('matching module', () => {
         (msg) => msg.isSystem === true && msg.body.includes('переписка объединена'),
       ),
     ).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // FLOW 06 v2.0 Acceptance Matrix Tests (Section 32)
+  // -------------------------------------------------------------------------
+
+  function buildTestProjectContext(overrides?: {
+    definedBudgetRub?: number | null;
+    knownConstraints?: string[];
+    desiredTimeline?: 'asap_pilot_2_4_weeks' | '1_2_months' | 'not_defined';
+    isAiNeeded?: boolean;
+    recommendedApproach?: 'ai_solution' | 'system_integration';
+    confirmedProblem?: string;
+    affectedProcesses?: string[];
+    systems?: Array<{ name: string; category: string }>;
+  }) {
+    const sessionId = '00000000-0000-4000-8000-000000000901';
+    const isAiNeeded = overrides?.isAiNeeded ?? true;
+    const recommendedApproach = overrides?.recommendedApproach ?? 'ai_solution';
+    const definedBudgetRub =
+      overrides?.definedBudgetRub !== undefined ? overrides.definedBudgetRub : 600_000;
+    const desiredTimeline = overrides?.desiredTimeline ?? '1_2_months';
+    const knownConstraints = overrides?.knownConstraints ?? [];
+    const confirmedProblem =
+      overrides?.confirmedProblem ??
+      'Логистическая компания вручную распознаёт сканы ТТН и счетов и переносит реквизиты в 1С и ЭДО';
+    const affectedProcesses = overrides?.affectedProcesses ?? [
+      'Документооборот и первичная бухгалтерия',
+      'Склад, операции и логистика',
+    ];
+    const approvedTz = {
+      version: 1,
+      generatedAt: '2026-12-01T10:00:00.000Z',
+      approvedAt: '2026-12-01T10:05:00.000Z',
+      title: 'OCR-распознавание ТТН и интеграция с 1С и ЭДО',
+      executiveSummary: confirmedProblem,
+      sections: [
+        { id: 'problem', title: 'Подтверждённая проблема', content: confirmedProblem },
+        {
+          id: 'constraints',
+          title: 'Ограничения',
+          content:
+            knownConstraints.length > 0 ? knownConstraints.join('; ') : 'Без жёстких ограничений',
+        },
+      ],
+      recommendedApproach,
+      isAiNeeded,
+      estimatedBudgetRange: {
+        minRub: 300_000,
+        maxRub: 800_000,
+        formattedLabel: '300 000 – 800 000 ₽',
+        breakdownHint: 'Оценка пилота',
+      },
+      desiredTimeline,
+      definedBudgetRub,
+    };
+    const result = {
+      completedAt: '2026-12-01T10:05:00.000Z',
+      taskCard: {
+        originalUserQuery: confirmedProblem,
+        confirmedProblem,
+        affectedProcesses,
+        symptoms: ['Ручной ввод сканов ТТН'],
+        businessConsequences: ['Задержка закрытия рейсов'],
+        desiredOutcome: 'Сократить ручной ввод ТТН и счетов в 1С на 75%',
+        identifiedFacts: [],
+        rootCauses: [],
+        knownConstraints,
+        missingInformation: [],
+      },
+      aiAssessment: {
+        recommendedApproach,
+        secondaryApproaches: ['combined_solution' as const],
+        isAiNeeded,
+        aiSuitabilityVerdict: isAiNeeded ? ('recommended' as const) : ('not_needed' as const),
+        rationale: 'Требуется извлечение реквизитов из сканов PDF и интеграция с 1С.',
+        simplerAlternative: null,
+        estimatedComplexity: 'medium' as const,
+        suggestedNextStep: 'Запустить пилот на размеченной выборке',
+      },
+      customerNote: null,
+      technicalSpec: approvedTz,
+    };
+    const session = {
+      id: sessionId,
+      businessProfileId: '00000000-0000-4000-8000-000000000902',
+      businessRequestId: '00000000-0000-4000-8000-000000000903',
+      requestType: 'knows_problem' as const,
+      rawQuery: confirmedProblem,
+      status: 'completed' as const,
+      classification: {
+        industry: 'Логистика и грузоперевозки',
+        businessFunctionL0: 'finance_and_documents' as const,
+        processFamilyL1: 'Документооборот',
+        specificProcessL2: 'Обработка ТТН и счетов',
+        workType: 'document_processing_and_verification' as const,
+        businessObject: 'ТТН и счета',
+        symptomSummary: ['Ручной ввод сканов'],
+        assumedGoal: 'Автоматизация распознавания',
+        confidence: 0.9,
+      },
+      facts: [],
+      answers: [],
+      currentQuestion: null,
+      problemProposal: null,
+      result,
+      createdAt: '2026-12-01T09:50:00.000Z',
+      updatedAt: '2026-12-01T10:05:00.000Z',
+    } as unknown as DiagnosticSession;
+
+    return {
+      session,
+      result,
+      approvedTz,
+      industry: 'Логистика и грузоперевозки',
+      systems: overrides?.systems ?? [
+        { name: '1С', category: 'erp' },
+        { name: 'ЭДО', category: 'edo' },
+        { name: 'OCR', category: 'ai' },
+      ],
+      existingOrder: null,
+      existingProposals: [],
+      initiatedBy: 'test-customer-1',
+      rotationKey: 'stable-seed-2026',
+    };
+  }
+
+  function makeSyntheticContractor(
+    id: string,
+    overrides: Partial<ContractorSummary>,
+    fullProfileOverrides?: Partial<ContractorFullProfile>,
+  ) {
+    const base = structuredClone(DEFAULT_CONTRACTORS[0]);
+    if (!base) {
+      throw new Error('Missing seed contractor');
+    }
+    const summary: ContractorSummary = {
+      ...base,
+      id,
+      name: overrides.name ?? `Подрядчик ${id}`,
+      reputationSnapshot: undefined,
+      confirmedCompetencies: undefined,
+      declaredCompetencies: undefined,
+      ...overrides,
+    };
+    const fullProfile: ContractorFullProfile | null = fullProfileOverrides
+      ? ({
+          id,
+          ownerUserId: null,
+          displayName: summary.name,
+          headline: summary.headline,
+          organizationFormat: summary.organizationFormat ?? 'company',
+          shortDescription: summary.description,
+          services: summary.services,
+          solutionTypes: summary.solutionTypes ?? [],
+          technologies: summary.systemsStack,
+          industries: summary.industries,
+          businessProcesses: summary.businessProcesses ?? [],
+          supportedApproaches: summary.supportedApproaches,
+          teamSize: 10,
+          city: summary.city,
+          workFormat: summary.workFormat ?? 'remote',
+          website: null,
+          githubUrl: null,
+          minBudgetRub: summary.minBudgetRub ?? 200_000,
+          typicalTimelineLabel: summary.typicalTimelineLabel,
+          typicalBudgetRangeLabel: summary.typicalBudgetRangeLabel,
+          avatarUrl: null,
+          mentorReady: false,
+          verificationStatus: 'approved',
+          additionalInfoForManager: null,
+          verificationDecisionHistory: [],
+          legalProfile: {
+            legalStatus: 'legal_entity',
+            inn: '7707083893',
+            legalName: summary.name,
+            ogrnOrOgrnip: null,
+            entityStatus: 'Действующее',
+            registrationDate: null,
+            regionName: 'Москва',
+            representativeFullName: null,
+            representativePosition: null,
+            authorityConfirmed: true,
+            selfEmployedStatusConfirmed: false,
+            autoFilledByInn: false,
+            financialSummary: null,
+            payoutRequisites: null,
+            updatedAt: '2026-12-01T10:00:00.000Z',
+          },
+          financialDiscrepancyAlert: {
+            hasDiscrepancy: false,
+            claimedPortfolioCostRub: 0,
+            reportedRevenueRub: null,
+            ratio: null,
+            explanationHint: '',
+          },
+          cases: [],
+          achievements: [],
+          customDictionaryProposals: [],
+          professionalReputation: summary.professionalReputation ?? {
+            verifiedCommercialCasesCount: 1,
+            verifiedNdaCasesCount: 0,
+            nonCommercialCasesCount: 0,
+            verifiedAchievementsCount: 0,
+            score: 50,
+            summaryLabel: '1 кейс',
+          },
+          transactionalReputation: summary.transactionalReputation ?? {
+            level: 'no_safe_deals',
+            totalSafeDealsCount: 0,
+            completedSafeDealsCount: 0,
+            completionRatePercent: null,
+            onTimeProjectsCount: 0,
+            onTimeRatePercent: null,
+            contractorFaultDelaysCount: 0,
+            justifiedClaimsCount: 0,
+            verifiedMetricsProjectsCount: 0,
+            achievedKpiProjectsCount: 0,
+            rankingModifier: 0,
+          },
+          availability: summary.availability ?? {
+            status: 'accepting_orders',
+            availableFromDate: null,
+            updatedAt: '2026-12-01T10:00:00.000Z',
+          },
+          obligations: [],
+          violations: [],
+          implementationResults: [],
+          settings: {
+            emailNotifications: true,
+            inviteNotifications: true,
+            deadlineReminders: true,
+            hideExactTeamSizePublicly: false,
+          },
+          createdAt: '2026-11-01T10:00:00.000Z',
+          updatedAt: '2026-12-01T10:00:00.000Z',
+          ...fullProfileOverrides,
+        } as ContractorFullProfile)
+      : null;
+
+    return buildEngineContractorRecord(summary, fullProfile);
+  }
+
+  it('FLOW 06 #1 & #2: strong newcomer with 0 safe deals & 1 exact verified case takes #1 over veteran with many irrelevant deals/cases', async () => {
+    const project = buildTestProjectContext();
+
+    const newcomer = makeSyntheticContractor('newcomer-exact', {
+      name: 'Новый Инженер (0 сделок)',
+      organizationType: 'specialist',
+      organizationFormat: 'individual',
+      services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      solutionTypes: ['Приложение с использованием ИИ', 'Система автоматизации документооборота'],
+      industries: ['Логистика и грузоперевозки'],
+      businessProcesses: ['Документооборот и первичная бухгалтерия', 'Склад, операции и логистика'],
+      supportedApproaches: ['ai_solution', 'combined_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+      minBudgetRub: 200_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      cases: [
+        {
+          id: 'case-newcomer-1',
+          title: 'OCR-распознавание сканов ТТН и сверка с 1С и ЭДО',
+          clientIndustry: 'Логистика и грузоперевозки',
+          problemSolved: 'Ручной ввод сканов ТТН и счетов в 1С замедлял закрытие рейсов.',
+          solutionDelivered: 'Разработал OCR-модуль и коннектор сверки с 1С и ЭДО.',
+          verifiedResultKpi: 'Ручной ввод сокращён на 84%',
+          approach: 'ai_solution',
+          usedAi: true,
+          systemsInvolved: ['OCR', '1С', 'ЭДО', 'Python'],
+          timelineLabel: '4 недели',
+          budgetLabel: '400 000 ₽',
+          projectKind: 'commercial',
+          origin: 'external',
+          contractorRole: 'Ведущий разработчик OCR',
+          personalContribution:
+            'Лично реализовал OCR-конвейер распознавания ТТН и двустороннюю интеграцию с 1С и ЭДО.',
+          businessProcesses: [
+            'Документооборот и первичная бухгалтерия',
+            'Склад, операции и логистика',
+          ],
+          servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+          completionStatus: 'completed',
+          verificationLevel: 'verified',
+        },
+      ],
+    });
+
+    const irrelevantCases = Array.from({ length: 12 }, (_, idx) => ({
+      id: `irrelevant-case-${idx + 1}`,
+      title: `Корпоративный сайт и лендинг для ресторана #${idx + 1}`,
+      clientIndustry: 'HoReCa и рестораны',
+      problemSolved: 'Нужен современный промо-сайт и онлайн-меню для гостей.',
+      solutionDelivered: 'Сверстали сайт на Tilda и настроили бронирование столиков.',
+      verifiedResultKpi: 'Конверсия бронирований выросла',
+      approach: 'custom_development' as const,
+      usedAi: false,
+      systemsInvolved: ['React', 'WordPress'],
+      timelineLabel: '3 недели',
+      budgetLabel: '250 000 ₽',
+      projectKind: 'commercial' as const,
+      origin: 'platform_safe_deal' as const,
+      contractorRole: 'Веб-студия',
+      personalContribution: 'Дизайн и вёрстка промо-сайта.',
+      businessProcesses: ['Продажи и воронка лидов'],
+      servicesProvided: ['Разработка программного обеспечения'],
+      completionStatus: 'completed' as const,
+      verificationLevel: 'verified' as const,
+    }));
+
+    const veteranIrrelevant = makeSyntheticContractor(
+      'veteran-irrelevant',
+      {
+        name: 'Крупная Веб-Студия (12 нерелевантных кейсов)',
+        services: ['Разработка программного обеспечения'],
+        solutionTypes: ['Веб-приложение'],
+        industries: ['HoReCa и рестораны'],
+        businessProcesses: ['Продажи и воронка лидов'],
+        supportedApproaches: ['custom_development'],
+        systemsStack: ['React', 'WordPress'],
+        minBudgetRub: 150_000,
+        availability: {
+          status: 'accepting_orders',
+          availableFromDate: null,
+          updatedAt: '2026-12-01T10:00:00.000Z',
+        },
+        cases: irrelevantCases,
+      },
+      {
+        obligations: Array.from({ length: 10 }, (_, idx) => ({
+          obligationUnitId: `ob-vet-${idx + 1}`,
+          dealIds: [`deal-vet-${idx + 1}`],
+          isCompletedSafeDeal: true,
+          acceptanceApplicable: true,
+          workAccepted: true,
+          deadlineAssessmentApplicable: true,
+          onTimeByContractor: true,
+          delayFaultParty: null,
+          hasOpenDispute: false,
+          metricsEvaluationApplicable: true,
+          metricsEvaluationDue: true,
+          hasVerifiedMetrics: true,
+          updatedAt: '2026-11-25T10:00:00.000Z',
+        })),
+      },
+    );
+
+    const output = await runIntelligentMatchingEngine({
+      ...project,
+      contractors: [veteranIrrelevant, newcomer],
+    });
+
+    expect(output.run.outcome).toBe('MATCHES_FOUND');
+    expect(output.topRecommendations).toHaveLength(1);
+    expect(output.topRecommendations[0]?.contractor.id).toBe('newcomer-exact');
+    expect(output.topRecommendations[0]?.category).toBe('HIGH_RELEVANCE');
+    expect(output.topRecommendations[0]?.rankPosition).toBe(1);
+    expect(output.topRecommendations[0]?.matchArguments.join(' ')).not.toMatch(/из 5|%/);
+
+    const vetCandidate = output.candidates.find((c) => c.contractorId === 'veteran-irrelevant');
+    expect(vetCandidate?.category).toBe('NO_RELEVANT_EVIDENCE');
+    expect(vetCandidate?.rankPosition).toBeNull();
+  });
+
+  it('FLOW 06 #3: module developer with matching personal contribution beats General Contractor with coordination-only contribution', async () => {
+    const project = buildTestProjectContext();
+
+    const moduleDev = makeSyntheticContractor('module-dev', {
+      name: 'Разработчик OCR-модуля',
+      services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      industries: ['Логистика и грузоперевозки'],
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+      minBudgetRub: 200_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      cases: [
+        {
+          id: 'case-mod-dev',
+          title: 'OCR-модуль распознавания ТТН и сверки с 1С',
+          clientIndustry: 'Логистика и грузоперевозки',
+          problemSolved: 'Ручная обработка сканов ТТН и счетов в 1С.',
+          solutionDelivered: 'OCR-пайплайн и интеграция с 1С и ЭДО.',
+          verifiedResultKpi: 'Точность 97,8%',
+          approach: 'ai_solution',
+          usedAi: true,
+          systemsInvolved: ['OCR', '1С', 'ЭДО', 'Python'],
+          timelineLabel: '4 недели',
+          budgetLabel: '350 000 ₽',
+          projectKind: 'commercial',
+          origin: 'external',
+          contractorRole: 'Разработчик отдельного модуля',
+          personalContribution:
+            'Лично реализовал OCR-модуль извлечения полей ТТН и коннектор автоматической сверки с 1С и ЭДО.',
+          businessProcesses: ['Документооборот и первичная бухгалтерия'],
+          completionStatus: 'completed',
+          verificationLevel: 'verified',
+        },
+      ],
+    });
+
+    const generalContractor = makeSyntheticContractor('general-contractor', {
+      name: 'Генподрядчик «Общая Координация»',
+      services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      industries: ['Логистика и грузоперевозки'],
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+      minBudgetRub: 200_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      cases: [
+        {
+          id: 'case-gen-contractor',
+          title: 'OCR-модуль распознавания ТТН и сверки с 1С (генподряд)',
+          clientIndustry: 'Логистика и грузоперевозки',
+          problemSolved: 'Ручная обработка сканов ТТН и счетов в 1С.',
+          solutionDelivered: 'OCR-пайплайн и интеграция с 1С и ЭДО.',
+          verifiedResultKpi: 'Точность 97,8%',
+          approach: 'ai_solution',
+          usedAi: true,
+          systemsInvolved: ['OCR', '1С', 'ЭДО', 'Python'],
+          timelineLabel: '4 недели',
+          budgetLabel: '1 200 000 ₽',
+          projectKind: 'commercial',
+          origin: 'external',
+          contractorRole: 'Генподрядчик',
+          personalContribution:
+            'Только общая координация субподрядчиков и управление договором без непосредственной разработки.',
+          businessProcesses: ['Документооборот и первичная бухгалтерия'],
+          completionStatus: 'completed',
+          verificationLevel: 'verified',
+        },
+      ],
+    });
+
+    const output = await runIntelligentMatchingEngine({
+      ...project,
+      contractors: [generalContractor, moduleDev],
+    });
+
+    expect(output.topRecommendations[0]?.contractor.id).toBe('module-dev');
+    expect(output.topRecommendations[0]?.category).toBe('HIGH_RELEVANCE');
+    const gcCandidate = output.candidates.find((c) => c.contractorId === 'general-contractor');
+    expect(gcCandidate?.category).not.toBe('HIGH_RELEVANCE');
+    expect(gcCandidate?.explanations.some((e) => e.type === 'applicability_limitation')).toBe(true);
+  });
+
+  it('FLOW 06 #4: mandatory MISMATCH excludes candidate (INELIGIBLE), mandatory UNKNOWN places in NEEDS_CLARIFICATION, and NO_MATCHES never pads', async () => {
+    const project = buildTestProjectContext({
+      definedBudgetRub: 400_000,
+      knownConstraints: ['Обязательный старт немедленно в течение 2 недель'],
+    });
+
+    const baseCase = {
+      id: 'case-shared-ocr',
+      title: 'OCR-разбор ТТН и счетов в 1С',
+      clientIndustry: 'Логистика и грузоперевозки',
+      problemSolved: 'Ручной ввод сканов ТТН в 1С.',
+      solutionDelivered: 'OCR-конвейер с интеграцией 1С и ЭДО.',
+      verifiedResultKpi: 'Ручной ввод сокращён на 80%',
+      approach: 'ai_solution' as const,
+      usedAi: true,
+      systemsInvolved: ['OCR', '1С', 'ЭДО'],
+      timelineLabel: '4 недели',
+      budgetLabel: '350 000 ₽',
+      projectKind: 'commercial' as const,
+      origin: 'external' as const,
+      contractorRole: 'ML-инженер',
+      personalContribution: 'Разработка OCR-конвейера и интеграции с 1С и ЭДО.',
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      completionStatus: 'completed' as const,
+      verificationLevel: 'verified' as const,
+    };
+
+    const tooExpensive = makeSyntheticContractor('too-expensive', {
+      minBudgetRub: 950_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО'],
+      cases: [baseCase],
+    });
+    const busyContractor = makeSyntheticContractor('busy-contractor', {
+      minBudgetRub: 200_000,
+      availability: {
+        status: 'temporarily_busy',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО'],
+      cases: [baseCase],
+    });
+    const unknownBudget = makeSyntheticContractor('unknown-budget', {
+      minBudgetRub: null,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО'],
+      cases: [baseCase],
+    });
+
+    const output = await runIntelligentMatchingEngine({
+      ...project,
+      contractors: [tooExpensive, busyContractor, unknownBudget],
+    });
+
+    expect(output.run.outcome).toBe('CONDITIONAL_ONLY');
+    expect(output.topRecommendations).toHaveLength(0);
+    expect(output.conditionalCandidates).toHaveLength(1);
+    expect(output.conditionalCandidates[0]?.contractor.id).toBe('unknown-budget');
+    expect(output.conditionalCandidates[0]?.category).toBe('NEEDS_CLARIFICATION');
+    expect(output.conditionalCandidates[0]?.budgetNeedsClarification).toBe(true);
+    expect(output.conditionalCandidates[0]?.missingInformation?.join(' ')).toContain(
+      'Минимальный бюджет',
+    );
+
+    expect(output.candidates.find((c) => c.contractorId === 'too-expensive')?.category).toBe(
+      'INELIGIBLE',
+    );
+    expect(output.candidates.find((c) => c.contractorId === 'busy-contractor')?.category).toBe(
+      'INELIGIBLE',
+    );
+
+    // Pure NO_MATCHES case: only ineligible contractors -> never pad!
+    const noMatchOutput = await runIntelligentMatchingEngine({
+      ...project,
+      contractors: [tooExpensive, busyContractor],
+    });
+    expect(noMatchOutput.run.outcome).toBe('NO_MATCHES');
+    expect(noMatchOutput.topRecommendations).toHaveLength(0);
+    expect(noMatchOutput.conditionalCandidates).toHaveLength(0);
+    expect(noMatchOutput.run.rejectionSummary?.ineligibleReasons.length).toBeGreaterThanOrEqual(1);
+    expect(noMatchOutput.run.rejectionSummary?.suggestedActions.length).toBeGreaterThanOrEqual(1);
+
+    // Contradictory ТЗ: budget 15 000 RUB for AI OCR project -> never issues false HIGH_RELEVANCE
+    const contradictoryProject = buildTestProjectContext({ definedBudgetRub: 15_000 });
+    const cheapMatch = makeSyntheticContractor('cheap-match', {
+      minBudgetRub: 10_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО'],
+      cases: [baseCase],
+    });
+    const contraOutput = await runIntelligentMatchingEngine({
+      ...contradictoryProject,
+      contractors: [cheapMatch],
+    });
+    expect(contraOutput.run.rejectionSummary?.hasContradictoryRequirements).toBe(true);
+    expect(contraOutput.topRecommendations).toHaveLength(0);
+    expect(contraOutput.conditionalCandidates[0]?.category).toBe('NEEDS_CLARIFICATION');
+  });
+
+  it('FLOW 06 #5: verified FLOW 05 metric gives ZERO automatic rank boost over equally matching verified external case', async () => {
+    const sharedCase = {
+      id: 'case-equal-ocr',
+      title: 'OCR-распознавание сканов ТТН и сверка с 1С и ЭДО',
+      clientIndustry: 'Логистика и грузоперевозки',
+      problemSolved: 'Ручной ввод сканов ТТН и счетов в 1С замедлял закрытие рейсов.',
+      solutionDelivered: 'OCR-модуль и интеграция с 1С и ЭДО.',
+      verifiedResultKpi: 'Ручной ввод сокращён на 82%',
+      approach: 'ai_solution' as const,
+      usedAi: true,
+      systemsInvolved: ['OCR', '1С', 'ЭДО', 'Python'],
+      timelineLabel: '4 недели',
+      budgetLabel: '400 000 ₽',
+      projectKind: 'commercial' as const,
+      contractorRole: 'Ведущий разработчик OCR',
+      personalContribution:
+        'Лично реализовал OCR-конвейер распознавания ТТН и интеграцию с 1С и ЭДО.',
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      completionStatus: 'completed' as const,
+      verificationLevel: 'verified' as const,
+    };
+
+    const withMetric = makeSyntheticContractor('cand-with-metric', {
+      services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      industries: ['Логистика и грузоперевозки'],
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+      minBudgetRub: 200_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      cases: [
+        {
+          ...sharedCase,
+          id: 'case-equal-metric',
+          origin: 'platform_safe_deal',
+          hasVerifiedSafeDealMetrics: true,
+          verifiedImplementationResults: [
+            {
+              id: 'metric-flow05-1',
+              safeDealId: 'deal-1',
+              caseId: 'case-equal-metric',
+              metricName: 'Сокращение ручного ввода ТТН',
+              unit: '%',
+              beforeValueLabel: '100%',
+              afterValueLabel: '18%',
+              actualChangeLabel: '-82%',
+              agreedTargetLabel: '-70%',
+              targetAchieved: true,
+              effectState: 'positive',
+              measurementPeriodLabel: '30 дней',
+              verificationStatusLabel: 'Проверено куратором',
+              contextNote: null,
+              isPubliclyDisclosed: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    const externalNoMetric = makeSyntheticContractor('cand-external-no-metric', {
+      services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      industries: ['Логистика и грузоперевозки'],
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      supportedApproaches: ['ai_solution'],
+      systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+      minBudgetRub: 200_000,
+      availability: {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+      cases: [{ ...sharedCase, id: 'case-equal-ext', origin: 'external' }],
+    });
+
+    // Find a rotationKey where externalNoMetric hashes BEFORE withMetric
+    let seedFavoringExternal = '';
+    for (let i = 0; i < 200; i += 1) {
+      const candidateSeed = `seed-${i}`;
+      const hExt = computeNeutralCatalogueRotationHash('cand-external-no-metric', candidateSeed);
+      const hMet = computeNeutralCatalogueRotationHash('cand-with-metric', candidateSeed);
+      if (hExt < hMet) {
+        seedFavoringExternal = candidateSeed;
+        break;
+      }
+    }
+    expect(seedFavoringExternal).not.toBe('');
+
+    const project = buildTestProjectContext();
+    const output = await runIntelligentMatchingEngine({
+      ...project,
+      rotationKey: seedFavoringExternal,
+      contractors: [withMetric, externalNoMetric],
+    });
+
+    expect(output.topRecommendations).toHaveLength(2);
+    // Because verified metric gives ZERO automatic boost, neutral rotationKey decides the tie!
+    expect(output.topRecommendations[0]?.contractor.id).toBe('cand-external-no-metric');
+    expect(output.topRecommendations[1]?.contractor.id).toBe('cand-with-metric');
+    // Still shows verified metric in explanation for customer transparency
+    expect(
+      output.topRecommendations[1]?.explanations?.some(
+        (e) => e.type === 'relevant_verified_result',
+      ),
+    ).toBe(true);
+  });
+
+  it('FLOW 06 #6: non-blocking violation separates into riskSeparatedCandidates, open dispute does not penalize, blocking restriction excludes', async () => {
+    const project = buildTestProjectContext();
+    const verifiedCase = {
+      id: 'case-risk-test',
+      title: 'OCR-распознавание сканов ТТН и сверка с 1С и ЭДО',
+      clientIndustry: 'Логистика и грузоперевозки',
+      problemSolved: 'Ручной ввод сканов ТТН и счетов в 1С.',
+      solutionDelivered: 'OCR-модуль и интеграция с 1С и ЭДО.',
+      verifiedResultKpi: 'Ручной ввод сокращён на 82%',
+      approach: 'ai_solution' as const,
+      usedAi: true,
+      systemsInvolved: ['OCR', '1С', 'ЭДО', 'Python'],
+      timelineLabel: '4 недели',
+      budgetLabel: '400 000 ₽',
+      projectKind: 'commercial' as const,
+      origin: 'external' as const,
+      contractorRole: 'ML-инженер',
+      personalContribution: 'Реализовал OCR-конвейер ТТН и интеграцию с 1С и ЭДО.',
+      businessProcesses: ['Документооборот и первичная бухгалтерия'],
+      completionStatus: 'completed' as const,
+      verificationLevel: 'verified' as const,
+    };
+
+    const fullCase = {
+      id: 'case-risk-full',
+      contractorId: 'placeholder',
+      title: verifiedCase.title,
+      projectKind: 'commercial' as const,
+      nonCommercialSubtype: null,
+      origin: 'external' as const,
+      clientName: 'ООО Логистика',
+      clientIndustry: verifiedCase.clientIndustry,
+      businessFunction: 'Документооборот и первичная бухгалтерия',
+      businessProblem: verifiedCase.problemSolved,
+      solutionType: 'Приложение с использованием ИИ',
+      approach: 'ai_solution' as const,
+      usedAi: true,
+      solutionDescription: verifiedCase.solutionDelivered,
+      coreFunctionality: null,
+      servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      technologies: verifiedCase.systemsInvolved,
+      contractorRole: verifiedCase.contractorRole,
+      contractorContribution: verifiedCase.personalContribution,
+      periodLabel: '2026',
+      durationLabel: '4 недели',
+      resultDescription: verifiedCase.verifiedResultKpi,
+      costRub: 400_000,
+      executionLegalEntityName: null,
+      executionLegalEntityInn: null,
+      executionLegalEntityRelationNote: null,
+      mediaLinks: [],
+      isNda: false,
+      publicDisclosureScope: {
+        hideClientName: false,
+        hideProjectCost: false,
+        hideArchitectureDetails: false,
+        allowedResultSummary: null,
+      },
+      verificationStatus: 'verified' as const,
+      completionStatus: 'completed' as const,
+      verifiedFacts: ['Подтверждён акт выполненных работ'],
+      managerReviewComment: null,
+      verifiedAt: '2026-11-20T10:00:00.000Z',
+      supportingDocuments: [],
+      safeDealBadge: null,
+      createdAt: '2026-11-01T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    };
+
+    const openDisputeContractor = makeSyntheticContractor(
+      'open-dispute-clean',
+      {
+        services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        industries: ['Логистика и грузоперевозки'],
+        supportedApproaches: ['ai_solution'],
+        systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+        minBudgetRub: 200_000,
+      },
+      {
+        cases: [{ ...fullCase, id: 'case-open-dispute', contractorId: 'open-dispute-clean' }],
+        violations: [
+          {
+            id: 'viol-open-1',
+            dealId: 'deal-open-1',
+            obligationUnitId: 'ob-open-1',
+            severity: 'open_dispute',
+            publicSummary: 'Открытый спор по этапу (на рассмотрении)',
+            internalDetails: null,
+            blocksNewRecommendations: false,
+            blocksNewInvitations: false,
+            publiclyDisclosable: false,
+            decidedAt: '2026-12-01T10:00:00.000Z',
+            revokedAt: null,
+            version: 1,
+          },
+        ],
+      },
+    );
+
+    const riskWarningContractor = makeSyntheticContractor(
+      'risk-warning-separated',
+      {
+        services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        industries: ['Логистика и грузоперевозки'],
+        supportedApproaches: ['ai_solution'],
+        systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+        minBudgetRub: 200_000,
+      },
+      {
+        cases: [
+          { ...fullCase, id: 'case-risk-1', contractorId: 'risk-warning-separated' },
+          { ...fullCase, id: 'case-risk-2', contractorId: 'risk-warning-separated' },
+          { ...fullCase, id: 'case-risk-3', contractorId: 'risk-warning-separated' },
+        ],
+        violations: [
+          {
+            id: 'viol-warn-1',
+            dealId: 'deal-warn-1',
+            obligationUnitId: 'ob-warn-1',
+            severity: 'ranking_warning',
+            publicSummary: 'Подтверждённая просрочка этапа по вине исполнителя в безопасной сделке',
+            internalDetails: 'Внутренние детали куратора (не публичные)',
+            blocksNewRecommendations: false,
+            blocksNewInvitations: false,
+            publiclyDisclosable: true,
+            decidedAt: '2026-11-28T10:00:00.000Z',
+            revokedAt: null,
+            version: 1,
+          },
+        ],
+      },
+    );
+
+    const blockedContractor = makeSyntheticContractor(
+      'blocked-excluded',
+      {
+        services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        industries: ['Логистика и грузоперевозки'],
+        supportedApproaches: ['ai_solution'],
+        systemsStack: ['OCR', '1С', 'ЭДО', 'Python'],
+        minBudgetRub: 200_000,
+      },
+      {
+        cases: [{ ...fullCase, id: 'case-blocked-1', contractorId: 'blocked-excluded' }],
+        violations: [
+          {
+            id: 'viol-block-1',
+            dealId: 'deal-block-1',
+            obligationUnitId: 'ob-block-1',
+            severity: 'blocking_restriction',
+            publicSummary: 'Блокировка доступа к новым сделкам',
+            internalDetails: null,
+            blocksNewRecommendations: true,
+            blocksNewInvitations: true,
+            publiclyDisclosable: false,
+            decidedAt: '2026-11-29T10:00:00.000Z',
+            revokedAt: null,
+            version: 1,
+          },
+        ],
+      },
+    );
+
+    const output = await runIntelligentMatchingEngine({
+      ...project,
+      contractors: [blockedContractor, riskWarningContractor, openDisputeContractor],
+    });
+
+    // Open dispute stays in clean Top recommendations!
+    expect(output.topRecommendations).toHaveLength(1);
+    expect(output.topRecommendations[0]?.contractor.id).toBe('open-dispute-clean');
+    expect(output.topRecommendations[0]?.hasRiskWarningSeparation).toBe(false);
+
+    // Confirmed ranking_warning separated even though it had 3 cases!
+    expect(output.riskSeparatedCandidates).toHaveLength(1);
+    expect(output.riskSeparatedCandidates[0]?.contractor.id).toBe('risk-warning-separated');
+    expect(output.riskSeparatedCandidates[0]?.hasRiskWarningSeparation).toBe(true);
+    expect(output.riskSeparatedCandidates[0]?.riskWarnings?.[0]?.summary).toContain('просрочка');
+
+    // Blocking restriction excluded at admission gate!
+    const blockedCand = output.candidates.find((c) => c.contractorId === 'blocked-excluded');
+    expect(blockedCand?.category).toBe('INELIGIBLE');
+  });
+
+  it('FLOW 06 #7: OUTDATED invalidation & live NDA redaction prevent private client/architecture/metric leaks', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'matching-flow06-invalidation@example.ru',
+      'ООО Актуальность и NDA',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+
+    const runRes = await requestJson(app, `/api/v1/matching/projects/${session.id}/matching`, {
+      method: 'POST',
+      token: customer.token,
+      body: { forceRecalculate: true, rotationSeed: 'test-seed-7' },
+    });
+    expect(runRes.status).toBe(201);
+    const createdRun = MatchingRunDetailResponseSchema.parse(await runRes.json());
+    expect(createdRun.run.status).toBe('COMPLETED');
+    expect(createdRun.topRecommendations.length).toBeGreaterThan(0);
+
+    // Emit invalidation event on this session -> run must transition to OUTDATED!
+    await emitMatchingInvalidation({
+      trigger: 'SpecificationVersionChanged',
+      sessionId: session.id,
+      reason: 'Обновлена версия утверждённого ТЗ (v2)',
+    });
+
+    const latestRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/matching/latest`,
+      { token: customer.token },
+    );
+    expect(latestRes.status).toBe(200);
+    const latestRun = MatchingRunDetailResponseSchema.parse(await latestRes.json());
+    expect(latestRun.run.id).toBe(createdRun.run.id);
+    expect(latestRun.run.status).toBe('OUTDATED');
+    expect(latestRun.run.outdatedReason).toContain('v2');
+
+    // GET /runs/{runId} also reflects OUTDATED
+    const byIdRes = await requestJson(app, `/api/v1/matching/runs/${createdRun.run.id}`, {
+      token: customer.token,
+    });
+    expect(byIdRes.status).toBe(200);
+    const byIdRun = MatchingRunDetailResponseSchema.parse(await byIdRes.json());
+    expect(byIdRun.run.status).toBe('OUTDATED');
+
+    // Live NDA redaction check: even if a historical candidate contained client name or metric,
+    // revoking NDA immediately strips client name, hidden architecture, and hidden metrics!
+    const secretClient = 'ООО СекретныйКлиентГазТранс999';
+    const secretArchitecture = 'ПроприетарныйАлгоритмШифрованияXYZ';
+    const ndaCaseBase = {
+      id: 'case-nda-1',
+      contractorId: 'contractor-nda-live',
+      title: `OCR-система для ${secretClient}`,
+      projectKind: 'commercial' as const,
+      nonCommercialSubtype: null,
+      origin: 'platform_safe_deal' as const,
+      clientName: secretClient,
+      clientIndustry: 'Логистика и грузоперевозки',
+      businessFunction: 'Документооборот и первичная бухгалтерия',
+      businessProblem: `В ${secretClient} вручную разбирали сканы ТТН и счета в 1С.`,
+      solutionType: 'Приложение с использованием ИИ',
+      approach: 'ai_solution' as const,
+      usedAi: true,
+      solutionDescription: `Использовали ${secretArchitecture} для OCR и интеграции 1С/ЭДО.`,
+      coreFunctionality: null,
+      servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+      technologies: ['OCR', '1С', 'ЭДО'],
+      contractorRole: 'Ведущий разработчик OCR',
+      contractorContribution: `Разработал ${secretArchitecture} для ${secretClient} (OCR + 1С).`,
+      periodLabel: '2026',
+      durationLabel: '4 недели',
+      resultDescription: 'Ручной ввод снижен на 80%',
+      costRub: 900_000,
+      executionLegalEntityName: null,
+      executionLegalEntityInn: null,
+      executionLegalEntityRelationNote: null,
+      mediaLinks: [],
+      isNda: false,
+      publicDisclosureScope: {
+        hideClientName: false,
+        hideProjectCost: false,
+        hideArchitectureDetails: false,
+        allowedResultSummary: null,
+      },
+      verificationStatus: 'verified' as const,
+      completionStatus: 'completed' as const,
+      verifiedFacts: [`Подтверждено внедрение для ${secretClient}`],
+      managerReviewComment: null,
+      verifiedAt: '2026-11-20T10:00:00.000Z',
+      supportingDocuments: [],
+      safeDealBadge: {
+        safeDealId: 'deal-nda-1',
+        completedOnTime: true,
+        actualCostRub: 900_000,
+        actualDurationDays: 28,
+        metricsStatus: 'checked_by_curator' as const,
+        verifiedMetricsSummary: [],
+        evaluationPeriodLabel: '30 дней',
+      },
+      createdAt: '2026-11-01T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    };
+    const ndaMetricBase = {
+      id: 'metric-nda-1',
+      safeDealId: 'deal-nda-1',
+      caseId: 'case-nda-1',
+      metricName: 'Секретный KPI выручки',
+      unit: '%',
+      beforeValueLabel: '10',
+      afterValueLabel: '20',
+      actualChangeLabel: '+100%',
+      agreedTargetLabel: null,
+      targetAchieved: true,
+      effectState: 'positive' as const,
+      measurementPeriodLabel: '30 дней',
+      verificationStatusLabel: 'Проверено куратором',
+      contextNote: null,
+      isPubliclyDisclosed: true,
+    };
+    const ndaFullProfileBase = {
+      id: 'contractor-nda-live',
+      cases: [ndaCaseBase],
+      implementationResults: [ndaMetricBase],
+    };
+
+    const beforeRevoke = makeSyntheticContractor(
+      'contractor-nda-live',
+      {
+        services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        industries: ['Логистика и грузоперевозки'],
+        supportedApproaches: ['ai_solution'],
+        systemsStack: ['OCR', '1С', 'ЭДО'],
+        minBudgetRub: 200_000,
+      },
+      ndaFullProfileBase,
+    );
+
+    const project = buildTestProjectContext();
+    const runBefore = await runIntelligentMatchingEngine({
+      ...project,
+      contractors: [beforeRevoke],
+    });
+    const storedCandidate = runBefore.candidates[0];
+    expect(storedCandidate).toBeDefined();
+    if (!storedCandidate) {
+      return;
+    }
+
+    // Now contractor revokes disclosure (turns on NDA, hides client, cost, architecture, and metric)
+    const afterRevoke = makeSyntheticContractor(
+      'contractor-nda-live',
+      {
+        services: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        industries: ['Логистика и грузоперевозки'],
+        supportedApproaches: ['ai_solution'],
+        systemsStack: ['OCR', '1С', 'ЭДО'],
+        minBudgetRub: 200_000,
+      },
+      {
+        ...ndaFullProfileBase,
+        cases: [
+          {
+            ...ndaCaseBase,
+            isNda: true,
+            publicDisclosureScope: {
+              hideClientName: true,
+              hideProjectCost: true,
+              hideArchitectureDetails: true,
+              allowedResultSummary: 'Результат подтверждён в рамках NDA',
+            },
+          },
+        ],
+        implementationResults: [
+          {
+            ...ndaMetricBase,
+            isPubliclyDisclosed: false,
+          },
+        ],
+      },
+    );
+
+    const reprojected = reprojectCandidateWithLiveNda(storedCandidate, afterRevoke);
+    const serialized = JSON.stringify({
+      summary: afterRevoke.summary,
+      reputation: afterRevoke.reputationSnapshot,
+      candidate: reprojected,
+    });
+    expect(serialized).not.toContain(secretClient);
+    expect(serialized).not.toContain(secretArchitecture);
+    expect(serialized).not.toContain('Секретный KPI выручки');
+    expect(afterRevoke.summary.cases[0]?.budgetLabel).toBe('Не раскрывается');
+    expect(afterRevoke.reputationSnapshot.hiddenByConfidentialityResultsCount).toBe(1);
+    expect(afterRevoke.reputationSnapshot.incompletePublicResultsNotice).toBeTruthy();
+  });
+
+  it('FLOW 06 #8: guest read-only catalogue/profile/cases/reputation, OR/AND filters, neutral rotation pagination, and manual invite compatibility', async () => {
+    // 1. Guest read-only endpoints (NO Authorization header)
+    const page1Res = await requestJson(
+      app,
+      '/api/v1/matching/contractors?rotationSeed=guest-seed-42&page=1&pageSize=3',
+    );
+    expect(page1Res.status).toBe(200);
+    const page1 = ListContractorCatalogueResponseSchema.parse(await page1Res.json());
+    expect(page1.contractors).toHaveLength(3);
+    expect(page1.totalCount).toBeGreaterThanOrEqual(DEFAULT_CONTRACTORS.length);
+    expect(page1.rotationSeed).toBe('guest-seed-42');
+    expect(page1.appliedSortBy).toBe('neutral_rotation');
+    for (const item of page1.contractors) {
+      expect(item.matchArguments.join(' ')).not.toContain('из 5');
+    }
+
+    const page2Res = await requestJson(
+      app,
+      '/api/v1/matching/contractors?rotationSeed=guest-seed-42&page=2&pageSize=3',
+    );
+    expect(page2Res.status).toBe(200);
+    const page2 = ListContractorCatalogueResponseSchema.parse(await page2Res.json());
+    expect(page2.contractors.length).toBeGreaterThan(0);
+    const page1Ids = new Set(page1.contractors.map((c) => c.contractor.id));
+    for (const item of page2.contractors) {
+      expect(page1Ids.has(item.contractor.id)).toBe(false);
+    }
+
+    // 2. OR within multiselect (technologies=OCR,BI) AND across groups (organizationFormats=individual,company)
+    const multiRes = await requestJson(
+      app,
+      '/api/v1/matching/contractors?technologies=OCR,BI&organizationFormats=individual,company',
+    );
+    expect(multiRes.status).toBe(200);
+    const multi = ListContractorCatalogueResponseSchema.parse(await multiRes.json());
+    const multiIds = new Set(multi.contractors.map((c) => c.contractor.id));
+    expect(multiIds.has(AI_CONTRACTOR_ID)).toBe(true); // OCR + company
+    expect(multiIds.has(DEMO_CONTRACTOR_ID)).toBe(true); // OCR + individual
+    expect(multiIds.has('contractor-b2b-portal-analytics')).toBe(true); // BI + company
+
+    // 3. Budget filter excludes minBudgetRub > projectBudgetRub (600_000 > 200_000)
+    const budgetRes = await requestJson(
+      app,
+      '/api/v1/matching/contractors?projectBudgetRub=200000',
+    );
+    expect(budgetRes.status).toBe(200);
+    const budgetFiltered = ListContractorCatalogueResponseSchema.parse(await budgetRes.json());
+    expect(
+      budgetFiltered.contractors.some((c) => c.contractor.id === 'contractor-b2b-portal-analytics'),
+    ).toBe(false);
+    expect(budgetFiltered.contractors.some((c) => c.contractor.id === DEMO_CONTRACTOR_ID)).toBe(
+      true,
+    );
+
+    // 4. Guest read-only profile, cases, case detail, reputation
+    const guestProfileRes = await requestJson(
+      app,
+      `/api/v1/matching/contractors/${DEMO_CONTRACTOR_ID}`,
+    );
+    expect(guestProfileRes.status).toBe(200);
+    const guestProfile = ContractorProfileDetailResponseSchema.parse(await guestProfileRes.json());
+    expect(guestProfile.reputationSnapshot?.contractorId).toBe(DEMO_CONTRACTOR_ID);
+
+    const guestCasesRes = await requestJson(
+      app,
+      `/api/v1/matching/contractors/${DEMO_CONTRACTOR_ID}/cases`,
+    );
+    expect(guestCasesRes.status).toBe(200);
+    const guestCases = ListPublicContractorCasesResponseSchema.parse(await guestCasesRes.json());
+    expect(guestCases.cases.length).toBeGreaterThan(0);
+
+    const firstCaseId = guestCases.cases[0]?.id;
+    expect(firstCaseId).toBeTruthy();
+    if (!firstCaseId) {
+      return;
+    }
+    const caseDetailRes = await requestJson(app, `/api/v1/matching/cases/${firstCaseId}`);
+    expect(caseDetailRes.status).toBe(200);
+    const caseDetail = PublicPortfolioCaseDetailSchema.parse(await caseDetailRes.json());
+    expect(caseDetail.id).toBe(firstCaseId);
+    expect(caseDetail.personalContribution.length).toBeGreaterThan(0);
+
+    const repRes = await requestJson(
+      app,
+      `/api/v1/matching/contractors/${DEMO_CONTRACTOR_ID}/reputation`,
+    );
+    expect(repRes.status).toBe(200);
+    const rep = ReputationSnapshotSchema.parse(await repRes.json());
+    expect(rep.contractorId).toBe(DEMO_CONTRACTOR_ID);
+
+    // 5. Manual invite compatibility endpoint warns when minBudgetRub exceeds project budget
+    const customer = await registerCustomerWithProfile(
+      app,
+      'matching-compat@example.ru',
+      'ООО Проверка Совместимости',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+
+    // completeDiagnosticSession sets definedBudgetRub = 650_000, contractor-b2b-portal-analytics has 600_000 (ok)
+    const compatOkRes = await requestJson(
+      app,
+      `/api/v1/matching/projects/${session.id}/contractors/${DEMO_CONTRACTOR_ID}/compatibility`,
+      { token: customer.token },
+    );
+    expect(compatOkRes.status).toBe(200);
+    const compatOk = ManualInviteCompatibilityResponseSchema.parse(await compatOkRes.json());
+    expect(compatOk.isEligible).toBe(true);
+    expect(compatOk.blockingReasons).toHaveLength(0);
+
+    // Verify pure FLOW 06 reputation snapshot has neutral 0-safe-deals label
+    const zeroSnap = computeFlow06ReputationSnapshot({
+      contractorId: 'check-zero',
+      verificationStatusLabel: 'Одобрено',
+      profileServices: ['Разработка ИИ-решений'],
+      profileSolutionTypes: [],
+      profileTechnologies: ['Python'],
+      cases: [],
+      achievements: [],
+      obligations: [],
+      violations: [],
+      implementationResults: [],
+    });
+    expect(zeroSnap.transactional.hasPlatformSafeDealHistory).toBe(false);
+    expect(zeroSnap.transactional.emptyHistoryLabel).toContain('отсутствует');
   });
 });

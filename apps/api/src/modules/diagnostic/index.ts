@@ -12,4 +12,14 @@ export {
   submitMyDiagnosticAnswer,
   updateMyDiagnosticConfirmationDraft,
 } from './diagnostic.service';
+export {
+  type ApplyExpertConclusionToDiagnosticInput,
+  type ApplyExpertConclusionToDiagnosticResult,
+  applyExpertConclusionToDiagnosticSession,
+  buildDiagnosticSnapshotVersion,
+  type DiagnosticProjectExpertContext,
+  getDiagnosticProjectContextForExpert,
+  isSnapshotStillFresh,
+  syncExpertRequestStatusToDiagnosticSession,
+} from './expert-bridge';
 export { KB_VERSION } from './knowledge-base';

@@ -2,7 +2,9 @@ import {
   type DetectedPainCluster,
   DIAGNOSTIC_FUNCTION_L0_LABELS,
   type DiagnosticRagRetrieval,
+  EXPERT_REQUEST_STATUS_LABELS,
   EXPERT_REVIEW_TRIGGER_LABELS,
+  type ExpertRequest,
   type ExpertReviewRecord,
   RAG_COVERAGE_LEVEL_LABELS,
   SOLUTION_APPROACH_LABELS,
@@ -69,7 +71,13 @@ export function MixedPains({
   );
 }
 
-export function RagPrecedents({ retrieval }: { retrieval: DiagnosticRagRetrieval }) {
+export function RagPrecedents({
+  retrieval,
+  onOpenExpertSupport,
+}: {
+  retrieval: DiagnosticRagRetrieval;
+  onOpenExpertSupport?: () => void;
+}) {
   return (
     <section aria-label="База прецедентов RAG (проблема → решение)" className={SECTION}>
       <h4 className="text-sm font-medium text-slate-100">
@@ -77,9 +85,16 @@ export function RagPrecedents({ retrieval }: { retrieval: DiagnosticRagRetrieval
       </h4>
       <p>{RAG_COVERAGE_LEVEL_LABELS[retrieval.coverage]}</p>
       {retrieval.coverage === 'none' && (
-        <div className="space-y-1 border-l-2 border-slate-400 pl-3">
+        <div className="space-y-2 border-l-2 border-slate-400 pl-3">
           <strong>Проблемы нет в RAG. Рекомендуем шаг 4.1 — Утв. ТЗ с тех. экспертом.</strong>
           {retrieval.outOfRagFallbackReason && <p>{retrieval.outOfRagFallbackReason}</p>}
+          {onOpenExpertSupport && (
+            <div>
+              <button type="button" className={BUTTON} onClick={onOpenExpertSupport}>
+                Открыть экспертное сопровождение (FLOW 07)
+              </button>
+            </div>
+          )}
         </div>
       )}
       {retrieval.matches.length > 0 && (
@@ -129,18 +144,52 @@ export function ExpertReviewSection({
   review,
   approval,
   isConfirming,
+  ragCoverage,
+  activeExpertRequest,
+  onOpenExpertSupport,
 }: {
   review: ExpertReviewRecord | null | undefined;
   approval: Approval;
   isConfirming: boolean;
+  ragCoverage?: DiagnosticRagRetrieval['coverage'];
+  activeExpertRequest?: ExpertRequest | null;
+  onOpenExpertSupport?: () => void;
 }) {
+  const hasSubmittedFlow07 = Boolean(activeExpertRequest && activeExpertRequest.status !== 'DRAFT');
+  const hasDraftFlow07 = activeExpertRequest?.status === 'DRAFT';
+
   return (
     <section aria-label="Проверка ТЗ с тех. экспертом" className={SECTION}>
       <h4 className="font-medium text-sm text-slate-100">Проверка ТЗ с тех. экспертом</h4>
-      {approval.recommendation && (
+      {(approval.recommendation || ragCoverage === 'none') && (
         <p className={BADGE}>
-          Рекомендуем проверку. {EXPERT_REVIEW_TRIGGER_LABELS[approval.recommendation]}
+          Рекомендуем проверку.{' '}
+          {EXPERT_REVIEW_TRIGGER_LABELS[approval.recommendation ?? 'out_of_rag']}
         </p>
+      )}
+      {onOpenExpertSupport && (
+        <div className="space-y-2 rounded border border-slate-700 bg-slate-950/60 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-slate-100">Экспертное сопровождение (FLOW 07)</span>
+            {activeExpertRequest && (
+              <span className={BADGE}>
+                {activeExpertRequest.requestNumber} ·{' '}
+                {EXPERT_REQUEST_STATUS_LABELS[activeExpertRequest.status]}
+              </span>
+            )}
+          </div>
+          {hasDraftFlow07 && (
+            <p className="text-slate-300">
+              Сохранён черновик заявки {activeExpertRequest?.requestNumber} — можно продолжить
+              оформление и отправить эксперту.
+            </p>
+          )}
+          <button type="button" className={BUTTON} onClick={onOpenExpertSupport}>
+            {hasSubmittedFlow07
+              ? 'Открыть активную заявку экспертного сопровождения (FLOW 07)'
+              : 'Обратиться к эксперту (FLOW 07)'}
+          </button>
+        </div>
       )}
       <p>
         Депозит ревью (5 000 ₽) на 100% засчитывается в счёт эскроу пилота при выборе исполнителя

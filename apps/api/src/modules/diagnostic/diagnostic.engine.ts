@@ -24,6 +24,7 @@ import {
   type DiagnosticSymptom,
   type EmployeeRange,
   EmployeeRangeSchema,
+  type EstimatedBudgetRange,
   type ExpertReviewRecord,
   type ProblemConfirmationProposal,
   type RequestType,
@@ -296,7 +297,7 @@ function extractSymptomsFromText(
   return next;
 }
 
-function extractConstraintsFromText(text: string, existing: string[]): string[] {
+export function extractConstraintsFromText(text: string, existing: string[]): string[] {
   const next = new Set(existing);
   const lower = text.toLowerCase();
   for (const rule of CONSTRAINT_PATTERNS) {
@@ -1874,7 +1875,7 @@ export async function processDiagnosticAnswer(
   };
 }
 
-function applyDataFormatCorrection(
+export function applyDataFormatCorrection(
   slots: Record<string, SlotValue>,
   facts: DiagnosticFact[],
   text: string,
@@ -2327,6 +2328,10 @@ export function buildVersionedSpecification(
   state: DiagnosticEngineInternalState,
   result: DiagnosticFinalResult,
   generatedAt = new Date().toISOString(),
+  options?: {
+    estimatedBudgetRange?: EstimatedBudgetRange;
+    additionalFunctionalRequirements?: string[];
+  },
 ) {
   return generateTechnicalSpecification({
     version: (state.tzVersion ?? 0) + 1,
@@ -2337,7 +2342,9 @@ export function buildVersionedSpecification(
     assessment: result.aiAssessment,
     desiredTimeline: state.desiredTimeline ?? '1_2_months',
     definedBudgetRub: state.definedBudgetRub ?? null,
-    estimatedBudgetRange: estimateDiagnosticBudget(result.aiAssessment, state),
+    estimatedBudgetRange:
+      options?.estimatedBudgetRange ?? estimateDiagnosticBudget(result.aiAssessment, state),
+    additionalFunctionalRequirements: options?.additionalFunctionalRequirements,
   });
 }
 

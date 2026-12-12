@@ -1,16 +1,24 @@
 import { createApp } from '@api/app';
+import {
+  type MatchingInvalidationSignal,
+  subscribeMatchingInvalidation,
+} from '@api/core/matching-invalidation';
 import { resetAuthRepository } from '@api/modules/auth';
 import {
   resetBusinessProfileRepository,
   resetDeepSearchQuotaForTests,
 } from '@api/modules/business-profile';
-import { resetDiagnosticRepository } from '@api/modules/diagnostic';
+import {
+  applyExpertConclusionToDiagnosticSession,
+  resetDiagnosticRepository,
+} from '@api/modules/diagnostic';
 import {
   AuthSessionResponseSchema,
   BusinessDocumentSchema,
   BusinessWorkspaceResponseSchema,
   type DiagnosticSession,
   DiagnosticSessionSchema,
+  isExpertVerificationBadgeActive,
   ListDiagnosticSessionsResponseSchema,
 } from '@app/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -1293,5 +1301,385 @@ describe('diagnostic module', () => {
     expect(denied.status).toBe(404);
     resetDiagnosticRepository();
     expect((await start(token, novel)).ragRetrieval?.coverage).toBe('none');
+  });
+
+  it('executes FLOW 07 cascade recalculation across all four target sections with matching invalidation', async () => {
+    const { token } = await registerCustomerWithProfile(
+      app,
+      'cascade@example.ru',
+      'ООО «КаскадЛогистика»',
+    );
+    const proposal = await answerAll(token, await start(token, invoices));
+    const completed = await change(token, proposal.id, 'confirm', { decision: 'confirm' });
+    expect(completed.result?.technicalSpec?.version).toBe(1);
+    expect(completed.result?.aiAssessment.isAiNeeded).toBe(true);
+    const initialBudgetMax = completed.result?.technicalSpec?.estimatedBudgetRange.maxRub ?? 0;
+
+    const signals: MatchingInvalidationSignal[] = [];
+    const unsubscribe = subscribeMatchingInvalidation((signal) => {
+      signals.push(signal);
+    });
+
+    try {
+      // 1) problem_or_causes -> problem/causes + solution re-evaluated via assessAiSuitability + economics + TZ (v2, unapproved)
+      const step1 = await applyExpertConclusionToDiagnosticSession({
+        sessionId: completed.id,
+        conclusionId: '10000000-0000-4000-8000-000000000001',
+        expertName: 'Игорь Белов',
+        overallResult: 'changes_required',
+        shortSummary:
+          'Поставщики уже передают счета и УПД в структурированном XML по ЭДО — OCR не нужен, достаточно API-интеграции с 1С.',
+        proposedChanges: [
+          {
+            id: 'chg-problem-1',
+            targetSection: 'problem_or_causes',
+            originalValue: completed.result?.taskCard.confirmedProblem ?? 'Сканы счетов',
+            newValue:
+              'Входящие счета и УПД приходят в структурированном XML из ЭДО, требуется прямая синхронизация с 1С без ручного переноса',
+            rationale: 'Проверены выгрузки ЭДО Диадок: 98% документов уже в XML.',
+            criticality: 'critical',
+            structuredPatch: {
+              confirmedProblem:
+                'Входящие счета и УПД приходят в структурированном XML из ЭДО, требуется прямая синхронизация с 1С без ручного переноса',
+              rootCauses: ['Отсутствует прямой API-коннектор обмена XML между ЭДО и 1С'],
+              expectedOutcome: 'Автоматический обмен XML-документами с 1С без ручного ввода',
+            },
+          },
+        ],
+        markTzAsExpertVerified: true,
+      });
+
+      expect(step1.recalculatedDomains).toEqual([
+        'problem_and_causes',
+        'solution',
+        'economics',
+        'technical_spec',
+        'matching_invalidated',
+      ]);
+      expect(step1.updatedTzVersion).toBe(2);
+      expect(step1.returnStage).toBe('technical_spec_review');
+      expect(step1.session.result?.taskCard.confirmedProblem).toContain('структурированном XML');
+      expect(step1.session.result?.taskCard.rootCauses[0]?.cause).toContain('API-коннектор');
+      expect(step1.session.problemProposal?.primaryCauses[0]?.title).toContain('API-коннектор');
+      expect(step1.session.result?.aiAssessment).toMatchObject({
+        recommendedApproach: 'system_integration',
+        isAiNeeded: false,
+      });
+      expect(step1.session.problemProposal?.proposedSolution).toBe('system_integration');
+      expect(step1.session.result?.technicalSpec).toMatchObject({
+        version: 2,
+        approvedAt: null,
+        recommendedApproach: 'system_integration',
+        isAiNeeded: false,
+        expertVerifiedTzVersion: 2,
+        expertVerifiedByName: 'Игорь Белов',
+      });
+      expect(step1.session.result?.technicalSpec?.estimatedBudgetRange.maxRub).toBeLessThan(
+        initialBudgetMax,
+      );
+      expect(
+        signals.some(
+          (s) => s.trigger === 'SpecificationVersionChanged' && s.sessionId === completed.id,
+        ),
+      ).toBe(true);
+
+      // 2) solution -> solution + economics + TZ (v3, unapproved)
+      signals.length = 0;
+      const step2 = await applyExpertConclusionToDiagnosticSession({
+        sessionId: completed.id,
+        conclusionId: '10000000-0000-4000-8000-000000000002',
+        expertName: 'Игорь Белов',
+        overallResult: 'changes_required',
+        shortSummary:
+          'Для нестандартных приложений к договорам требуется специализированное ИИ-извлечение.',
+        proposedChanges: [
+          {
+            id: 'chg-solution-1',
+            targetSection: 'solution',
+            originalValue: 'system_integration',
+            newValue: 'Переход к ai_solution для семантического разбора приложений',
+            rationale: 'Приложения содержат свободный текст спецификаций.',
+            criticality: 'major',
+            structuredPatch: {
+              recommendedApproach: 'ai_solution',
+            },
+          },
+        ],
+        markTzAsExpertVerified: true,
+      });
+
+      expect(step2.recalculatedDomains).toEqual([
+        'solution',
+        'economics',
+        'technical_spec',
+        'matching_invalidated',
+      ]);
+      expect(step2.updatedTzVersion).toBe(3);
+      expect(step2.session.result?.aiAssessment).toMatchObject({
+        recommendedApproach: 'ai_solution',
+        isAiNeeded: true,
+      });
+      expect(step2.session.problemProposal?.proposedSolution).toBe('ai_solution');
+      expect(step2.session.result?.technicalSpec).toMatchObject({
+        version: 3,
+        approvedAt: null,
+        recommendedApproach: 'ai_solution',
+        isAiNeeded: true,
+        expertVerifiedTzVersion: 3,
+      });
+      expect(step2.session.result?.technicalSpec?.estimatedBudgetRange.minRub).toBeGreaterThan(
+        step1.session.result?.technicalSpec?.estimatedBudgetRange.minRub ?? 0,
+      );
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.trigger).toBe('SpecificationVersionChanged');
+
+      // 3) economic_assumptions -> budget/timeline + recalculated economics + dependent TZ requirements (v4)
+      signals.length = 0;
+      const step3 = await applyExpertConclusionToDiagnosticSession({
+        sessionId: completed.id,
+        conclusionId: '10000000-0000-4000-8000-000000000003',
+        expertName: 'Наталья Громова',
+        overallResult: 'changes_required',
+        shortSummary: 'Скорректированы бюджет и горизонт окупаемости пилота.',
+        proposedChanges: [
+          {
+            id: 'chg-econ-1',
+            targetSection: 'economic_assumptions',
+            originalValue: '1–2 месяца, бюджет не указан',
+            newValue: 'Поэтапный запуск за 3–4 месяца с ограничением бюджета 750 000 ₽',
+            rationale: 'Учтён период интеграции и тестирования на реальных документах.',
+            criticality: 'major',
+            structuredPatch: {
+              definedBudgetRub: 750000,
+              desiredTimeline: '3_4_months',
+            },
+          },
+        ],
+        markTzAsExpertVerified: true,
+      });
+
+      expect(step3.recalculatedDomains).toEqual([
+        'economics',
+        'technical_spec',
+        'matching_invalidated',
+      ]);
+      expect(step3.updatedTzVersion).toBe(4);
+      expect(step3.session.result?.technicalSpec).toMatchObject({
+        version: 4,
+        approvedAt: null,
+        definedBudgetRub: 750000,
+        desiredTimeline: '3_4_months',
+        expertVerifiedTzVersion: 4,
+      });
+      expect(step3.session.problemProposal).toMatchObject({
+        definedBudgetRub: 750000,
+        desiredTimeline: '3_4_months',
+      });
+      const econTimelineSection = step3.session.result?.technicalSpec?.sections.find(
+        (s) => s.id === 'timeline_budget',
+      );
+      expect(econTimelineSection?.content).toContain('3–4 месяца');
+      expect(econTimelineSection?.content).toContain('750');
+      const econRequirementsSection = step3.session.result?.technicalSpec?.sections.find(
+        (s) => s.id === 'requirements',
+      );
+      expect(econRequirementsSection?.content).toContain('750 000');
+      expect(signals).toHaveLength(1);
+
+      // 4) technical_requirements -> constraints & functional requirements + TZ (v5)
+      signals.length = 0;
+      const step4 = await applyExpertConclusionToDiagnosticSession({
+        sessionId: completed.id,
+        conclusionId: '10000000-0000-4000-8000-000000000004',
+        expertName: 'Игорь Белов',
+        overallResult: 'changes_required',
+        shortSummary: 'Добавлены требования 152-ФЗ и аудита обращений к 1С.',
+        proposedChanges: [
+          {
+            id: 'chg-tech-1',
+            targetSection: 'technical_requirements',
+            originalValue: 'Без специальных ограничений ИБ',
+            newValue: 'Локальный контур 152-ФЗ и журнал аудита API 1С',
+            rationale: 'Документы содержат ПДн и финансовые реквизиты.',
+            criticality: 'critical',
+            structuredPatch: {
+              addedConstraint: 'Развёртывание в закрытом контуре 152-ФЗ (on-premise)',
+              technicalRequirementNote:
+                'Обязательное логирование всех обращений к API 1С и ролевой доступ',
+            },
+          },
+        ],
+        markTzAsExpertVerified: true,
+      });
+
+      expect(step4.recalculatedDomains).toEqual(['technical_spec', 'matching_invalidated']);
+      expect(step4.updatedTzVersion).toBe(5);
+      expect(step4.session.result?.taskCard.knownConstraints).toEqual(
+        expect.arrayContaining([
+          'Развёртывание в закрытом контуре 152-ФЗ (on-premise)',
+          'Обязательное логирование всех обращений к API 1С и ролевой доступ',
+        ]),
+      );
+      const integrationsSection = step4.session.result?.technicalSpec?.sections.find(
+        (s) => s.id === 'integrations',
+      );
+      const requirementsSection = step4.session.result?.technicalSpec?.sections.find(
+        (s) => s.id === 'requirements',
+      );
+      expect(integrationsSection?.content).toContain('152-ФЗ');
+      expect(requirementsSection?.content).toContain('логирование всех обращений к API 1С');
+      expect(step4.session.result?.technicalSpec).toMatchObject({
+        version: 5,
+        approvedAt: null,
+        expertVerifiedTzVersion: 5,
+      });
+      expect(signals).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('tracks version-scoped expert verification badge across materials_correct, customer approve-tz, and reopen+confirm, plus out_of_rag flywheel', async () => {
+    const { token } = await registerCustomerWithProfile(
+      app,
+      'badge@example.ru',
+      'ООО «ВерификацияТЗ»',
+    );
+    const proposal = await answerAll(token, await start(token, leads));
+    const confirmed = await change(token, proposal.id, 'confirm', { decision: 'confirm' });
+    expect(confirmed.result?.technicalSpec?.version).toBe(1);
+    expect(isExpertVerificationBadgeActive(confirmed.result?.technicalSpec)).toBe(false);
+
+    // Approve v1 first, then apply materials_correct with empty proposedChanges:
+    // version stays 1, approvedAt is preserved, no matching invalidation, badge activates on v1!
+    const approvedV1 = await change(token, confirmed.id, 'approve-tz', {
+      customerNote: 'Стартуем на текущем стеке',
+    });
+    const approvedAtV1 = approvedV1.result?.technicalSpec?.approvedAt;
+    expect(approvedAtV1).toBeTruthy();
+
+    const signals: MatchingInvalidationSignal[] = [];
+    const unsubscribe = subscribeMatchingInvalidation((signal) => {
+      signals.push(signal);
+    });
+    try {
+      const verifiedV1 = await applyExpertConclusionToDiagnosticSession({
+        sessionId: confirmed.id,
+        conclusionId: '20000000-0000-4000-8000-000000000001',
+        expertName: 'Игорь Белов',
+        overallResult: 'materials_correct',
+        shortSummary: 'Постановка задачи, интеграция и ТЗ полностью корректны.',
+        proposedChanges: [],
+        markTzAsExpertVerified: true,
+      });
+
+      expect(verifiedV1.recalculatedDomains).toEqual([]);
+      expect(verifiedV1.updatedTzVersion).toBe(1);
+      expect(verifiedV1.returnStage).toBe('contractor_matching');
+      expect(signals).toHaveLength(0);
+      expect(verifiedV1.session.result?.technicalSpec).toMatchObject({
+        version: 1,
+        approvedAt: approvedAtV1,
+        expertVerifiedTzVersion: 1,
+        expertVerifiedConclusionId: '20000000-0000-4000-8000-000000000001',
+        expertVerifiedByName: 'Игорь Белов',
+      });
+      expect(isExpertVerificationBadgeActive(verifiedV1.session.result?.technicalSpec)).toBe(true);
+    } finally {
+      unsubscribe();
+    }
+
+    // Apply a substantive expert change -> new TZ v2 (unapproved) gets verified badge for v2
+    const verifiedV2 = await applyExpertConclusionToDiagnosticSession({
+      sessionId: confirmed.id,
+      conclusionId: '20000000-0000-4000-8000-000000000002',
+      expertName: 'Наталья Громова',
+      overallResult: 'changes_required',
+      shortSummary: 'Уточнено ограничение по SLA обработки заявок.',
+      proposedChanges: [
+        {
+          id: 'chg-badge-v2',
+          targetSection: 'technical_requirements',
+          originalValue: 'Без SLA',
+          newValue: 'SLA доставки заявки в CRM не более 30 секунд',
+          rationale: 'Критично для конверсии лидов.',
+          criticality: 'major',
+          structuredPatch: {
+            addedConstraint: 'SLA доставки заявки в CRM не более 30 секунд',
+          },
+        },
+      ],
+      markTzAsExpertVerified: true,
+    });
+    expect(verifiedV2.session.result?.technicalSpec).toMatchObject({
+      version: 2,
+      approvedAt: null,
+      expertVerifiedTzVersion: 2,
+      expertVerifiedConclusionId: '20000000-0000-4000-8000-000000000002',
+      expertVerifiedByName: 'Наталья Громова',
+    });
+    expect(isExpertVerificationBadgeActive(verifiedV2.session.result?.technicalSpec)).toBe(true);
+
+    // Customer approves verified v2 via POST /approve-tz -> badge MUST remain active on v2!
+    const approvedV2 = await change(token, confirmed.id, 'approve-tz', {
+      customerNote: 'Утверждаю проверенную экспертом v2',
+    });
+    expect(approvedV2.result?.technicalSpec).toMatchObject({
+      version: 2,
+      expertVerifiedTzVersion: 2,
+      expertVerifiedConclusionId: '20000000-0000-4000-8000-000000000002',
+      expertVerifiedByName: 'Наталья Громова',
+    });
+    expect(approvedV2.result?.technicalSpec?.approvedAt).toBeTruthy();
+    expect(approvedV2.result?.technicalSpec?.expertVerifiedAt).toBe(
+      verifiedV2.session.result?.technicalSpec?.expertVerifiedAt,
+    );
+    expect(isExpertVerificationBadgeActive(approvedV2.result?.technicalSpec)).toBe(true);
+
+    // Customer reopens confirmation, edits requirements, and re-confirms -> new TZ v3 automatically drops badge!
+    const reopened = await change(token, confirmed.id, 'reopen-confirmation', {});
+    expect(reopened.status).toBe('awaiting_confirmation');
+    expect(reopened.result).toBeNull();
+
+    const editedDraftRes = await requestJson(app, `${base}/${confirmed.id}/confirmation-draft`, {
+      method: 'PATCH',
+      token,
+      body: {
+        expectedOutcome: 'Сократить время обработки входящих заявок с 2 часов до 5 минут',
+      },
+    });
+    expect(editedDraftRes.status).toBe(200);
+
+    const reconfirmedV3 = await change(token, confirmed.id, 'confirm', { decision: 'confirm' });
+    expect(reconfirmedV3.result?.technicalSpec).toMatchObject({
+      version: 3,
+      approvedAt: null,
+      expertVerifiedTzVersion: null,
+      expertVerifiedConclusionId: null,
+      expertVerifiedByName: null,
+      expertVerifiedAt: null,
+    });
+    expect(isExpertVerificationBadgeActive(reconfirmedV3.result?.technicalSpec)).toBe(false);
+
+    // Out-of-RAG flywheel via applyExpertConclusionToDiagnosticSession
+    const novelProposal = await answerAll(token, await start(token, novel));
+    expect(novelProposal.ragRetrieval?.coverage).toBe('none');
+    const novelConfirmed = await change(token, novelProposal.id, 'confirm', {
+      decision: 'confirm',
+    });
+    const novelExpertResult = await applyExpertConclusionToDiagnosticSession({
+      sessionId: novelConfirmed.id,
+      conclusionId: '20000000-0000-4000-8000-000000000003',
+      expertName: 'Игорь Белов',
+      overallResult: 'materials_correct',
+      shortSummary: 'Нетиповой производственный кейс проверен и пригоден для пилота.',
+      proposedChanges: [],
+      markTzAsExpertVerified: true,
+    });
+    expect(novelExpertResult.addedToRagCaseId).toBeTruthy();
+    expect(novelExpertResult.session.ragRetrieval?.coverage).toBe('strong');
+    expect(isExpertVerificationBadgeActive(novelExpertResult.session.result?.technicalSpec)).toBe(
+      true,
+    );
   });
 });

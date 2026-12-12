@@ -795,8 +795,23 @@ function NegotiationSection({
   );
 }
 
-export function CustomerBridge({ token, sessionId }: { token: string; sessionId: string }) {
-  const [open, setOpen] = useState(false);
+export function CustomerBridge({
+  token,
+  sessionId,
+  externalOpen,
+  onExternalOpenChange,
+}: {
+  token: string;
+  sessionId: string;
+  externalOpen?: boolean;
+  onExternalOpenChange?: (open: boolean) => void;
+}) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = externalOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next);
+    onExternalOpenChange?.(next);
+  };
   const marketplace = useProjectMarketplace(token, sessionId, open);
   const deals = useProjectDeals(token, sessionId, open);
   const state = marketplace.data ?? { order: null, bids: [], threads: [] };

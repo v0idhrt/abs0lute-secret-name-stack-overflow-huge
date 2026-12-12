@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   CaseOriginSchema,
   CaseProjectKindSchema,
+  ContractorAchievementSchema,
+  ContractorOrganizationFormatSchema,
   ContractorWorkFormatSchema,
   ProfessionalReputationSummarySchema,
   TransactionalReliabilityLevelSchema,
@@ -14,6 +16,21 @@ import {
   TechnicalSpecificationSchema,
   TechnicalSpecSectionSchema,
 } from './diagnostic';
+import {
+  CaseCompletionStatusSchema,
+  CompetencyEvidenceItemSchema,
+  ContractorAvailabilityInfoSchema,
+  ManualInviteCompatibilityResponseSchema,
+  MatchingCandidateCategorySchema,
+  MatchingCandidateSchema,
+  MatchingEvidenceItemSchema,
+  MatchingExplanationItemSchema,
+  MatchingRunSchema,
+  PublicPortfolioCaseDetailSchema,
+  PublicRiskWarningSchema,
+  ReputationSnapshotSchema,
+  VerifiedImplementationMetricPublicSchema,
+} from './reputation-matching';
 
 export const ContractorVerificationStatusSchema = z.enum([
   'verified_company',
@@ -53,7 +70,15 @@ export const ContractorCaseStudySchema = z.object({
   origin: CaseOriginSchema.optional(),
   isNda: z.boolean().optional(),
   contractorRole: z.string().optional(),
+  personalContribution: z.string().optional(),
+  businessProcesses: z.array(z.string()).optional(),
+  servicesProvided: z.array(z.string()).optional(),
+  solutionTypes: z.array(z.string()).optional(),
+  completionStatus: CaseCompletionStatusSchema.optional(),
+  verificationLevel: z.enum(['verified', 'partially_verified', 'declared']).optional(),
+  verifiedFacts: z.array(z.string()).optional(),
   hasVerifiedSafeDealMetrics: z.boolean().optional(),
+  verifiedImplementationResults: z.array(VerifiedImplementationMetricPublicSchema).optional(),
 });
 export type ContractorCaseStudy = z.infer<typeof ContractorCaseStudySchema>;
 
@@ -62,6 +87,7 @@ export const ContractorSummarySchema = z.object({
   name: z.string(),
   headline: z.string(),
   organizationType: ContractorOrganizationTypeSchema,
+  organizationFormat: ContractorOrganizationFormatSchema.optional(),
   description: z.string(),
   city: z.string(),
   workFormat: ContractorWorkFormatSchema.optional(),
@@ -69,6 +95,7 @@ export const ContractorSummarySchema = z.object({
   services: z.array(z.string()),
   solutionTypes: z.array(z.string()).optional(),
   industries: z.array(z.string()),
+  businessProcesses: z.array(z.string()).optional(),
   supportedApproaches: z.array(SolutionApproachSchema),
   systemsStack: z.array(z.string()),
   verifiedResultsSummary: z.array(z.string()),
@@ -77,6 +104,16 @@ export const ContractorSummarySchema = z.object({
   verificationStatus: ContractorVerificationStatusSchema,
   professionalReputation: ProfessionalReputationSummarySchema.optional(),
   transactionalReputation: TransactionalReputationSummarySchema.optional(),
+  reputationSnapshot: ReputationSnapshotSchema.optional(),
+  confirmedCompetencies: z.array(CompetencyEvidenceItemSchema).optional(),
+  declaredCompetencies: z.array(CompetencyEvidenceItemSchema).optional(),
+  availability: ContractorAvailabilityInfoSchema.optional(),
+  minBudgetRub: z.number().int().nonnegative().nullable().optional(),
+  teamSize: z.number().int().positive().nullable().optional(),
+  website: z.string().nullable().optional(),
+  githubUrl: z.string().nullable().optional(),
+  publicAchievements: z.array(ContractorAchievementSchema).optional(),
+  isDemoSyntheticData: z.boolean().optional(),
   typicalBudgetRangeLabel: z.string(),
   typicalTimelineLabel: z.string(),
   cases: z.array(ContractorCaseStudySchema),
@@ -202,7 +239,15 @@ export type CollaborationProposal = z.infer<typeof CollaborationProposalSchema>;
 export const MatchedContractorItemSchema = z.object({
   contractor: ContractorSummarySchema,
   relevanceScore: z.number().min(0).max(100),
+  category: MatchingCandidateCategorySchema.optional(),
+  rankPosition: z.number().int().positive().nullable().optional(),
   matchArguments: z.array(z.string()).min(1),
+  explanations: z.array(MatchingExplanationItemSchema).optional(),
+  evidence: z.array(MatchingEvidenceItemSchema).optional(),
+  missingInformation: z.array(z.string()).optional(),
+  riskWarnings: z.array(PublicRiskWarningSchema).optional(),
+  hasRiskWarningSeparation: z.boolean().optional(),
+  budgetNeedsClarification: z.boolean().optional(),
   relevantCases: z.array(ContractorCaseStudySchema),
   existingProposalId: z.string().uuid().nullable(),
   existingProposalStatus: CollaborationProposalStatusSchema.nullable(),
@@ -219,6 +264,11 @@ export const ProjectMatchingResponseSchema = z.object({
   estimatedBudgetRange: EstimatedBudgetRangeSchema,
   definedBudgetRub: z.number().int().nonnegative().nullable(),
   recommendedContractors: z.array(MatchedContractorItemSchema),
+  latestMatchingRun: MatchingRunSchema.optional(),
+  topRecommendations: z.array(MatchedContractorItemSchema).optional(),
+  otherSuitableCandidates: z.array(MatchedContractorItemSchema).optional(),
+  conditionalCandidates: z.array(MatchedContractorItemSchema).optional(),
+  riskSeparatedCandidates: z.array(MatchedContractorItemSchema).optional(),
   proposals: z.array(CollaborationProposalSchema),
 });
 export type ProjectMatchingResponse = z.infer<typeof ProjectMatchingResponseSchema>;
@@ -227,6 +277,9 @@ export const ContractorProfileDetailResponseSchema = z.object({
   contractor: ContractorSummarySchema,
   matchArguments: z.array(z.string()),
   relevanceScore: z.number().min(0).max(100).nullable(),
+  reputationSnapshot: ReputationSnapshotSchema.optional(),
+  projectCandidate: MatchingCandidateSchema.nullable().optional(),
+  compatibility: ManualInviteCompatibilityResponseSchema.nullable().optional(),
 });
 export type ContractorProfileDetailResponse = z.infer<typeof ContractorProfileDetailResponseSchema>;
 
@@ -255,21 +308,79 @@ export const GrantFullTzAccessRequestSchema = z.object({
 });
 export type GrantFullTzAccessRequest = z.infer<typeof GrantFullTzAccessRequestSchema>;
 
+export const CatalogueSortBySchema = z.enum(['relevance', 'neutral_rotation', 'name']);
+export type CatalogueSortBy = z.infer<typeof CatalogueSortBySchema>;
+
+export const CATALOGUE_SORT_BY_LABELS: Record<CatalogueSortBy, string> = {
+  relevance: 'По релевантности запросу',
+  neutral_rotation: 'Стандартная нейтральная ротация',
+  name: 'По названию (А–Я)',
+};
+
+const OptionalBoolQueryParam = z
+  .union([z.boolean(), z.enum(['true', 'false'])])
+  .transform((val) => val === true || val === 'true')
+  .optional();
+
 export const ContractorCatalogueQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   industry: z.string().trim().max(160).optional(),
+  industries: z.string().trim().max(800).optional(),
   service: z.string().trim().max(160).optional(),
+  services: z.string().trim().max(800).optional(),
   solutionType: z.string().trim().max(160).optional(),
+  solutionTypes: z.string().trim().max(800).optional(),
   technology: z.string().trim().max(160).optional(),
+  technologies: z.string().trim().max(800).optional(),
+  businessProcesses: z.string().trim().max(800).optional(),
+  organizationFormats: z.string().trim().max(200).optional(),
+  availabilityStatuses: z.string().trim().max(200).optional(),
+  city: z.string().trim().max(120).optional(),
   workFormat: ContractorWorkFormatSchema.optional(),
+  projectBudgetRub: z.coerce.number().int().nonnegative().optional(),
+  hasVerifiedCases: OptionalBoolQueryParam,
+  hasSafeDeals: OptionalBoolQueryParam,
+  hasVerifiedMetrics: OptionalBoolQueryParam,
+  sortBy: CatalogueSortBySchema.optional(),
+  rotationSeed: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
   sessionId: z.string().uuid().optional(),
 });
 export type ContractorCatalogueQuery = z.infer<typeof ContractorCatalogueQuerySchema>;
 
 export const ListContractorCatalogueResponseSchema = z.object({
   contractors: z.array(MatchedContractorItemSchema),
+  totalCount: z.number().int().nonnegative().optional(),
+  rotationSeed: z.string().optional(),
+  appliedSortBy: CatalogueSortBySchema.optional(),
 });
 export type ListContractorCatalogueResponse = z.infer<typeof ListContractorCatalogueResponseSchema>;
+
+export const TriggerProjectMatchingRequestSchema = z.object({
+  forceRecalculate: z.boolean().optional(),
+  rotationSeed: z.string().trim().max(120).optional(),
+});
+export type TriggerProjectMatchingRequest = z.infer<typeof TriggerProjectMatchingRequestSchema>;
+
+export const MatchingRunDetailResponseSchema = z.object({
+  run: MatchingRunSchema,
+  candidates: z.array(MatchingCandidateSchema),
+  topRecommendations: z.array(MatchedContractorItemSchema),
+  otherSuitableCandidates: z.array(MatchedContractorItemSchema),
+  conditionalCandidates: z.array(MatchedContractorItemSchema),
+  riskSeparatedCandidates: z.array(MatchedContractorItemSchema),
+});
+export type MatchingRunDetailResponse = z.infer<typeof MatchingRunDetailResponseSchema>;
+
+export const ListPublicContractorCasesResponseSchema = z.object({
+  contractorId: z.string(),
+  contractorName: z.string(),
+  cases: z.array(PublicPortfolioCaseDetailSchema),
+});
+export type ListPublicContractorCasesResponse = z.infer<
+  typeof ListPublicContractorCasesResponseSchema
+>;
 
 export const SendCollaborationProposalsResponseSchema = z.object({
   createdProposals: z.array(CollaborationProposalSchema),

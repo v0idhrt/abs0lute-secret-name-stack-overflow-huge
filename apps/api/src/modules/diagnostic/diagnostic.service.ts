@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
+import { emitMatchingInvalidation } from '@api/core/matching-invalidation';
 import { recordDomainEvent } from '@api/core/metrics';
 import {
   applyStage6ProfileDraftEdits,
@@ -352,10 +353,18 @@ export async function reopenMyDiagnosticConfirmation(
       'Вернуться к подтверждению можно только после завершения диагностики',
       409,
     );
+  const nextTzVersion = Math.max(
+    session.engineState.tzVersion ?? 0,
+    session.result?.technicalSpec?.version ?? 0,
+  );
   const updated = await getDiagnosticRepository().updateSession(sessionId, {
     status: 'awaiting_confirmation',
     result: null,
-    engineState: { ...session.engineState, expertReview: null },
+    engineState: {
+      ...session.engineState,
+      tzVersion: nextTzVersion || undefined,
+      expertReview: null,
+    },
   });
   await syncDiagnosticOutcomeToBusinessProfile({
     userId: user.id,
@@ -367,6 +376,11 @@ export async function reopenMyDiagnosticConfirmation(
     requestPatch: { status: 'diagnosing' },
   });
   recordDomainEvent('diagnostic', 'reopen_confirmation', 'ok');
+  await emitMatchingInvalidation({
+    trigger: 'SpecificationVersionChanged',
+    sessionId,
+    reason: 'Заказчик вернул диагностику на пересмотр требований ТЗ',
+  });
   return toPublicDiagnosticSession(updated);
 }
 
@@ -408,6 +422,11 @@ export async function approveMyTechnicalSpec(
     requestPatch: { status: 'solution_matched' },
   });
   recordDomainEvent('diagnostic', 'approve_tz', 'ok');
+  await emitMatchingInvalidation({
+    trigger: 'SpecificationApproved',
+    sessionId,
+    reason: `Утверждена версия ТЗ v${technicalSpec.version}`,
+  });
   return toPublicDiagnosticSession(updated);
 }
 
@@ -495,6 +514,11 @@ export async function confirmMyDiagnosticProblem(
   });
 
   recordDomainEvent('diagnostic', 'confirm_problem', 'confirmed');
+  await emitMatchingInvalidation({
+    trigger: 'SpecificationVersionChanged',
+    sessionId,
+    reason: 'Сформирована обновлённая версия ТЗ после подтверждения диагностики',
+  });
   return toPublicDiagnosticSession(updated);
 }
 

@@ -478,6 +478,7 @@ describe('Дополнительные способы входа', () => {
   it.each([
     ['manager', 'Менеджер верификации'],
     ['curator', 'Куратор безопасных сделок'],
+    ['expert', 'Профильный эксперт Ассоциации'],
   ] as const)('routes demo and password login for %s without registration', async (role, label) => {
     const email = `${role}@example.com`;
     const account = { ...demoAccountsPayload.accounts[0], email, role, demoPassword: 'Demo1234!' };
@@ -503,5 +504,21 @@ describe('Дополнительные способы входа', () => {
       { email, password: account.demoPassword },
       { email, password: 'Another123!' },
     ]);
+  });
+  it('объясняет, что допуск экспертов осуществляет Ассоциация, без открытой регистрации', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('demo-accounts')) return jsonResponse(demoAccountsPayload);
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+    renderAuthPortal();
+    fireEvent.click(screen.getByRole('button', { name: 'Профильный эксперт Ассоциации' }));
+    expect(
+      screen.getByText(/допуск профильных экспертов осуществляется Ассоциацией/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Регистрация')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Войти как профильный эксперт ассоциации' }),
+    ).toBeInTheDocument();
   });
 });

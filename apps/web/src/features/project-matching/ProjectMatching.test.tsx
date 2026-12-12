@@ -2,12 +2,18 @@ import {
   type CollaborationProposal,
   type CommercialProposalVersion,
   calculateSafeDealCommissionPreview,
+  type DiagnosticSessionSummary,
+  type ManualInviteCompatibilityResponse,
   type MarketplaceOrder,
   type MatchedContractorItem,
+  type MatchingRun,
+  NO_SAFE_DEAL_HISTORY_LABEL,
   type OrderBid,
   type ProjectCollaborationOverviewResponse,
   type ProjectDeal,
   type ProjectMatchingResponse,
+  type PublicPortfolioCaseDetail,
+  type ReputationSnapshot,
   SAFE_DEAL_CUSTOMER_HEADLINE,
   type SendCollaborationProposalsRequest,
 } from '@app/shared';
@@ -15,7 +21,12 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from '@/core/query-client';
-import { ProjectMatchingWorkspace } from './index';
+import {
+  clearPendingContractorInvite,
+  getPendingContractorInvite,
+  ProjectMatchingWorkspace,
+  StandaloneContractorCatalogue,
+} from './index';
 
 const sessionId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const requestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -168,7 +179,7 @@ describe('Подбор подрядчиков и предложения', () => 
       'Заявки в CRM · Логистика',
       'Ускорили приём заявок',
       'Ошибок на 20% меньше',
-      '4.8',
+      'Высокая релевантность',
       'Завершено пилотов: 12',
       'Проверенная ИТ-компания',
       'Почему подходит для вашей задачи',
@@ -177,6 +188,9 @@ describe('Подбор подрядчиков и предложения', () => 
     ]) {
       expect(card).toHaveTextContent(text);
     }
+    expect(card).not.toHaveTextContent('4.8');
+    expect(card).not.toHaveTextContent('из 5');
+    expect(card).not.toHaveTextContent('96%');
     expect(card).not.toHaveTextContent('Дополнительный кейс');
     fireEvent.click(within(card).getByText('Открыть профиль и кейсы'));
     expect(await screen.findByText('Дополнительный кейс · Логистика')).toBeInTheDocument();
@@ -409,12 +423,15 @@ describe('Трёхконтурная репутация и Customer Bridge', () 
       'Проверенная ИТ-компания',
       'Подтверждённый уровень надёжности',
       'Завершено безопасных сделок: 3',
-      'В срок: 2 (67%)',
-      'С проверенными метриками: 2',
+      'Без просрочек по вине исполнителя: 2 из 3',
+      'Проверены результаты внедрений: 2 из 3',
       'Профессиональная репутация: 3 подтвержд. комм. кейса',
     ]) {
       expect(card).toHaveTextContent(text);
     }
+    expect(card).not.toHaveTextContent('67%');
+    expect(card).not.toHaveTextContent('58/100');
+    expect(card).not.toHaveTextContent('из 5');
   });
 
   it('публикует заказ на бирже со скрытием компании и выбирает отклик подрядчика', async () => {
@@ -1041,5 +1058,628 @@ describe('FLOW 02 — каталог, жизненный цикл публика
     expect(
       await screen.findByText('Выбор исполнителя отменён, поиск возобновлён'),
     ).toBeInTheDocument();
+  });
+});
+
+function makeReputationSnapshot(
+  contractorId: string,
+  overrides: Partial<ReputationSnapshot> = {},
+): ReputationSnapshot {
+  return {
+    contractorId,
+    professional: {
+      verificationStatusLabel: 'Проверенная ИТ-компания',
+      verifiedCompletedCommercialCasesCount: 4,
+      verifiedIncompleteCommercialCasesCount: 1,
+      partiallyVerifiedCasesCount: 1,
+      unverifiedCommercialCasesCount: 0,
+      nonCommercialCasesCount: 2,
+      verifiedAwardsCount: 1,
+      unverifiedAwardsCount: 0,
+      confirmedCompetencies: [
+        {
+          name: 'Интеграция информационных систем',
+          kind: 'service',
+          evidenceLevel: 'result_verified',
+          supportingCaseIds: ['case-detail-1'],
+          supportingSafeDealIds: ['deal-1'],
+        },
+        {
+          name: 'Битрикс24',
+          kind: 'technology',
+          evidenceLevel: 'case_verified',
+          supportingCaseIds: ['case-detail-1'],
+          supportingSafeDealIds: [],
+        },
+      ],
+      declaredCompetencies: [
+        {
+          name: 'RPA-решение',
+          kind: 'solution_type',
+          evidenceLevel: 'declared',
+          supportingCaseIds: [],
+          supportingSafeDealIds: [],
+        },
+      ],
+    },
+    transactional: {
+      hasPlatformSafeDealHistory: true,
+      emptyHistoryLabel: NO_SAFE_DEAL_HISTORY_LABEL,
+      completedSafeDealsCount: 3,
+      acceptedWorks: { numerator: 3, denominator: 3, formatted: '3 из 3' },
+      onTimeWithoutContractorFault: { numerator: 2, denominator: 3, formatted: '2 из 3' },
+      metricsVerifiedWhenDue: { numerator: 2, denominator: 2, formatted: '2 из 2' },
+      confirmedViolationsCount: 0,
+      assessedDealsForViolationsCount: 3,
+      openDisputesCount: 0,
+      uncertainOrNotApplicableCount: 0,
+      publicRiskWarnings: [],
+      hasActiveBlockingRestriction: false,
+    },
+    verifiedImplementationResults: [
+      {
+        id: 'metric-pub-1',
+        safeDealId: 'deal-1',
+        caseId: 'case-detail-1',
+        metricName: 'Скорость обработки заявок',
+        unit: 'мин',
+        beforeValueLabel: '45 мин',
+        afterValueLabel: '12 мин',
+        actualChangeLabel: '-73% к исходному уровню',
+        agreedTargetLabel: 'до 15 мин',
+        targetAchieved: true,
+        effectState: 'positive',
+        measurementPeriodLabel: '30 дней после запуска',
+        verificationStatusLabel: 'Подтверждено обеими сторонами',
+        contextNote: 'Пилот в отделе продаж',
+        isPubliclyDisclosed: true,
+      },
+    ],
+    totalVerifiedResultsCount: 3,
+    hiddenByConfidentialityResultsCount: 2,
+    incompletePublicResultsNotice:
+      'Показано 1 из 3 проверенных результатов внедрений: часть показателей скрыта по условиям конфиденциальности (NDA) и не отражает полную выборку всех сделок.',
+    isDemoSyntheticData: true,
+    demoDataNotice: 'Демонстрационные синтетические данные прототипа.',
+    policyVersion: 'flow06-v2.0',
+    calculatedAt: sentAt,
+    ...overrides,
+  };
+}
+
+function makeMatchingRun(overrides: Partial<MatchingRun> = {}): MatchingRun {
+  return {
+    id: 'run-1',
+    projectId: sessionId,
+    specificationVersionId: 'tz-v2',
+    specificationVersionNumber: 2,
+    initiatedBy: 'customer',
+    requirements: [],
+    policyVersion: 'flow06-v2.0',
+    rotationKey: 'seed-1',
+    status: 'COMPLETED',
+    outcome: 'MATCHES_FOUND',
+    rejectionSummary: null,
+    createdAt: sentAt,
+    completedAt: sentAt,
+    outdatedReason: null,
+    errorCode: null,
+    ...overrides,
+  };
+}
+
+function makeCaseDetail(
+  overrides: Partial<PublicPortfolioCaseDetail> = {},
+): PublicPortfolioCaseDetail {
+  return {
+    id: 'case-detail-1',
+    contractorId: 'first',
+    contractorName: 'Студия А',
+    title: 'Интеграция CRM и 1С для логистики',
+    projectKind: 'commercial',
+    origin: 'platform_safe_deal',
+    industry: 'Логистика',
+    businessProblem: 'Потеря заявок между CRM и складом',
+    solutionDelivered: 'Настроили двустороннюю шину событий',
+    businessProcesses: ['Обработка входящих заявок'],
+    servicesProvided: ['Интеграция информационных систем'],
+    solutionTypes: ['Интеграция информационных систем'],
+    technologies: ['Битрикс24', '1С'],
+    contractorRole: 'Ведущий интегратор',
+    personalContribution: 'Архитектура коннектора и запуск в продакшн',
+    periodLabel: '2026 Q2 (6 недель)',
+    completionStatus: 'in_progress_confirmed_participation',
+    completionNotice:
+      'Подтверждено только участие исполнителя в первом этапе; проект ещё не завершён.',
+    costLabel: '220 000 ₽',
+    mediaLinks: [],
+    isNda: true,
+    ndaNotice: 'Название клиента скрыто по условиям NDA.',
+    verificationStatus: 'partially_verified',
+    verificationStatusLabel: 'Частично проверен',
+    confirmedFacts: ['Подтверждено участие в настройке коннектора Битрикс24 ↔ 1С'],
+    verifiedResults: makeReputationSnapshot('first').verifiedImplementationResults,
+    projectRelevanceContext: {
+      sessionId,
+      projectTitle: 'Автоматизация заявок',
+      matchedAspects: ['Аналогичный процесс обработки входящих заявок'],
+      applicabilityNotes: ['Опыт напрямую применим к вашей CRM'],
+    },
+    ...overrides,
+  };
+}
+
+describe('FLOW 06 v2.0 — Экраны 06.01, 06.02 (п. 18), 06.03 и 06.04', () => {
+  afterEach(() => {
+    cleanup();
+    clearPendingContractorInvite();
+    vi.restoreAllMocks();
+  });
+
+  it('Экран 06.01: рендерит Top-3, раскрывает остальные подходящие, выделяет Требуется уточнение и обновляет OUTDATED подбор', async () => {
+    const top1: MatchedContractorItem = {
+      ...match('top-1', 'Лидер Интеграции', 95),
+      category: 'HIGH_RELEVANCE',
+      rankPosition: 1,
+      explanations: [
+        {
+          type: 'analogous_verified_case',
+          text: 'Есть проверенный аналогичный кейс в логистике',
+          evidenceIds: ['ev-1'],
+          caseId: 'case-detail-1',
+          isDeclaredOnly: false,
+        },
+        {
+          type: 'declared_technologies_match',
+          text: 'Заявлено владение Битрикс24',
+          evidenceIds: ['ev-2'],
+          caseId: null,
+          isDeclaredOnly: true,
+        },
+      ],
+    };
+    const top2: MatchedContractorItem = {
+      ...match('top-2', 'Второй Интегратор', 84),
+      category: 'SUITABLE',
+      rankPosition: 2,
+    };
+    const top3: MatchedContractorItem = {
+      ...match('top-3', 'Третий Интегратор', 81),
+      category: 'SUITABLE',
+      rankPosition: 3,
+    };
+    const other4: MatchedContractorItem = {
+      ...match('other-4', 'Четвёртый Подходящий', 75),
+      category: 'SUITABLE',
+      rankPosition: 4,
+    };
+    const conditional: MatchedContractorItem = {
+      ...match('cond-1', 'Условный Кандидат', 70),
+      category: 'NEEDS_CLARIFICATION',
+      missingInformation: ['Не указан минимальный бюджет', 'Не подтверждён срок запуска'],
+    };
+
+    const outdatedRun = makeMatchingRun({
+      status: 'OUTDATED',
+      outdatedReason: 'Утверждена новая версия ТЗ v3',
+    });
+    const refreshedRun = makeMatchingRun({
+      id: 'run-2',
+      status: 'COMPLETED',
+      specificationVersionNumber: 3,
+    });
+
+    const triggerCalls: unknown[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && url.endsWith(`/matching/projects/${sessionId}`)) {
+        return Response.json({
+          ...project,
+          latestMatchingRun: outdatedRun,
+          topRecommendations: [top1, top2, top3],
+          otherSuitableCandidates: [other4],
+          conditionalCandidates: [conditional],
+          riskSeparatedCandidates: [],
+          recommendedContractors: [top1, top2, top3, other4, conditional],
+        });
+      }
+      if (method === 'POST' && url.endsWith(`/matching/projects/${sessionId}/matching`)) {
+        triggerCalls.push(JSON.parse(String(init?.body ?? '{}')));
+        return Response.json(
+          {
+            run: refreshedRun,
+            candidates: [],
+            topRecommendations: [top1, top2, top3],
+            otherSuitableCandidates: [other4],
+            conditionalCandidates: [conditional],
+            riskSeparatedCandidates: [],
+          },
+          { status: 201 },
+        );
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderProject();
+
+    expect(
+      await screen.findByText('Результат подбора устарел — рекомендуется обновить рекомендации'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Утверждена новая версия ТЗ v3')).toBeInTheDocument();
+
+    const leaderCard = screen.getByRole('article', { name: 'Лидер Интеграции' });
+    expect(leaderCard).toHaveTextContent('Высокая релевантность');
+    expect(leaderCard).toHaveTextContent('[заявлено]');
+    expect(leaderCard).not.toHaveTextContent('95%');
+    expect(leaderCard).not.toHaveTextContent('из 5');
+
+    // Top-3 shown; 4th is hidden until user expands
+    expect(screen.queryByRole('article', { name: 'Четвёртый Подходящий' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Показать остальные подходящие варианты (1)'));
+    expect(screen.getByRole('article', { name: 'Четвёртый Подходящий' })).toBeInTheDocument();
+
+    // Conditional block separated
+    const conditionalSection = screen.getByRole('region', { name: 'Требуется уточнение' });
+    expect(conditionalSection).toHaveTextContent('Условный Кандидат');
+    expect(conditionalSection).toHaveTextContent('Не указан минимальный бюджет');
+    expect(conditionalSection).toHaveTextContent('Не подтверждён срок запуска');
+
+    // Recalculate matching from OUTDATED banner
+    fireEvent.click(screen.getByText('Обновить подбор сейчас'));
+    await waitFor(() => expect(triggerCalls).toHaveLength(1));
+    expect(
+      await screen.findByText('Подбор исполнителей обновлён по актуальному ТЗ.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Результат подбора устарел — рекомендуется обновить рекомендации'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('Экран 06.01: отображает состояние NO_MATCHES с причинами отсева и противоречием в ТЗ', async () => {
+    const noMatchRun = makeMatchingRun({
+      outcome: 'NO_MATCHES',
+      rejectionSummary: {
+        totalEvaluated: 14,
+        ineligibleReasons: ['Бюджет ниже минимального порога всех кандидатов'],
+        unknownConditions: ['Не подтверждена дата старта'],
+        suggestedActions: ['Уточните бюджет или откройте публикацию на бирже'],
+        hasContradictoryRequirements: true,
+        contradictionNote: 'Требование 152-ФЗ on-premise противоречит бюджету 50 000 ₽',
+      },
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith(`/matching/projects/${sessionId}`)) {
+        return Response.json({
+          ...project,
+          latestMatchingRun: noMatchRun,
+          topRecommendations: [],
+          otherSuitableCandidates: [],
+          conditionalCandidates: [],
+          riskSeparatedCandidates: [],
+          recommendedContractors: [],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderProject();
+    const noMatches = await screen.findByRole('region', {
+      name: 'Нет совпадений по обязательным условиям',
+    });
+    expect(noMatches).toHaveTextContent(
+      'Требование 152-ФЗ on-premise противоречит бюджету 50 000 ₽',
+    );
+    expect(noMatches).toHaveTextContent('Бюджет ниже минимального порога всех кандидатов');
+    expect(noMatches).toHaveTextContent('Не подтверждена дата старта');
+    expect(within(noMatches).getByText('Повторить подбор')).toBeInTheDocument();
+    expect(within(noMatches).getByText('Открыть общий каталог')).toBeInTheDocument();
+    expect(within(noMatches).getByText('Перейти к публикации на бирже')).toBeInTheDocument();
+  });
+
+  it('Экраны 06.03 и 06.04: показывает репутацию X из Y, нейтральную пустую историю, NDA дисклеймер и детальную карточку кейса', async () => {
+    const snapshot = makeReputationSnapshot('first');
+    const emptyHistoryContractor = match('empty-hist', 'Новая Команда', 82);
+    emptyHistoryContractor.contractor.reputationSnapshot = makeReputationSnapshot('empty-hist', {
+      transactional: {
+        hasPlatformSafeDealHistory: false,
+        emptyHistoryLabel: NO_SAFE_DEAL_HISTORY_LABEL,
+        completedSafeDealsCount: 0,
+        acceptedWorks: { numerator: 0, denominator: 0, formatted: 'Нет оценённых сделок' },
+        onTimeWithoutContractorFault: {
+          numerator: 0,
+          denominator: 0,
+          formatted: 'Нет оценённых сделок',
+        },
+        metricsVerifiedWhenDue: { numerator: 0, denominator: 0, formatted: 'Нет оценённых сделок' },
+        confirmedViolationsCount: 0,
+        assessedDealsForViolationsCount: 0,
+        openDisputesCount: 0,
+        uncertainOrNotApplicableCount: 0,
+        publicRiskWarnings: [],
+        hasActiveBlockingRestriction: false,
+      },
+      incompletePublicResultsNotice: null,
+      verifiedImplementationResults: [],
+    });
+
+    const firstContractor = match('first', 'Студия А', 92);
+    const baseCase = firstContractor.contractor.cases[0];
+    if (!baseCase) {
+      throw new Error('Expected base case study');
+    }
+    firstContractor.contractor.reputationSnapshot = snapshot;
+    firstContractor.contractor.cases = [
+      {
+        ...baseCase,
+        id: 'case-detail-1',
+        title: 'Интеграция CRM и 1С для логистики',
+        completionStatus: 'in_progress_confirmed_participation',
+        verificationLevel: 'partially_verified',
+        isNda: true,
+      },
+    ];
+
+    const caseUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith(`/matching/projects/${sessionId}`)) {
+        return Response.json({
+          ...project,
+          topRecommendations: [firstContractor, emptyHistoryContractor],
+          otherSuitableCandidates: [],
+          conditionalCandidates: [],
+          riskSeparatedCandidates: [],
+          recommendedContractors: [firstContractor, emptyHistoryContractor],
+        });
+      }
+      if (url.includes('/matching/contractors/first')) {
+        return Response.json({
+          contractor: firstContractor.contractor,
+          matchArguments: firstContractor.matchArguments,
+          relevanceScore: 92,
+          reputationSnapshot: snapshot,
+          projectCandidate: null,
+          compatibility: null,
+        });
+      }
+      if (url.includes('/matching/cases/case-detail-1')) {
+        caseUrls.push(url);
+        return Response.json(makeCaseDetail());
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderProject();
+
+    // Neutral empty safe-deal history text for contractor without platform deals
+    const emptyCard = await screen.findByRole('article', { name: 'Новая Команда' });
+    expect(emptyCard).toHaveTextContent(NO_SAFE_DEAL_HISTORY_LABEL);
+
+    // Open Screen 06.03 public profile
+    const firstCard = screen.getByRole('article', { name: 'Студия А' });
+    fireEvent.click(within(firstCard).getByText('Открыть профиль и кейсы'));
+
+    const profile = await screen.findByRole('region', { name: 'Профиль подрядчика' });
+    await within(profile).findByText('Подробнее о кейсе');
+    expect(profile).toHaveTextContent('Работы приняты: 3 из 3');
+    expect(profile).toHaveTextContent('Без просрочек по вине исполнителя: 2 из 3');
+    expect(profile).toHaveTextContent('Проверены результаты внедрений: 2 из 2');
+    expect(profile).toHaveTextContent('Подкреплено проверенным результатом внедрения');
+    expect(profile).toHaveTextContent('Подтверждено проверенным кейсом');
+    expect(profile).toHaveTextContent('Заявлено в профиле');
+    expect(profile).toHaveTextContent('Показано 1 из 3 проверенных результатов внедрений');
+    expect(profile).toHaveTextContent('Положительный результат');
+    expect(profile).toHaveTextContent('Целевой показатель достигнут');
+    expect(profile).not.toHaveTextContent('из 5');
+    expect(profile).not.toHaveTextContent('/100');
+
+    // Open Screen 06.04 detailed case card
+    fireEvent.click(within(profile).getByText('Подробнее о кейсе'));
+    const caseCard = await screen.findByRole('region', {
+      name: 'Карточка кейса: Интеграция CRM и 1С для логистики',
+    });
+    expect(
+      await within(caseCard).findByText(/Подтверждено только участие исполнителя в первом этапе/),
+    ).toBeInTheDocument();
+    expect(caseUrls[0]).toContain(`/matching/cases/case-detail-1?sessionId=${sessionId}`);
+    expect(caseCard).toHaveTextContent('Частично проверен');
+    expect(caseCard).toHaveTextContent(
+      'Подтверждено участие в настройке коннектора Битрикс24 ↔ 1С',
+    );
+    expect(caseCard).toHaveTextContent('Архитектура коннектора и запуск в продакшн');
+    expect(caseCard).toHaveTextContent('Название клиента скрыто по условиям NDA.');
+    expect(caseCard).toHaveTextContent('Аналогичный процесс обработки входящих заявок');
+  });
+
+  it('Экран 06.02: мультиселект-фильтры, нейтральная ротация, budgetNeedsClarification и сценарий 18.1 с предупреждением о совместимости', async () => {
+    const catalogueUrls: string[] = [];
+    const invitePayloads: SendCollaborationProposalsRequest[] = [];
+
+    const catItem: MatchedContractorItem = {
+      ...match('cat-1', 'Студия Интеграция', 80),
+      budgetNeedsClarification: true,
+    };
+    catItem.contractor.minBudgetRub = null;
+    catItem.contractor.availability = {
+      status: 'available_from_date',
+      availableFromDate: '2026-12-20',
+      updatedAt: sentAt,
+    };
+
+    const completedSession: DiagnosticSessionSummary = {
+      id: sessionId,
+      businessRequestId: requestId,
+      requestType: 'knows_problem',
+      rawQuery: 'Синхронизация заявок CRM и 1С',
+      status: 'completed',
+      sufficiencyScore: 1,
+      turnsCount: 5,
+      businessFunctionL0: 'sales_and_marketing',
+      processFamilyL1: 'Обработка заявок',
+      confirmedProblem: 'Автоматизация обработки входящих заявок',
+      recommendedApproach: 'system_integration',
+      isAiNeeded: false,
+      createdAt: sentAt,
+      updatedAt: sentAt,
+    };
+
+    const compatResponse: ManualInviteCompatibilityResponse = {
+      contractorId: 'cat-1',
+      sessionId,
+      specificationVersion: 2,
+      isEligible: true,
+      blockingReasons: [],
+      warnings: ['Исполнитель освободится только с 2026-12-20, что позже желаемого старта'],
+      unknownConditions: ['Минимальный бюджет исполнителя не указан'],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && url.includes('/api/v1/diagnostic/sessions')) {
+        return Response.json({ sessions: [completedSession] });
+      }
+      if (method === 'GET' && url.includes('/api/v1/matching/contractors?')) {
+        catalogueUrls.push(url);
+        return Response.json({
+          contractors: [catItem],
+          totalCount: 1,
+          rotationSeed: 'seed-stable',
+          appliedSortBy: 'neutral_rotation',
+        });
+      }
+      if (
+        method === 'GET' &&
+        url.endsWith(`/api/v1/matching/projects/${sessionId}/contractors/cat-1/compatibility`)
+      ) {
+        return Response.json(compatResponse);
+      }
+      if (method === 'POST' && url.endsWith(`/api/v1/matching/projects/${sessionId}/proposals`)) {
+        invitePayloads.push(JSON.parse(String(init?.body)));
+        return Response.json({ createdProposals: [], allProposals: [] }, { status: 201 });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    const client = createQueryClient(false);
+    render(
+      <QueryClientProvider client={client}>
+        <StandaloneContractorCatalogue token="cust-token" />
+      </QueryClientProvider>,
+    );
+
+    const card = await screen.findByRole('article', { name: 'Студия Интеграция' });
+    expect(card).toHaveTextContent('Минимальный бюджет требует уточнения');
+    expect(card).toHaveTextContent('Доступен с определённой даты: 2026-12-20');
+    expect(catalogueUrls[0]).toContain('sortBy=neutral_rotation');
+    expect(catalogueUrls[0]).toContain('rotationSeed=');
+
+    // Apply multiselect filters
+    const servicesGroup = screen.getByRole('group', { name: 'Услуги', hidden: true });
+    fireEvent.click(within(servicesGroup).getByLabelText('Интеграция информационных систем'));
+    fireEvent.click(screen.getByLabelText('Есть подтверждённые кейсы'));
+    await waitFor(() =>
+      expect(
+        catalogueUrls.some(
+          (url) => url.includes('services=') && url.includes('hasVerifiedCases=true'),
+        ),
+      ).toBe(true),
+    );
+
+    // Section 18.1: Offer collaboration -> choose completed project -> see 18.2 compatibility warning -> send
+    fireEvent.click(within(card).getByText('Предложить сотрудничество'));
+    const picker = await screen.findByRole('region', { name: 'Выбор проекта для приглашения' });
+    expect(
+      await within(picker).findByText(
+        'Исполнитель освободится только с 2026-12-20, что позже желаемого старта',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(picker).getByText('Минимальный бюджет исполнителя не указан'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(picker).getByText('Отправить приглашение'));
+    await waitFor(() => expect(invitePayloads).toHaveLength(1));
+    expect(invitePayloads[0]?.contractorIds).toEqual(['cat-1']);
+  });
+
+  it('Экран 06.02: сценарий 18.2 (нет утверждённого проекта) и гостевой read-only каталог сохраняют выбранного исполнителя', async () => {
+    const catItem = match('cat-2', 'Студия Отложенная', 78);
+    const guestHeaders: Array<string | null> = [];
+    const onGuestRedirect = vi.fn();
+    const onCreateProject = vi.fn();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/diagnostic/sessions')) {
+        return Response.json({ sessions: [] });
+      }
+      if (url.includes('/api/v1/matching/contractors?')) {
+        const hdr =
+          init?.headers instanceof Headers
+            ? init.headers.get('Authorization')
+            : ((init?.headers as Record<string, string> | undefined)?.Authorization ?? null);
+        guestHeaders.push(hdr);
+        return Response.json({
+          contractors: [catItem],
+          totalCount: 1,
+          appliedSortBy: 'neutral_rotation',
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    // 1. Guest read-only catalogue
+    const client1 = createQueryClient(false);
+    const guestRender = render(
+      <QueryClientProvider client={client1}>
+        <StandaloneContractorCatalogue onGuestInviteRedirect={onGuestRedirect} />
+      </QueryClientProvider>,
+    );
+
+    const guestCard = await screen.findByRole('article', { name: 'Студия Отложенная' });
+    expect(guestHeaders[0]).toBeNull();
+    fireEvent.click(within(guestCard).getByText('Предложить сотрудничество'));
+    expect(onGuestRedirect).toHaveBeenCalledWith({
+      contractorId: 'cat-2',
+      contractorName: 'Студия Отложенная',
+    });
+    expect(getPendingContractorInvite()).toEqual({
+      contractorId: 'cat-2',
+      contractorName: 'Студия Отложенная',
+    });
+    guestRender.unmount();
+    clearPendingContractorInvite();
+
+    // 2. Authenticated customer with 0 approved projects (Section 18.2)
+    const client2 = createQueryClient(false);
+    render(
+      <QueryClientProvider client={client2}>
+        <StandaloneContractorCatalogue
+          token="cust-token"
+          onNavigateToCreateProject={onCreateProject}
+        />
+      </QueryClientProvider>,
+    );
+
+    const authCard = await screen.findByRole('article', { name: 'Студия Отложенная' });
+    fireEvent.click(within(authCard).getByText('Предложить сотрудничество'));
+    const deferred = await screen.findByRole('region', {
+      name: 'Отложенное приглашение исполнителя',
+    });
+    expect(deferred).toHaveTextContent('Пока нет проекта с утверждённым ТЗ');
+    fireEvent.click(
+      within(deferred).getByText('Создать новый проект / завершить диагностику черновика'),
+    );
+    expect(onCreateProject).toHaveBeenCalledTimes(1);
+    expect(getPendingContractorInvite()).toEqual({
+      contractorId: 'cat-2',
+      contractorName: 'Студия Отложенная',
+    });
   });
 });

@@ -15,6 +15,11 @@ import {
   useVerifyCustomerPhoneCode,
 } from '@/features/auth';
 import {
+  clearPendingContractorInvite,
+  getPendingContractorInvite,
+  type PendingContractorInvite,
+} from '@/features/project-matching';
+import {
   type CustomerOnboardingDraft,
   getOnboardingDraft,
   getPendingOnboardingFile,
@@ -26,6 +31,7 @@ import { formatFileSize, validateBusinessDocumentFile } from './use-business-pro
 export interface CustomerGuestFlowProps {
   onSwitchToExecutor?: () => void;
   onSwitchToDirectLogin?: () => void;
+  onSwitchToCatalogue?: () => void;
 }
 
 type FlowStage = 'step1' | 'auth_gate';
@@ -342,12 +348,16 @@ function AuthGatePanel({ draft, pendingFile, onBack }: AuthGatePanelProps) {
 export function CustomerGuestFlow({
   onSwitchToExecutor,
   onSwitchToDirectLogin,
+  onSwitchToCatalogue,
 }: CustomerGuestFlowProps) {
   const idPrefix = useId();
   const initialDraft = getOnboardingDraft();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [stage, setStage] = useState<FlowStage>('step1');
+  const [pendingContractor, setPendingContractor] = useState<PendingContractorInvite | null>(() =>
+    getPendingContractorInvite(),
+  );
   const [customerTrack, setCustomerTrack] = useState<CustomerTrack | null>(
     initialDraft?.customerTrack ?? null,
   );
@@ -450,6 +460,28 @@ export function CustomerGuestFlow({
           );
         })}
       </ol>
+
+      {pendingContractor && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+        >
+          <span>
+            Выбран исполнитель «{pendingContractor.contractorName}» — войдите или создайте проект,
+            чтобы отправить приглашение.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              clearPendingContractorInvite();
+              setPendingContractor(null);
+            }}
+            className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-slate-100"
+          >
+            Сбросить
+          </button>
+        </div>
+      )}
 
       {stage === 'step1' ? (
         <form onSubmit={handleStep1Submit} className="space-y-4">
@@ -571,17 +603,28 @@ export function CustomerGuestFlow({
         />
       )}
 
-      {(onSwitchToDirectLogin || onSwitchToExecutor) && (
+      {(onSwitchToDirectLogin || onSwitchToExecutor || onSwitchToCatalogue) && (
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-400">
-          {onSwitchToDirectLogin && (
-            <button
-              type="button"
-              onClick={onSwitchToDirectLogin}
-              className="rounded-md border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
-            >
-              Уже есть аккаунт? Войти
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {onSwitchToDirectLogin && (
+              <button
+                type="button"
+                onClick={onSwitchToDirectLogin}
+                className="rounded-md border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
+              >
+                Уже есть аккаунт? Войти
+              </button>
+            )}
+            {onSwitchToCatalogue && (
+              <button
+                type="button"
+                onClick={onSwitchToCatalogue}
+                className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white"
+              >
+                Каталог подрядчиков
+              </button>
+            )}
+          </div>
           {onSwitchToExecutor && (
             <button
               type="button"

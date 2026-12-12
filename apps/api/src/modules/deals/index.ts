@@ -5,3 +5,7 @@ export {
   cancelUnstartedDealForSearchResumption,
   createDealFromAgreedCollaboration,
 } from './deals.service';
+export {
+  type ActiveConcludedDealCheck,
+  findActiveConcludedDealForSession,
+} from './expert-bridge';

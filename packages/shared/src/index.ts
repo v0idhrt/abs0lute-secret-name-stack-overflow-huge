@@ -4,5 +4,7 @@ export * from './contracts/collaboration';
 export * from './contracts/contractor';
 export * from './contracts/deals';
 export * from './contracts/diagnostic';
+export * from './contracts/expert';
 export * from './contracts/matching';
+export * from './contracts/reputation-matching';
 export * from './contracts/system';

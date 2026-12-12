@@ -4,6 +4,7 @@ import {
   type DiagnosticFactSource,
   type DiagnosticFinalResult,
   type ExpertReviewStatus,
+  isExpertVerificationBadgeActive,
   SOLUTION_APPROACH_LABELS,
 } from '@app/shared';
 import { type ReactNode, useId } from 'react';
@@ -34,7 +35,18 @@ export function DiagnosticResultCard({
   noteEditor,
 }: DiagnosticResultCardProps) {
   const constraintsId = useId();
-  const { aiAssessment, taskCard } = result;
+  const { aiAssessment, taskCard, technicalSpec } = result;
+  const expertBadgeActive = isExpertVerificationBadgeActive(technicalSpec);
+  const expertBadgeStale = Boolean(
+    technicalSpec &&
+      typeof technicalSpec.expertVerifiedTzVersion === 'number' &&
+      technicalSpec.expertVerifiedTzVersion !== technicalSpec.version,
+  );
+  const legacyExpertApproved =
+    !expertBadgeActive &&
+    !expertBadgeStale &&
+    reviewStatus === 'approved_by_expert' &&
+    technicalSpec?.expertVerifiedTzVersion === undefined;
 
   return (
     <div className="space-y-4">
@@ -290,13 +302,17 @@ export function DiagnosticResultCard({
           <div>
             <dt className="text-slate-400">Статус верификации ТЗ</dt>
             <dd>
-              {reviewStatus === 'approved_by_expert'
-                ? 'Проверено тех. экспертом'
-                : reviewStatus === 'pending'
-                  ? 'На проверке у тех. эксперта'
-                  : result.technicalSpec?.approvedAt
-                    ? 'Утверждено заказчиком'
-                    : 'Диагностика подтверждена'}
+              {expertBadgeActive && technicalSpec
+                ? `Проверено экспертом (v${technicalSpec.expertVerifiedTzVersion}${technicalSpec.expertVerifiedByName ? ` · ${technicalSpec.expertVerifiedByName}` : ''})`
+                : expertBadgeStale && technicalSpec
+                  ? `ТЗ изменено после проверки экспертом (проверялась v${technicalSpec.expertVerifiedTzVersion}, текущая v${technicalSpec.version}) — отметка не действует до повторной проверки`
+                  : legacyExpertApproved
+                    ? 'Проверено тех. экспертом'
+                    : reviewStatus === 'pending'
+                      ? 'На проверке у тех. эксперта'
+                      : technicalSpec?.approvedAt
+                        ? 'Утверждено заказчиком'
+                        : 'Диагностика подтверждена'}
             </dd>
           </div>
         </dl>

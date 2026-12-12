@@ -47,7 +47,13 @@ export function approveTechnicalSpecification(
   spec: TechnicalSpecification,
   terms: Pick<Terms, 'desiredTimeline' | 'definedBudgetRub'>,
 ): TechnicalSpecification {
-  const approved = { ...spec, ...terms, approvedAt: new Date().toISOString() };
+  // Preserves spec.version and expert verification metadata (expertVerifiedTzVersion, etc.)
+  // when the customer approves the already-verified current TZ version without regenerating it.
+  const approved: TechnicalSpecification = {
+    ...spec,
+    ...terms,
+    approvedAt: new Date().toISOString(),
+  };
   approved.sections = spec.sections.map((section) =>
     section.id === 'timeline_budget' ? { ...section, content: describeTerms(approved) } : section,
   );
@@ -62,6 +68,7 @@ export function generateTechnicalSpecification(
     description?: string;
     taskCard: DiagnosticBusinessTaskCard;
     assessment: AiSuitabilityAssessment;
+    additionalFunctionalRequirements?: string[];
   },
 ): TechnicalSpecification {
   const {
@@ -88,6 +95,9 @@ export function generateTechnicalSpecification(
   const systems = card.identifiedFacts
     .filter((f) => /систем|объём операций/i.test(f.label))
     .map((f) => `${f.label} — ${f.value}`);
+  const extraRequirements = (input.additionalFunctionalRequirements ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean);
   return {
     version,
     generatedAt,
@@ -99,6 +109,11 @@ export function generateTechnicalSpecification(
     estimatedBudgetRange,
     desiredTimeline,
     definedBudgetRub,
+    // Every newly generated TZ version starts unverified until an expert verifies this exact version.
+    expertVerifiedTzVersion: null,
+    expertVerifiedConclusionId: null,
+    expertVerifiedByName: null,
+    expertVerifiedAt: null,
     sections: [
       { id: 'business_context', title: 'Контекст бизнеса', content: context },
       {
@@ -119,6 +134,7 @@ export function generateTechnicalSpecification(
           `Процесс — ${card.affectedProcesses.at(-1)?.replace(/^L2: /, '')}.`,
           REQUIREMENTS[assessment.recommendedApproach],
           assessment.suggestedNextStep,
+          ...extraRequirements,
           ...card.symptoms.map(
             (symptom) => `Проверить на пилоте устранение симптома «${symptom}».`,
           ),

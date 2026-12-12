@@ -36,6 +36,7 @@ export interface AuthRepository {
   findByPhone(phone: string): Promise<StoredAuthUser | null>;
   findByEmail(email: string): Promise<StoredAuthUser | null>;
   findById(id: string): Promise<StoredAuthUser | null>;
+  listByRole(role: UserRole): Promise<StoredAuthUser[]>;
   updateContacts(id: string, fullName: string, email: string): Promise<void>;
   create(input: CreateAuthUserInput): Promise<StoredAuthUser>;
 }
@@ -59,6 +60,10 @@ export class DrizzleAuthRepository implements AuthRepository {
   async findById(id: string): Promise<StoredAuthUser | null> {
     const [row] = await getDb().select().from(users).where(eq(users.id, id)).limit(1);
     return row ?? null;
+  }
+
+  async listByRole(role: UserRole): Promise<StoredAuthUser[]> {
+    return getDb().select().from(users).where(eq(users.role, role));
   }
 
   async updateContacts(id: string, fullName: string, email: string) {
@@ -142,6 +147,16 @@ export class InMemoryAuthRepository implements AuthRepository {
 
   async findById(id: string): Promise<StoredAuthUser | null> {
     return this.store.get(id) ?? null;
+  }
+
+  async listByRole(role: UserRole): Promise<StoredAuthUser[]> {
+    const result: StoredAuthUser[] = [];
+    for (const user of this.store.values()) {
+      if (user.role === role) {
+        result.push({ ...user });
+      }
+    }
+    return result;
   }
 
   async updateContacts(id: string, fullName: string, email: string) {

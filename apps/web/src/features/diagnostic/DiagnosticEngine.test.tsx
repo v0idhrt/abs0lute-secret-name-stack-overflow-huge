@@ -720,6 +720,7 @@ describe('DiagnosticEngine UI', () => {
       const url = getRequestUrl(input);
       if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
       if (url.endsWith(`/diagnostic/sessions/${SESSION_ID}`)) return jsonResponse(awaiting);
+      if (url.includes(`/expert/projects/${SESSION_ID}/requests`)) return jsonResponse({}, 404);
       if (url.endsWith(`/matching/projects/${SESSION_ID}`))
         return jsonResponse({
           sessionId: SESSION_ID,
@@ -921,6 +922,7 @@ describe('DiagnosticEngine UI', () => {
       const url = getRequestUrl(input);
       if (url.endsWith('/diagnostic/sessions')) return jsonResponse({ sessions: [] });
       if (url.endsWith(`/diagnostic/sessions/${SESSION_ID}`)) return jsonResponse(proposal);
+      if (url.includes(`/expert/projects/${SESSION_ID}/requests`)) return jsonResponse({}, 404);
       const action = url.split(`/diagnostic/sessions/${SESSION_ID}/`)[1];
       const payload = JSON.parse(String(init?.body));
       calls.push([init?.method, action, payload]);

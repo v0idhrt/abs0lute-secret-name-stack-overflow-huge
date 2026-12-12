@@ -6,19 +6,28 @@ import {
   type CollaborationProposal,
   DESIRED_TIMELINE_LABELS,
   DesiredTimelineSchema,
+  MATCHING_CANDIDATE_CATEGORY_LABELS,
+  MATCHING_OUTCOME_LABELS,
+  MATCHING_RUN_STATUS_LABELS,
   type MatchedContractorItem,
   type ProjectMatchingResponse,
 } from '@app/shared';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ContractorCatalogue } from './ContractorCatalogue';
 import { BADGE, BUTTON, ContractorInfo, ContractorProfile, PANEL } from './ContractorProfile';
 import { CustomerBridge } from './CustomerBridge';
 import { CustomerCollaborationFlow } from './CustomerCollaborationFlow';
+import { PortfolioCaseDetail } from './PortfolioCaseDetail';
 import {
   useProjectCollaborationOverview,
   useWithdrawCollaborationProposal,
 } from './use-customer-collaboration';
-import { useContractorSelection, useProjectMatching } from './use-project-matching';
+import {
+  resolveCandidateCategory,
+  useContractorSelection,
+  useProjectMatching,
+  useTriggerProjectMatching,
+} from './use-project-matching';
 
 const INPUT = 'mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2';
 const ACTIVE_TAB =
@@ -43,31 +52,70 @@ function ContractorCard({
   project: ProjectMatchingResponse;
   selection: Selection;
 }) {
+  const [openCaseId, setOpenCaseId] = useState<string | null>(null);
   const { contractor, relevantCases } = item;
   const { id } = contractor;
   const selected = selection.selectedContractorIds.includes(id);
   const status =
     project.proposals.find((p) => p.contractorId === id)?.status ?? item.existingProposalStatus;
+  const category = resolveCandidateCategory(item);
+  const explanations = item.explanations ?? [];
+  const missingInformation = item.missingInformation ?? [];
+  const riskWarnings = item.riskWarnings ?? [];
+  const findCase = (caseId: string) =>
+    relevantCases.find((c) => c.id === caseId) ??
+    contractor.cases.find((c) => c.id === caseId) ??
+    null;
+
   return (
     <article aria-label={contractor.name} className={PANEL}>
       <div className="flex flex-wrap gap-2">
-        <span className={BADGE}>Релевантность {item.relevanceScore}%</span>
+        <span className={BADGE}>{MATCHING_CANDIDATE_CATEGORY_LABELS[category]}</span>
+        {item.budgetNeedsClarification && (
+          <span className={BADGE}>Минимальный бюджет требует уточнения</span>
+        )}
         {status && (
           <span className={BADGE}>
             Предложение отправлено · {COLLABORATION_PROPOSAL_STATUS_LABELS[status]}
           </span>
         )}
       </div>
-      <ContractorInfo contractor={contractor} />
+
+      <ContractorInfo
+        contractor={contractor}
+        budgetNeedsClarification={item.budgetNeedsClarification}
+      />
+
+      {riskWarnings.length > 0 && (
+        <div role="alert" className="space-y-1 rounded border border-slate-600 bg-slate-950 p-2">
+          <h6 className="font-medium text-slate-100">Разрешённое предупреждение о риске</h6>
+          <ul className="list-disc pl-5 text-xs text-slate-200">
+            {riskWarnings.map((warning) => (
+              <li key={warning.id}>{warning.summary}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div>
         <h6 className="font-medium">Релевантные кейсы</h6>
         {relevantCases.length === 0 && <p>Нет совпадений по кейсам</p>}
         {relevantCases.map((c) => (
-          <p key={c.id}>
-            {c.title} · {c.clientIndustry}
-          </p>
+          <div key={c.id} className="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <p>
+              {c.title} · {c.clientIndustry}
+            </p>
+            <button
+              type="button"
+              className="text-xs underline underline-offset-4 hover:text-white"
+              onClick={() => setOpenCaseId((current) => (current === c.id ? null : c.id))}
+            >
+              Открыть кейс
+            </button>
+          </div>
         ))}
       </div>
+
       <div>
         <h6 className="font-medium">Подтверждённые результаты</h6>
         {contractor.verifiedResultsSummary.map((result) => (
@@ -77,20 +125,58 @@ function ContractorCard({
           <p key={c.id}>{c.verifiedResultKpi}</p>
         ))}
       </div>
+
       <div>
         <h6 className="font-medium">Почему подходит для вашей задачи</h6>
-        <ul className="list-disc pl-5">
-          {item.matchArguments.map((reason) => (
-            <li key={reason}>{reason}</li>
-          ))}
-        </ul>
+        {explanations.length > 0 ? (
+          <ul className="list-disc space-y-1 pl-5">
+            {explanations.map((exp) => (
+              <li key={`${exp.type}-${exp.text}`}>
+                {exp.text}{' '}
+                {exp.isDeclaredOnly && <span className="text-xs text-slate-400">[заявлено]</span>}
+                {exp.caseId && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="text-xs underline underline-offset-4 hover:text-white"
+                      onClick={() =>
+                        setOpenCaseId((current) => (current === exp.caseId ? null : exp.caseId))
+                      }
+                    >
+                      Открыть кейс
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <ul className="list-disc pl-5">
+            {item.matchArguments.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        )}
       </div>
+
+      {missingInformation.length > 0 && (
+        <div className="space-y-1 rounded border border-slate-700 bg-slate-950 p-2 text-xs">
+          <h6 className="font-medium text-slate-100">Что требуется уточнить</h6>
+          <ul className="list-disc pl-5 text-slate-300">
+            {missingInformation.map((info) => (
+              <li key={info}>{info}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-3">
         <button
           className={BUTTON}
           type="button"
           aria-expanded={selection.profileId === id}
-          onClick={() => selection.setProfileId(id)}
+          onClick={() => selection.setProfileId(selection.profileId === id ? null : id)}
         >
           Открыть профиль и кейсы
         </button>
@@ -104,6 +190,18 @@ function ContractorCard({
           Выбрать для предложения
         </label>
       </div>
+
+      {openCaseId && (
+        <PortfolioCaseDetail
+          token={token}
+          caseId={openCaseId}
+          sessionId={project.sessionId}
+          fallbackCase={findCase(openCaseId)}
+          contractorName={contractor.name}
+          onClose={() => setOpenCaseId(null)}
+        />
+      )}
+
       {selection.profileId === id && (
         <ContractorProfile
           token={token}
@@ -124,12 +222,14 @@ function ContractorCard({
 
 function ProposalComposer({
   project,
+  allCandidates,
   selection,
 }: {
   project: ProjectMatchingResponse;
+  allCandidates: MatchedContractorItem[];
   selection: Selection;
 }) {
-  const recipients = project.recommendedContractors.filter((item) =>
+  const recipients = allCandidates.filter((item) =>
     selection.selectedContractorIds.includes(item.contractor.id),
   );
   return (
@@ -287,13 +387,68 @@ function ProposalHistory({
 function Project({ token, project }: { token: string; project: ProjectMatchingResponse }) {
   const [mode, setMode] = useState<WorkspaceMode>('recommendations');
   const [collaborationVisited, setCollaborationVisited] = useState(false);
+  const [showOtherSuitable, setShowOtherSuitable] = useState(false);
+  const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  const conditionalRef = useRef<HTMLElement | null>(null);
+  const bridgeRef = useRef<HTMLDivElement | null>(null);
+
   const selection = useContractorSelection(token, project);
+  const triggerMatching = useTriggerProjectMatching(token, project.sessionId);
   const overview = useProjectCollaborationOverview(
     token,
     project.sessionId,
     collaborationVisited || mode === 'collaboration',
   );
   const attentionCount = overview.data?.attentionCount ?? 0;
+
+  const hasV2Buckets =
+    project.topRecommendations !== undefined ||
+    project.otherSuitableCandidates !== undefined ||
+    project.conditionalCandidates !== undefined ||
+    project.riskSeparatedCandidates !== undefined;
+
+  const topRecommendations = hasV2Buckets
+    ? (project.topRecommendations ?? [])
+    : project.recommendedContractors.slice(0, 3);
+  const otherSuitableCandidates = hasV2Buckets
+    ? (project.otherSuitableCandidates ?? [])
+    : project.recommendedContractors.slice(3);
+  const conditionalCandidates = hasV2Buckets ? (project.conditionalCandidates ?? []) : [];
+  const riskSeparatedCandidates = hasV2Buckets ? (project.riskSeparatedCandidates ?? []) : [];
+
+  const allCandidates = Array.from(
+    new Map(
+      [
+        ...topRecommendations,
+        ...otherSuitableCandidates,
+        ...conditionalCandidates,
+        ...riskSeparatedCandidates,
+        ...project.recommendedContractors,
+      ].map((item) => [item.contractor.id, item]),
+    ).values(),
+  );
+
+  const run = project.latestMatchingRun ?? null;
+  const rejectionSummary = run?.rejectionSummary ?? null;
+  const isNoMatches =
+    topRecommendations.length === 0 &&
+    otherSuitableCandidates.length === 0 &&
+    (run?.outcome === 'NO_MATCHES' ||
+      run?.outcome === 'CONDITIONAL_ONLY' ||
+      project.recommendedContractors.length === 0);
+
+  const handleOpenMarketplace = () => {
+    setMarketplaceOpen(true);
+    if (typeof bridgeRef.current?.scrollIntoView === 'function') {
+      bridgeRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleJumpToConditional = () => {
+    if (typeof conditionalRef.current?.scrollIntoView === 'function') {
+      conditionalRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   return (
     <div className="space-y-5 text-slate-200">
@@ -330,37 +485,265 @@ function Project({ token, project }: { token: string; project: ProjectMatchingRe
 
       {mode === 'recommendations' && (
         <>
-          <section className="space-y-3" aria-label="Подбор подрядчиков">
+          <section className="space-y-4" aria-label="Подбор подрядчиков">
             <h4 className="font-medium">Этап 8. Подбор подрядчиков</h4>
+
             <header className={PANEL}>
-              <h5>{project.projectTitle}</h5>
-              <p>
-                Утверждённое ТЗ v{project.approvedTz.version} ·{' '}
-                {DESIRED_TIMELINE_LABELS[project.desiredTimeline]}
-              </p>
-              <p>Рыночная стоимость: {project.estimatedBudgetRange.formattedLabel}</p>
-              {project.definedBudgetRub !== null && (
-                <p>Бюджет: {project.definedBudgetRub.toLocaleString('ru-RU')} ₽</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h5 className="font-medium text-slate-100">{project.projectTitle}</h5>
+                    {run && <span className={BADGE}>{MATCHING_RUN_STATUS_LABELS[run.status]}</span>}
+                    {run && <span className={BADGE}>{MATCHING_OUTCOME_LABELS[run.outcome]}</span>}
+                  </div>
+                  <p>
+                    Утверждённое ТЗ v{project.approvedTz.version} ·{' '}
+                    {DESIRED_TIMELINE_LABELS[project.desiredTimeline]}
+                  </p>
+                  <p>Рыночная стоимость: {project.estimatedBudgetRange.formattedLabel}</p>
+                  {project.definedBudgetRub !== null && (
+                    <p>Бюджет: {project.definedBudgetRub.toLocaleString('ru-RU')} ₽</p>
+                  )}
+                  <p className="text-xs text-slate-400">
+                    Основные рекомендации: {topRecommendations.length} · Остальные подходящие:{' '}
+                    {otherSuitableCandidates.length} · Требуется уточнение:{' '}
+                    {conditionalCandidates.length}
+                    {riskSeparatedCandidates.length > 0
+                      ? ` · С предупреждениями о риске: ${riskSeparatedCandidates.length}`
+                      : ''}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className={BUTTON}
+                  disabled={triggerMatching.isPending}
+                  onClick={() => triggerMatching.mutate({ forceRecalculate: true })}
+                >
+                  {triggerMatching.isPending
+                    ? 'Обновление подбора…'
+                    : 'Повторить / обновить подбор'}
+                </button>
+              </div>
+
+              {triggerMatching.error && <p role="alert">{triggerMatching.error.message}</p>}
+              {triggerMatching.isSuccess && (
+                <p role="status">Подбор исполнителей обновлён по актуальному ТЗ.</p>
               )}
             </header>
-            {!project.recommendedContractors.length && <p>Пока нет подходящих подрядчиков.</p>}
-            <div className="grid items-start gap-4 lg:grid-cols-2">
-              {project.recommendedContractors.map((item) => (
-                <ContractorCard
-                  key={item.contractor.id}
-                  token={token}
-                  item={item}
-                  project={project}
-                  selection={selection}
-                />
-              ))}
-            </div>
+
+            {run?.status === 'OUTDATED' && (
+              <div
+                role="status"
+                aria-label="Устаревший результат подбора"
+                className="space-y-2 rounded border border-slate-500 bg-slate-900 p-4 text-sm"
+              >
+                <p className="font-medium text-slate-100">
+                  Результат подбора устарел — рекомендуется обновить рекомендации
+                </p>
+                {run.outdatedReason && <p className="text-slate-300">{run.outdatedReason}</p>}
+                <button
+                  type="button"
+                  className={BUTTON}
+                  disabled={triggerMatching.isPending}
+                  onClick={() => triggerMatching.mutate({ forceRecalculate: true })}
+                >
+                  Обновить подбор сейчас
+                </button>
+              </div>
+            )}
+
+            {isNoMatches && (
+              <section
+                aria-label="Нет совпадений по обязательным условиям"
+                className={`${PANEL} bg-slate-900/60`}
+              >
+                <h5 className="font-medium text-slate-100">
+                  Подходящие кандидаты по обязательным условиям не найдены
+                </h5>
+                {rejectionSummary?.hasContradictoryRequirements &&
+                  rejectionSummary.contradictionNote && (
+                    <p
+                      role="alert"
+                      className="rounded border border-slate-600 bg-slate-950 p-2 text-xs text-slate-100"
+                    >
+                      Противоречие в требованиях: {rejectionSummary.contradictionNote}
+                    </p>
+                  )}
+                {rejectionSummary && rejectionSummary.ineligibleReasons.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-slate-300">
+                      Причины несоответствия обязательным условиям (оценено кандидатов:{' '}
+                      {rejectionSummary.totalEvaluated})
+                    </p>
+                    <ul className="list-disc pl-5 text-xs text-slate-200">
+                      {rejectionSummary.ineligibleReasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rejectionSummary && rejectionSummary.unknownConditions.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-slate-300">Неуточнённые условия</p>
+                    <ul className="list-disc pl-5 text-xs text-slate-300">
+                      {rejectionSummary.unknownConditions.map((cond) => (
+                        <li key={cond}>{cond}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rejectionSummary && rejectionSummary.suggestedActions.length > 0 && (
+                  <ul className="list-disc pl-5 text-xs text-slate-400">
+                    {rejectionSummary.suggestedActions.map((act) => (
+                      <li key={act}>{act}</li>
+                    ))}
+                  </ul>
+                )}
+                {!rejectionSummary && (
+                  <p className="text-slate-300">Пока нет подходящих подрядчиков.</p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {conditionalCandidates.length > 0 && (
+                    <button type="button" className={BUTTON} onClick={handleJumpToConditional}>
+                      Просмотреть условно подходящих ({conditionalCandidates.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    disabled={triggerMatching.isPending}
+                    onClick={() => triggerMatching.mutate({ forceRecalculate: true })}
+                  >
+                    Повторить подбор
+                  </button>
+                  <button type="button" className={BUTTON} onClick={() => setMode('catalogue')}>
+                    Открыть общий каталог
+                  </button>
+                  <button type="button" className={BUTTON} onClick={handleOpenMarketplace}>
+                    Перейти к публикации на бирже
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {topRecommendations.length > 0 && (
+              <div className="space-y-3">
+                <h5 className="font-medium text-slate-100">
+                  Основные рекомендации (до 3 исполнителей)
+                </h5>
+                <div className="grid items-start gap-4 lg:grid-cols-2">
+                  {topRecommendations.map((item) => (
+                    <ContractorCard
+                      key={item.contractor.id}
+                      token={token}
+                      item={item}
+                      project={project}
+                      selection={selection}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {otherSuitableCandidates.length > 0 && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  className={BUTTON}
+                  aria-expanded={showOtherSuitable}
+                  onClick={() => setShowOtherSuitable((prev) => !prev)}
+                >
+                  {showOtherSuitable
+                    ? 'Скрыть остальные подходящие варианты'
+                    : `Показать остальные подходящие варианты (${otherSuitableCandidates.length})`}
+                </button>
+                {showOtherSuitable && (
+                  <section
+                    aria-label="Остальные подходящие варианты"
+                    className="grid items-start gap-4 lg:grid-cols-2"
+                  >
+                    {otherSuitableCandidates.map((item) => (
+                      <ContractorCard
+                        key={item.contractor.id}
+                        token={token}
+                        item={item}
+                        project={project}
+                        selection={selection}
+                      />
+                    ))}
+                  </section>
+                )}
+              </div>
+            )}
+
+            {conditionalCandidates.length > 0 && (
+              <section
+                ref={conditionalRef}
+                aria-label="Требуется уточнение"
+                className="space-y-3 border-t border-slate-800 pt-4"
+              >
+                <div className="space-y-1">
+                  <h5 className="font-medium text-slate-100">
+                    Требуется уточнение ({conditionalCandidates.length})
+                  </h5>
+                  <p className="text-xs text-slate-400">
+                    Кандидаты с релевантным опытом, по которым часть обязательных условий проекта
+                    нуждается в дополнительной проверке до старта.
+                  </p>
+                </div>
+                <div className="grid items-start gap-4 lg:grid-cols-2">
+                  {conditionalCandidates.map((item) => (
+                    <ContractorCard
+                      key={item.contractor.id}
+                      token={token}
+                      item={item}
+                      project={project}
+                      selection={selection}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {riskSeparatedCandidates.length > 0 && (
+              <section
+                aria-label="Кандидаты с предупреждениями о риске"
+                className="space-y-3 border-t border-slate-800 pt-4"
+              >
+                <div className="space-y-1">
+                  <h5 className="font-medium text-slate-100">
+                    Исполнители с разрешённым предупреждением о риске (
+                    {riskSeparatedCandidates.length})
+                  </h5>
+                  <p className="text-xs text-slate-400">
+                    Выведены отдельно от основных рекомендаций без смешивания с чистой выборкой.
+                  </p>
+                </div>
+                <div className="grid items-start gap-4 lg:grid-cols-2">
+                  {riskSeparatedCandidates.map((item) => (
+                    <ContractorCard
+                      key={item.contractor.id}
+                      token={token}
+                      item={item}
+                      project={project}
+                      selection={selection}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
           </section>
+
           <section className="space-y-3 text-sm" aria-label="Этап 9. Предложение сотрудничества">
             <h4 className="font-medium">Этап 9. Предложение сотрудничества</h4>
             {selection.isSuccess && <p role="status">Предложения отправлены.</p>}
             {selection.selectedContractorIds.length > 0 ? (
-              <ProposalComposer selection={selection} project={project} />
+              <ProposalComposer
+                selection={selection}
+                project={project}
+                allCandidates={allCandidates}
+              />
             ) : (
               <p>Выберите до 10 подрядчиков для отправки предложения.</p>
             )}
@@ -370,7 +753,15 @@ function Project({ token, project }: { token: string; project: ProjectMatchingRe
               proposals={project.proposals}
             />
           </section>
-          <CustomerBridge token={token} sessionId={project.sessionId} />
+
+          <div ref={bridgeRef}>
+            <CustomerBridge
+              token={token}
+              sessionId={project.sessionId}
+              externalOpen={marketplaceOpen}
+              onExternalOpenChange={setMarketplaceOpen}
+            />
+          </div>
         </>
       )}
 

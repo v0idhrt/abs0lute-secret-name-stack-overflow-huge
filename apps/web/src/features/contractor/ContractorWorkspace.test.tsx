@@ -1,8 +1,11 @@
 import {
   type ContractorFullProfile,
+  type ContractorPortfolioCase,
   calculateSafeDealCommissionPreview,
   computeContractorReputation,
+  computeFlow06ReputationSnapshot,
   type ExecutorUser,
+  type OwnReputationDetailResponse,
   type UploadCaseSupportingDocumentRequest,
   type UpsertPortfolioCaseRequest,
 } from '@app/shared';
@@ -99,6 +102,131 @@ const profile: ContractorFullProfile = {
   },
   createdAt: '',
   updatedAt: '',
+};
+const reputationCase: ContractorPortfolioCase = {
+  id: 'case-reputation',
+  contractorId: profile.id,
+  title: 'Интеграция CRM',
+  projectKind: 'commercial',
+  nonCommercialSubtype: null,
+  origin: 'external',
+  clientName: null,
+  clientIndustry: 'Торговля',
+  businessFunction: 'Продажи',
+  businessProblem: 'Заявки терялись',
+  solutionType: 'CRM',
+  approach: 'system_integration',
+  usedAi: false,
+  solutionDescription: 'Настроили интеграцию CRM',
+  coreFunctionality: null,
+  servicesProvided: ['Разработка'],
+  technologies: ['React'],
+  contractorRole: 'Инженер',
+  contractorContribution: 'Настроил интеграцию',
+  periodLabel: '2025',
+  durationLabel: null,
+  resultDescription: 'Заявки перестали теряться',
+  costRub: null,
+  executionLegalEntityName: null,
+  executionLegalEntityInn: null,
+  executionLegalEntityRelationNote: null,
+  mediaLinks: [],
+  isNda: false,
+  publicDisclosureScope: {
+    hideClientName: false,
+    hideProjectCost: false,
+    hideArchitectureDetails: false,
+    allowedResultSummary: null,
+  },
+  verificationStatus: 'verified',
+  completionStatus: 'completed',
+  verifiedFacts: ['Настроена интеграция'],
+  managerReviewComment: null,
+  verifiedAt: '2026-01-01T00:00:00.000Z',
+  supportingDocuments: [],
+  safeDealBadge: null,
+  createdAt: '',
+  updatedAt: '',
+};
+const reputationSnapshot = computeFlow06ReputationSnapshot({
+  contractorId: profile.id,
+  verificationStatusLabel: 'Профиль подтверждён',
+  profileServices: profile.services,
+  profileSolutionTypes: profile.solutionTypes,
+  profileTechnologies: profile.technologies,
+  cases: [
+    {
+      id: reputationCase.id,
+      projectKind: 'commercial',
+      verificationStatus: 'verified',
+      completionStatus: 'completed',
+      verifiedFacts: ['Настроена интеграция'],
+      servicesProvided: ['Разработка'],
+      solutionType: 'CRM',
+      technologies: ['React'],
+      businessFunction: 'Продажи',
+      hasVerifiedSafeDealResult: false,
+      safeDealId: null,
+    },
+  ],
+  achievements: [],
+  obligations: [],
+  violations: [],
+  implementationResults: [],
+  isDemoSyntheticData: true,
+});
+const ownReputation: OwnReputationDetailResponse = {
+  snapshot: reputationSnapshot,
+  sources: [
+    {
+      indicatorKey: 'professional_experience',
+      indicatorLabel: 'Профессиональный опыт и кейсы',
+      formattedValue: '1 из 1',
+      sourceFlow: 'FLOW_01',
+      sourceEntities: [
+        {
+          entityType: 'case',
+          entityId: reputationCase.id,
+          title: reputationCase.title,
+          statusLabel: 'Подтверждённый опыт',
+        },
+      ],
+    },
+  ],
+  confirmedFacts: [
+    {
+      caseId: reputationCase.id,
+      caseTitle: reputationCase.title,
+      verificationStatus: 'Подтверждённый опыт',
+      completionStatus: 'completed',
+      facts: ['Настроена интеграция'],
+    },
+  ],
+  missingOrUncertainItems: ['Статус доступности не указан'],
+  activeRestrictions: [
+    {
+      id: 'violation-1',
+      dealId: 'deal-1',
+      obligationUnitId: null,
+      severity: 'blocking_restriction',
+      publicSummary: 'Нарушение SLA',
+      internalDetails: null,
+      blocksNewRecommendations: true,
+      blocksNewInvitations: true,
+      publiclyDisclosable: true,
+      decidedAt: '2026-02-01T00:00:00.000Z',
+      revokedAt: null,
+      version: 1,
+    },
+  ],
+  appealAndCorrectionPaths: [
+    {
+      scope: 'professional_experience',
+      label: 'Оспорить или уточнить профессиональный опыт',
+      targetSection: 'Портфолио и кейсы',
+      ruleNote: 'Изменения рассматривает менеджер верификации.',
+    },
+  ],
 };
 const spec = {
   title: 'Внедрение CRM',
@@ -443,6 +571,7 @@ describe('Кабинет исполнителя', () => {
     fill('Отрасль заказчика', 'Торговля');
     fill('Бизнес-проблема', 'Дублирование заявок');
     fill('Тип решения', 'CRM');
+    fill('Статус завершённости проекта', 'in_progress_confirmed_participation');
     fill('Описание решения', 'Новая CRM');
     fill('Оказанные услуги (через запятую)', 'Внедрение, Поддержка');
     fill('Технологии (через запятую)', 'React');
@@ -455,6 +584,7 @@ describe('Кабинет исполнителя', () => {
     expect(await received(save)).toMatchObject({
       projectKind: 'commercial',
       isNda: true,
+      completionStatus: 'in_progress_confirmed_participation',
       publicDisclosureScope: {
         hideClientName: true,
         hideProjectCost: true,
@@ -905,5 +1035,79 @@ describe('Кабинет исполнителя', () => {
     expect(calls.filter((call) => call.path === milestone).at(-1)?.body).toEqual({
       milestone: 'work_completed',
     });
+  });
+
+  it('сохраняет статус доступности, дату старта и бизнес-процессы исполнителя', async () => {
+    const availability = 'PATCH /contractor/me/availability';
+    const basic = 'PUT /contractor/me/basic';
+    const { received } = setup({
+      [me]: {
+        ...profile,
+        businessProcesses: [],
+        availability: { status: 'unspecified', availableFromDate: null, updatedAt: null },
+      },
+      [availability]: profile,
+      [basic]: profile,
+    });
+    click('Профиль и портфолио');
+    await screen.findByText('Доступность исполнителя');
+    fill('Статус доступности', 'available_from_date');
+    fill('Доступен с даты', '2027-01-15');
+    click('Сохранить статус доступности');
+    expect(await received(availability)).toEqual({
+      status: 'available_from_date',
+      availableFromDate: '2027-01-15',
+    });
+
+    fireEvent.click(screen.getByText(/Бизнес-процессы/));
+    fireEvent.click(screen.getByLabelText('Продажи и воронка лидов'));
+    click('Сохранить профиль');
+    expect(await received(basic)).toMatchObject({
+      businessProcesses: ['Продажи и воронка лидов'],
+    });
+  });
+
+  it('показывает экран 06.05 с X из Y, источниками, ограничениями и без числовых рейтингов', async () => {
+    setup({
+      [me]: {
+        ...profile,
+        cases: [reputationCase],
+        reputationSnapshot,
+        isDemoSyntheticData: true,
+        availability: { status: 'unspecified', availableFromDate: null, updatedAt: null },
+      },
+      'GET /contractor/me/reputation': ownReputation,
+    });
+    click('Профиль и портфолио');
+    await screen.findByText('Доступность исполнителя');
+    expect(
+      screen.getByText('История безопасных сделок на платформе пока отсутствует'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/\/5/)).toBeNull();
+    expect(screen.queryByText(/\/100/)).toBeNull();
+
+    click('Показать детализацию репутации и источников (Экран 06.05)');
+    const detail = await screen.findByRole('region', {
+      name: 'Детализация репутации и источников (Экран 06.05)',
+    });
+    expect(await within(detail).findByText('Профессиональный опыт и кейсы')).toBeInTheDocument();
+    expect(within(detail).getByText(/1 из 1/)).toBeInTheDocument();
+    expect(within(detail).getByText('Настроена интеграция')).toBeInTheDocument();
+    expect(within(detail).getByText(/Нарушение SLA/)).toBeInTheDocument();
+    expect(
+      within(detail).getByText(/Оспорить или уточнить профессиональный опыт/),
+    ).toBeInTheDocument();
+    expect(within(detail).getByText(/Дата пересчёта репутации/)).toBeInTheDocument();
+    const levels = screen.getByText(/Уровни подтверждения компетенций/);
+    expect(levels).toHaveTextContent('Заявлено в профиле');
+    expect(levels).toHaveTextContent('Подтверждено проверенным кейсом');
+    expect(levels).toHaveTextContent('Подкреплено проверенным результатом внедрения');
+    expect(within(detail).getByRole('link', { name: 'Интеграция CRM' })).toHaveAttribute(
+      'href',
+      '#portfolio-case-case-reputation',
+    );
+    expect(screen.getByText(/Демонстрационные синтетические данные/)).toBeInTheDocument();
+    expect(within(detail).queryByText(/\/5/)).toBeNull();
+    expect(within(detail).queryByText(/\/100/)).toBeNull();
   });
 });

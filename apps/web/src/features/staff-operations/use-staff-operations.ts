@@ -64,9 +64,16 @@ export function useDecideCase(token: string, contractorId: string, caseId: strin
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (data: FormData) => {
+      const verifiedFacts = text(data, 'verifiedFacts')
+        .split('\n')
+        .map((fact) => fact.trim())
+        .filter(Boolean);
+      const completionStatus = text(data, 'completionStatus');
       const json = ManagerDecideCaseRequestSchema.parse({
         decision: text(data, 'decision'),
         comment: text(data, 'comment'),
+        ...(verifiedFacts.length > 0 ? { verifiedFacts } : {}),
+        ...(completionStatus ? { completionStatus } : {}),
       });
       return readResponse<ContractorPortfolioCase>(
         await manager.cases[':contractorId'][':caseId'].decide.$post(
@@ -110,10 +117,15 @@ export function useCheckpoint(token: string, dealId: string) {
     mutationFn: async (data: FormData) => {
       const faultParty = text(data, 'faultParty');
       const resolutionOutcome = text(data, 'resolutionOutcome');
+      const violationId = text(data, 'violationId');
+      const violationSeverity = text(data, 'violationSeverity');
       const json = CuratorReviewDealCheckpointRequestSchema.parse({
         action: text(data, 'action'),
         ...(faultParty ? { faultParty } : {}),
         ...(resolutionOutcome ? { resolutionOutcome } : {}),
+        ...(violationId ? { violationId } : {}),
+        ...(violationSeverity ? { violationSeverity } : {}),
+        ...(data.has('publiclyDisclosable') ? { publiclyDisclosable: true } : {}),
         comment: text(data, 'comment'),
       });
       return readResponse<ProjectDeal>(

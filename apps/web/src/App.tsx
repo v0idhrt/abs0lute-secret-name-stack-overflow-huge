@@ -2,10 +2,13 @@ import { useState } from 'react';
 import { AuthPortal, useAuthSession } from '@/features/auth';
 import { ContractorWorkspace } from '@/features/contractor';
 import { CustomerBusinessWorkspace, CustomerGuestFlow } from '@/features/customer-onboarding';
+import { ExpertWorkspace } from '@/features/expert-workspace';
+import { ProfileWorkspace } from '@/features/profile';
+import { StandaloneContractorCatalogue } from '@/features/project-matching';
 import { CuratorWorkspace, ManagerWorkspace } from '@/features/staff-operations';
 import { SystemStatusCard } from '@/features/system-status';
 
-type GuestScreen = 'customer_onboarding' | 'direct_login' | 'executor_auth';
+type GuestScreen = 'customer_onboarding' | 'direct_login' | 'executor_auth' | 'guest_catalogue';
 
 export function App() {
   const { token, user, isLoading, logout } = useAuthSession();
@@ -63,13 +66,22 @@ export function App() {
           <ContractorWorkspace user={user} token={token} onLogout={handleLogout} />
         ) : user.role === 'manager' ? (
           <ManagerWorkspace user={user} token={token} onLogout={handleLogout} />
-        ) : (
+        ) : user.role === 'curator' ? (
           <CuratorWorkspace user={user} token={token} onLogout={handleLogout} />
+        ) : user.role === 'expert' ? (
+          <ExpertWorkspace user={user} token={token} onLogout={handleLogout} />
+        ) : (
+          <ProfileWorkspace user={user} onLogout={handleLogout} />
         )
       ) : guestScreen === 'customer_onboarding' ? (
         <CustomerGuestFlow
           onSwitchToDirectLogin={() => setGuestScreen('direct_login')}
           onSwitchToExecutor={() => setGuestScreen('executor_auth')}
+          onSwitchToCatalogue={() => setGuestScreen('guest_catalogue')}
+        />
+      ) : guestScreen === 'guest_catalogue' ? (
+        <StandaloneContractorCatalogue
+          onGuestInviteRedirect={() => setGuestScreen('customer_onboarding')}
         />
       ) : (
         <AuthPortal

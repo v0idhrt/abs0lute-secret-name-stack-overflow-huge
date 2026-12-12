@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import { type SolutionApproach, SolutionApproachSchema } from './diagnostic';
+import {
+  CaseCompletionStatusSchema,
+  ContractorAvailabilityInfoSchema,
+  ContractorViolationRecordSchema,
+  ObligationOutcomeRecordSchema,
+  ReputationSnapshotSchema,
+  VerifiedImplementationMetricPublicSchema,
+} from './reputation-matching';
 
 /**
  * Parameter 1: Organizational work format (independent of legal status, Section 6).
@@ -352,6 +360,7 @@ export const CaseVerificationStatusSchema = z.enum([
   'unverified',
   'pending_review',
   'needs_clarification',
+  'partially_verified',
   'verified',
   'rejected',
 ]);
@@ -362,6 +371,7 @@ export const CASE_VERIFICATION_STATUS_LABELS: Record<CaseVerificationStatus, str
   unverified: 'Без документальной проверки',
   pending_review: 'Документы на проверке у менеджера',
   needs_clarification: 'Требуются уточнения по документам',
+  partially_verified: 'Частично подтверждены отдельные факты',
   verified: 'Подтверждённый опыт',
   rejected: 'Документы отклонены',
 };
@@ -468,6 +478,8 @@ export const ContractorPortfolioCaseSchema = z.object({
   isNda: z.boolean(),
   publicDisclosureScope: CasePublicDisclosureScopeSchema,
   verificationStatus: CaseVerificationStatusSchema,
+  completionStatus: CaseCompletionStatusSchema.optional(),
+  verifiedFacts: z.array(z.string()).optional(),
   managerReviewComment: z.string().nullable(),
   verifiedAt: z.string().nullable(),
   supportingDocuments: z.array(CaseSupportingDocumentSchema),
@@ -722,6 +734,13 @@ export const ContractorFullProfileSchema = z.object({
   customDictionaryProposals: z.array(CustomDictionaryProposalSchema),
   professionalReputation: ProfessionalReputationSummarySchema,
   transactionalReputation: TransactionalReputationSummarySchema,
+  businessProcesses: z.array(z.string()).optional(),
+  availability: ContractorAvailabilityInfoSchema.optional(),
+  reputationSnapshot: ReputationSnapshotSchema.optional(),
+  obligations: z.array(ObligationOutcomeRecordSchema).optional(),
+  violations: z.array(ContractorViolationRecordSchema).optional(),
+  implementationResults: z.array(VerifiedImplementationMetricPublicSchema).optional(),
+  isDemoSyntheticData: z.boolean().optional(),
   settings: ContractorNotificationSettingsSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -740,6 +759,7 @@ export const UpdateContractorBasicProfileRequestSchema = z.object({
   solutionTypes: z.array(z.string().trim().min(1)).min(1),
   technologies: z.array(z.string().trim().min(1)).min(1),
   industries: z.array(z.string().trim().min(1)).min(1),
+  businessProcesses: z.array(z.string().trim().min(1)).optional(),
   teamSize: z.number().int().positive().nullable().optional(),
   city: z.string().trim().min(2).max(120),
   workFormat: ContractorWorkFormatSchema,
@@ -830,6 +850,7 @@ export const UpsertPortfolioCaseRequestSchema = z.object({
   mediaLinks: z.array(z.string().trim().min(1)).max(10).default([]),
   isNda: z.boolean().default(false),
   publicDisclosureScope: CasePublicDisclosureScopeSchema.optional(),
+  completionStatus: CaseCompletionStatusSchema.optional(),
   submitForVerification: z.boolean().default(false),
 });
 export type UpsertPortfolioCaseRequest = z.infer<typeof UpsertPortfolioCaseRequestSchema>;
@@ -898,8 +919,10 @@ export const ManagerDecideContractorRequestSchema = z.object({
 export type ManagerDecideContractorRequest = z.infer<typeof ManagerDecideContractorRequestSchema>;
 
 export const ManagerDecideCaseRequestSchema = z.object({
-  decision: z.enum(['verified', 'needs_clarification', 'rejected']),
+  decision: z.enum(['verified', 'partially_verified', 'needs_clarification', 'rejected']),
   comment: z.string().trim().min(2).max(2000),
+  verifiedFacts: z.array(z.string().trim().min(1)).optional(),
+  completionStatus: CaseCompletionStatusSchema.optional(),
 });
 export type ManagerDecideCaseRequest = z.infer<typeof ManagerDecideCaseRequestSchema>;
 

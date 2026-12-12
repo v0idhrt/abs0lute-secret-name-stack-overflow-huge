@@ -1,7 +1,10 @@
 import {
   DESIRED_TIMELINE_LABELS,
   type DiagnosticFinalResult,
+  type DiagnosticRagRetrieval,
   type DiagnosticSession,
+  type ExpertRequest,
+  isExpertVerificationBadgeActive,
   SOLUTION_APPROACH_LABELS,
 } from '@app/shared';
 import { CustomerNoteEditor, ExpertReviewSection } from './DiagnosticPipeline';
@@ -15,10 +18,31 @@ interface Props {
   result: DiagnosticFinalResult;
   review: DiagnosticSession['expertReview'];
   approval: ReturnType<typeof useDiagnosticApproval>;
+  ragCoverage?: DiagnosticRagRetrieval['coverage'];
+  activeExpertRequest?: ExpertRequest | null;
+  onOpenExpertSupport?: () => void;
 }
 
-export function DiagnosticStage7TechnicalSpec({ result, review, approval }: Props) {
+export function DiagnosticStage7TechnicalSpec({
+  result,
+  review,
+  approval,
+  ragCoverage,
+  activeExpertRequest,
+  onOpenExpertSupport,
+}: Props) {
   const spec = result.technicalSpec;
+  const expertBadgeActive = isExpertVerificationBadgeActive(spec);
+  const expertBadgeStale = Boolean(
+    spec &&
+      typeof spec.expertVerifiedTzVersion === 'number' &&
+      spec.expertVerifiedTzVersion !== spec.version,
+  );
+  const legacyExpertApproved =
+    !expertBadgeActive &&
+    !expertBadgeStale &&
+    review?.status === 'approved_by_expert' &&
+    spec?.expertVerifiedTzVersion === undefined;
   const details = <DiagnosticResultCard result={result} reviewStatus={review?.status} />;
   return (
     <section
@@ -32,9 +56,31 @@ export function DiagnosticStage7TechnicalSpec({ result, review, approval }: Prop
       </p>
       {spec ? (
         <article className="space-y-4 rounded border border-slate-700 p-4">
-          <span className="inline-block rounded border border-slate-600 px-2 py-1 text-xs">
-            Версия ТЗ v{spec.version}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-block rounded border border-slate-600 px-2 py-1 text-xs">
+              Версия ТЗ v{spec.version}
+            </span>
+            {expertBadgeActive && (
+              <span className="inline-block rounded border border-emerald-600 bg-emerald-950/50 px-2 py-1 text-xs font-medium text-emerald-200">
+                Проверено экспертом (v{spec.expertVerifiedTzVersion}
+                {spec.expertVerifiedByName ? ` · ${spec.expertVerifiedByName}` : ''})
+              </span>
+            )}
+            {legacyExpertApproved && (
+              <span className="inline-block rounded border border-emerald-600 bg-emerald-950/50 px-2 py-1 text-xs font-medium text-emerald-200">
+                Проверено экспертом{review?.expertName ? ` · ${review.expertName}` : ''}
+              </span>
+            )}
+          </div>
+          {expertBadgeStale && (
+            <p
+              role="status"
+              className="rounded border border-amber-700/70 bg-amber-950/40 px-3 py-2 text-xs text-amber-100"
+            >
+              ТЗ изменено после проверки экспертом (проверялась v{spec.expertVerifiedTzVersion},
+              текущая v{spec.version}) — отметка не действует до повторной проверки
+            </p>
+          )}
           <h5 className="font-semibold">{spec.title}</h5>
           <p className="whitespace-pre-wrap">{spec.executiveSummary}</p>
           {spec.sections.map((section) => (
@@ -76,7 +122,14 @@ export function DiagnosticStage7TechnicalSpec({ result, review, approval }: Prop
           {details}
         </details>
       )}
-      <ExpertReviewSection review={review} approval={approval} isConfirming={approval.isPending} />
+      <ExpertReviewSection
+        review={review}
+        approval={approval}
+        isConfirming={approval.isPending}
+        ragCoverage={ragCoverage}
+        activeExpertRequest={activeExpertRequest}
+        onOpenExpertSupport={onOpenExpertSupport}
+      />
     </section>
   );
 }

@@ -23,6 +23,7 @@ import {
   loginCurator,
   loginCustomer,
   loginExecutor,
+  loginExpert,
   loginManager,
   registerCustomer,
   registerExecutor,
@@ -432,6 +433,14 @@ export const authRoutes = new OpenAPIHono({
       summary: 'Log in as a safe deal curator',
     }),
     async (c) => c.json(await loginCurator(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      ...loginExecutorRoute,
+      path: '/login/expert',
+      summary: 'Log in as an Association domain expert',
+    }),
+    async (c) => c.json(await loginExpert(c.req.valid('json')), 200),
   )
   .openapi(meRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));

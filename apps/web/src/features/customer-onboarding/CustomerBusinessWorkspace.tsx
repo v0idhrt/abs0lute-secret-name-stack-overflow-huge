@@ -22,7 +22,13 @@ import {
   type VerifiableScalarFieldName,
 } from '@app/shared';
 import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from 'react';
-import { DiagnosticWorkspacePanel } from '@/features/diagnostic';
+import { DiagnosticWorkspacePanel, useDiagnosticSessions } from '@/features/diagnostic';
+import {
+  clearPendingContractorInvite,
+  getPendingContractorInvite,
+  type PendingContractorInvite,
+  StandaloneContractorCatalogue,
+} from '@/features/project-matching';
 import { Stage3BusinessContext, Stage4InitialAnalysis } from './CustomerAnalysisStages';
 import {
   downloadBusinessDocument,
@@ -1509,11 +1515,24 @@ function WorkspaceProfileView({
   );
 }
 
+type CustomerCabinetSection = 'projects' | 'catalogue';
+
 export function CustomerBusinessWorkspace({
   user,
   token,
   onLogout,
 }: CustomerBusinessWorkspaceProps) {
+  const [cabinetSection, setCabinetSection] = useState<CustomerCabinetSection>('projects');
+  const [pendingInvite, setPendingInvite] = useState<PendingContractorInvite | null>(() =>
+    getPendingContractorInvite(),
+  );
+  const [autoOpenInviteContractorId, setAutoOpenInviteContractorId] = useState<string | null>(null);
+
+  const pendingSessionsQuery = useDiagnosticSessions(pendingInvite ? token : null);
+  const hasApprovedProject = (pendingSessionsQuery.data?.sessions ?? []).some(
+    (session) => session.status === 'completed',
+  );
+
   const {
     workspaceQuery,
     completeOnboardingMutation,
@@ -1599,36 +1618,133 @@ export function CustomerBusinessWorkspace({
     );
   }
 
+  const handleOpenCatalogue = (inviteContractorId: string | null = null) => {
+    setAutoOpenInviteContractorId(inviteContractorId);
+    setCabinetSection('catalogue');
+  };
+
+  const handleBackToProjects = () => {
+    setAutoOpenInviteContractorId(null);
+    setPendingInvite(getPendingContractorInvite());
+    setCabinetSection('projects');
+  };
+
+  const cabinetNav = (
+    <div className="space-y-3">
+      <nav aria-label="Разделы кабинета заказчика" className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={cabinetSection === 'projects'}
+          onClick={handleBackToProjects}
+          className={
+            cabinetSection === 'projects'
+              ? 'rounded-md border border-slate-400 bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100'
+              : 'rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800'
+          }
+        >
+          Мои проекты и диагностика
+        </button>
+        <button
+          type="button"
+          aria-pressed={cabinetSection === 'catalogue'}
+          onClick={() => handleOpenCatalogue(null)}
+          className={
+            cabinetSection === 'catalogue'
+              ? 'rounded-md border border-slate-400 bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100'
+              : 'rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800'
+          }
+        >
+          Подрядчики (общий каталог)
+        </button>
+      </nav>
+
+      {pendingInvite && cabinetSection === 'projects' && (
+        <div
+          role="status"
+          aria-label="Отложенное приглашение подрядчика"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+        >
+          <span>
+            {hasApprovedProject
+              ? `Вы хотели пригласить «${pendingInvite.contractorName}» — перейти к отправке приглашения`
+              : `Вы хотели пригласить «${pendingInvite.contractorName}» — завершите диагностику и утвердите ТЗ, чтобы отправить приглашение`}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {hasApprovedProject && (
+              <button
+                type="button"
+                onClick={() => handleOpenCatalogue(pendingInvite.contractorId)}
+                className="rounded border border-slate-500 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-100 hover:bg-slate-700"
+              >
+                Перейти к отправке приглашения
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingContractorInvite();
+                setPendingInvite(null);
+              }}
+              className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-slate-100"
+            >
+              Скрыть
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  if (cabinetSection === 'catalogue') {
+    return (
+      <div className="space-y-5">
+        {cabinetNav}
+        <StandaloneContractorCatalogue
+          token={token}
+          initialInviteContractorId={autoOpenInviteContractorId}
+          onNavigateToCreateProject={handleBackToProjects}
+          onPendingInviteChange={(nextInvite) => setPendingInvite(nextInvite)}
+        />
+      </div>
+    );
+  }
+
   if (!workspace || workspace.profile === null) {
     return (
-      <EmptyProfileSetupCard
-        user={user}
-        onLogout={onLogout}
-        isSubmitting={completeOnboardingMutation.isPending}
-        errorMessage={
-          completeOnboardingMutation.isError
-            ? toErrorMessage(completeOnboardingMutation.error)
-            : null
-        }
-        onComplete={async (input) => {
-          await completeOnboardingMutation.mutateAsync(input);
-        }}
-      />
+      <div className="space-y-5">
+        {cabinetNav}
+        <EmptyProfileSetupCard
+          user={user}
+          onLogout={onLogout}
+          isSubmitting={completeOnboardingMutation.isPending}
+          errorMessage={
+            completeOnboardingMutation.isError
+              ? toErrorMessage(completeOnboardingMutation.error)
+              : null
+          }
+          onComplete={async (input) => {
+            await completeOnboardingMutation.mutateAsync(input);
+          }}
+        />
+      </div>
     );
   }
 
   return (
-    <WorkspaceProfileView
-      user={user}
-      token={token}
-      profile={workspace.profile}
-      memberPosition={workspace.member?.position ?? null}
-      systems={workspace.systems}
-      documents={workspace.documents ?? []}
-      requests={workspace.requests}
-      pipeline={pipeline}
-      initialDocumentError={autoUploadError}
-      onLogout={onLogout}
-    />
+    <div className="space-y-5">
+      {cabinetNav}
+      <WorkspaceProfileView
+        user={user}
+        token={token}
+        profile={workspace.profile}
+        memberPosition={workspace.member?.position ?? null}
+        systems={workspace.systems}
+        documents={workspace.documents ?? []}
+        requests={workspace.requests}
+        pipeline={pipeline}
+        initialDocumentError={autoUploadError}
+        onLogout={onLogout}
+      />
+    </div>
   );
 }

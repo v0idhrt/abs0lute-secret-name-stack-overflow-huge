@@ -11,12 +11,16 @@ import {
   type DiagnosticSession,
   type DiagnosticSessionStatus,
   type DiagnosticSessionSummary,
+  EXPERT_REQUEST_STATUS_LABELS,
+  type ExpertRequestOriginStage,
+  type ExpertReturnFlowStage,
   type RequestType,
   SOLUTION_APPROACH_LABELS,
   type SubmitDiagnosticAnswerRequest,
 } from '@app/shared';
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react';
 import { formatFileSize } from '@/features/customer-onboarding';
+import { CustomerExpertSupportSection, useProjectExpertRequests } from '@/features/expert-support';
 import { ProjectMatchingWorkspace } from '@/features/project-matching';
 import { MixedPains, RagPrecedents } from './DiagnosticPipeline';
 import { DiagnosticQuestionInput } from './DiagnosticQuestionInput';
@@ -86,61 +90,140 @@ function ActiveSessionView({
   onSubmitAnswer,
 }: ActiveSessionViewProps) {
   const approval = useDiagnosticApproval(token, session);
+  const expertRequestsQuery = useProjectExpertRequests(token, session.id);
+  const [expertOriginStage, setExpertOriginStage] = useState<ExpertRequestOriginStage | null>(null);
   const sufficiencyPercent = Math.round(session.sufficiencyScore * 100);
   const approved = session.result?.technicalSpec?.approvedAt;
+  const activeExpertRequest = expertRequestsQuery.data?.activeRequest ?? null;
+  const showExpertSupport = expertOriginStage !== null;
+  const showMatchingTab = approval.showMatching && !showExpertSupport;
+
+  const projectTitle =
+    session.result?.technicalSpec?.title ??
+    session.problemProposal?.problemTitle ??
+    session.rawQuery.slice(0, 120);
+  const industry = session.classification.industry || profile.industry.value || 'Не указана';
+
+  const openExpertSupport = (originStage: ExpertRequestOriginStage) => {
+    setExpertOriginStage(originStage);
+  };
+
+  const handleReturnToMainFlow = (returnStage: ExpertReturnFlowStage) => {
+    setExpertOriginStage(null);
+    if (returnStage === 'technical_spec_review') {
+      approval.setViewSpec(true);
+    } else if (returnStage === 'contractor_matching') {
+      approval.setViewSpec(false);
+    }
+  };
+
+  const expertTabLabel =
+    activeExpertRequest && activeExpertRequest.status !== 'DRAFT'
+      ? `Экспертное сопровождение (${EXPERT_REQUEST_STATUS_LABELS[activeExpertRequest.status]})`
+      : 'Экспертное сопровождение';
 
   return (
     <div className="space-y-4">
-      {session.status === 'awaiting_confirmation' && session.problemProposal && (
-        <DiagnosticStage6Confirmation
+      {session.status === 'completed' && session.result && (
+        <nav aria-label="Разделы проекта" className="flex flex-wrap gap-2 text-sm">
+          {approved && (
+            <button
+              type="button"
+              className="rounded border border-slate-600 px-3 py-2 aria-pressed:bg-slate-700"
+              disabled={approval.isPending}
+              aria-pressed={showMatchingTab}
+              onClick={() => {
+                setExpertOriginStage(null);
+                approval.setViewSpec(false);
+              }}
+            >
+              Этапы 8–9. Подбор подрядчиков и предложения
+            </button>
+          )}
+          <button
+            type="button"
+            className="rounded border border-slate-600 px-3 py-2 aria-pressed:bg-slate-700"
+            aria-pressed={!showMatchingTab && !showExpertSupport}
+            onClick={() => {
+              setExpertOriginStage(null);
+              approval.setViewSpec(true);
+            }}
+          >
+            {approved ? 'Этап 7. Утверждённое ТЗ' : 'Этап 7. Техническое задание'}
+          </button>
+          <button
+            type="button"
+            className="rounded border border-slate-600 px-3 py-2 aria-pressed:bg-slate-700"
+            aria-pressed={showExpertSupport}
+            onClick={() => openExpertSupport('project_page')}
+          >
+            {expertTabLabel}
+          </button>
+        </nav>
+      )}
+
+      {showExpertSupport && expertOriginStage && (
+        <CustomerExpertSupportSection
           token={token}
-          session={session}
-          proposal={session.problemProposal}
-          profile={profile}
-          systems={systems}
-          approval={approval}
+          sessionId={session.id}
+          businessRequestId={session.businessRequestId}
+          projectTitle={projectTitle}
+          companyName={profile.companyName}
+          industry={industry}
+          originStage={expertOriginStage}
+          documents={documents}
+          onReturnToMainFlow={handleReturnToMainFlow}
+          onContinueIndependently={() => setExpertOriginStage(null)}
         />
       )}
+
+      {!showExpertSupport &&
+        session.status === 'awaiting_confirmation' &&
+        session.problemProposal && (
+          <DiagnosticStage6Confirmation
+            token={token}
+            session={session}
+            proposal={session.problemProposal}
+            profile={profile}
+            systems={systems}
+            approval={approval}
+            activeExpertRequest={activeExpertRequest}
+            onOpenExpertSupport={() => openExpertSupport('diagnostic')}
+          />
+        )}
       {session.status === 'completed' && session.result && (
         <>
           {approved && (
-            <nav aria-label="Разделы проекта" className="flex flex-wrap gap-2 text-sm">
-              <button
-                type="button"
-                className="rounded border border-slate-600 px-3 py-2 aria-pressed:bg-slate-700"
-                disabled={approval.isPending}
-                aria-pressed={approval.showMatching}
-                onClick={() => approval.setViewSpec(false)}
-              >
-                Этапы 8–9. Подбор подрядчиков и предложения
-              </button>
-              <button
-                type="button"
-                className="rounded border border-slate-600 px-3 py-2 aria-pressed:bg-slate-700"
-                aria-pressed={!approval.showMatching}
-                onClick={() => approval.setViewSpec(true)}
-              >
-                Этап 7. Утверждённое ТЗ
-              </button>
-            </nav>
-          )}
-          {approved && (
-            <div hidden={!approval.showMatching}>
+            <div hidden={!showMatchingTab}>
               <ProjectMatchingWorkspace token={token} sessionId={session.id} />
             </div>
           )}
-          {!approval.showMatching && (
+          {!showMatchingTab && !showExpertSupport && (
             <DiagnosticStage7TechnicalSpec
               result={session.result}
               review={session.expertReview}
               approval={approval}
+              ragCoverage={session.ragRetrieval?.coverage}
+              activeExpertRequest={activeExpertRequest}
+              onOpenExpertSupport={() => openExpertSupport('technical_spec')}
             />
           )}
         </>
       )}
-      {session.status === 'questioning' && (
+      {!showExpertSupport && session.status === 'questioning' && (
         <>
-          <h4 className="font-medium">Этап 5. Интеллектуальная диагностика</h4>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-medium">Этап 5. Интеллектуальная диагностика</h4>
+            <button
+              type="button"
+              onClick={() => openExpertSupport('diagnostic')}
+              className="rounded border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
+            >
+              {activeExpertRequest && activeExpertRequest.status !== 'DRAFT'
+                ? `Экспертное сопровождение (FLOW 07 · ${EXPERT_REQUEST_STATUS_LABELS[activeExpertRequest.status]})`
+                : 'Экспертное сопровождение (FLOW 07)'}
+            </button>
+          </div>
           <div className="space-y-3 rounded-md border border-slate-800 bg-slate-950/60 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -378,8 +461,13 @@ function ActiveSessionView({
           </div>
         </>
       )}
-      {!approval.showMatching && session.ragRetrieval && (
-        <RagPrecedents retrieval={session.ragRetrieval} />
+      {!showMatchingTab && !showExpertSupport && session.ragRetrieval && (
+        <RagPrecedents
+          retrieval={session.ragRetrieval}
+          onOpenExpertSupport={() =>
+            openExpertSupport(session.status === 'completed' ? 'technical_spec' : 'diagnostic')
+          }
+        />
       )}
 
       {/* Collapsible Turn History */}

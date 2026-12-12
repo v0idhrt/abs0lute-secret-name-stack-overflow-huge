@@ -1,5 +1,6 @@
 import {
   type ContractorFullProfile,
+  type ContractorPortfolioCase,
   type CuratorUser,
   type CuratorWorkspaceResponse,
   computeContractorReputation,
@@ -301,6 +302,96 @@ describe('Кабинет менеджера верификации', () => {
     fireEvent.click(screen.getByText('Все'));
     expect(await screen.findByText('Кейс выполнен через субподряд.')).toBeInTheDocument();
   });
+
+  it('частично подтверждает кейс с фактами и незавершённым участием', async () => {
+    const existingCase = contractor.cases.find((item) => item.id === 'case-1');
+    if (!existingCase) throw new Error('Тестовый кейс не найден');
+    let caseState: ContractorPortfolioCase = { ...existingCase };
+    const decisions: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && url.endsWith('/contractor/manager/applications')) {
+        return Response.json({
+          ...queue,
+          items: [
+            {
+              ...queue.items[0],
+              contractor: { ...contractor, cases: [caseState] },
+            },
+          ],
+        });
+      }
+      if (method === 'POST' && url.endsWith('/cases/contractor-1/case-1/decide')) {
+        const body = JSON.parse(String(init?.body)) as {
+          verifiedFacts?: string[];
+          completionStatus?: ContractorPortfolioCase['completionStatus'];
+        };
+        decisions.push(body);
+        caseState = {
+          ...caseState,
+          verificationStatus: 'partially_verified',
+          verifiedFacts: body.verifiedFacts,
+          completionStatus: body.completionStatus,
+        };
+        return Response.json(caseState);
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderManager();
+    const form = await screen.findByRole('form', {
+      name: 'Решение по кейсу «Интеграция CRM»',
+    });
+    fireEvent.change(within(form).getByLabelText(/Комментарий менеджера/), {
+      target: { value: 'Подтверждены отдельные факты' },
+    });
+    fireEvent.change(within(form).getByLabelText(/Подтверждённые факты/), {
+      target: { value: 'Договор подписан\nАкт приёмки есть' },
+    });
+    fireEvent.change(within(form).getByLabelText('Статус завершённости проекта'), {
+      target: { value: 'in_progress_confirmed_participation' },
+    });
+    fireEvent.click(within(form).getByText('Частично подтвердить факты'));
+    await waitFor(() =>
+      expect(decisions).toEqual([
+        {
+          decision: 'partially_verified',
+          comment: 'Подтверждены отдельные факты',
+          verifiedFacts: ['Договор подписан', 'Акт приёмки есть'],
+          completionStatus: 'in_progress_confirmed_participation',
+        },
+      ]),
+    );
+    const card = await screen.findByRole('region', { name: 'Кейс «Интеграция CRM»' });
+    expect(await within(card).findByText('Договор подписан')).toBeInTheDocument();
+    expect(within(card).getByText('Акт приёмки есть')).toBeInTheDocument();
+    expect(within(card).getByText('Подтверждённые факты')).toBeInTheDocument();
+  });
+
+  it('переключается на вкладку экспертного сопровождения FLOW 07', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && url.endsWith('/contractor/manager/applications')) {
+        return Response.json(queue);
+      }
+      if (method === 'GET' && url.endsWith('/expert/queue')) {
+        return Response.json({ items: [], experts: [] });
+      }
+      if (method === 'GET' && url.endsWith('/expert/profiles')) {
+        return Response.json([]);
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderManager();
+    expect((await screen.findAllByText('ООО Ромашка')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Экспертное сопровождение (FLOW 07)' }));
+    expect(await screen.findByLabelText('Экспертное сопровождение Ассоциации')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Основная очередь' }));
+    expect((await screen.findAllByText('ООО Ромашка')).length).toBeGreaterThan(0);
+  });
 });
 
 const dealSessionId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
@@ -567,5 +658,84 @@ describe('Кабинет куратора безопасных сделок', ()
         comment: 'Артефакты сопоставимы, метрика подтверждена',
       }),
     );
+  });
+
+  it('фиксирует и отменяет подтверждённое нарушение исполнителя', async () => {
+    const checkpoints: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && url.endsWith('/deals/curator/queue')) {
+        return Response.json(curatorQueue);
+      }
+      if (method === 'POST' && url.endsWith('/curator/deals/deal-1/checkpoint')) {
+        checkpoints.push(JSON.parse(String(init?.body)));
+        return Response.json(deal);
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderCurator();
+    const violationForm = await screen.findByRole('form', {
+      name: 'Фиксация подтверждённого нарушения',
+    });
+    fireEvent.change(within(violationForm).getByLabelText('Степень нарушения'), {
+      target: { value: 'blocking_restriction' },
+    });
+    fireEvent.click(
+      within(violationForm).getByLabelText('Публично раскрывать предупреждение о нарушении'),
+    );
+    fireEvent.change(within(violationForm).getByLabelText(/Основание и комментарий/), {
+      target: { value: 'Систематические просрочки' },
+    });
+    fireEvent.click(within(violationForm).getByText('Зафиксировать нарушение'));
+    await waitFor(() =>
+      expect(checkpoints).toContainEqual({
+        action: 'record_violation',
+        violationSeverity: 'blocking_restriction',
+        publiclyDisclosable: true,
+        comment: 'Систематические просрочки',
+      }),
+    );
+
+    const revokeForm = screen.getByRole('form', { name: 'Отмена решения о нарушении' });
+    fireEvent.change(within(revokeForm).getByLabelText('Идентификатор нарушения'), {
+      target: { value: 'violation-1' },
+    });
+    fireEvent.change(within(revokeForm).getByLabelText(/Причина отмены/), {
+      target: { value: 'Нарушение зафиксировано ошибочно' },
+    });
+    fireEvent.click(within(revokeForm).getByText('Отменить решение о нарушении'));
+    await waitFor(() =>
+      expect(checkpoints).toContainEqual({
+        action: 'revoke_violation',
+        violationId: 'violation-1',
+        comment: 'Нарушение зафиксировано ошибочно',
+      }),
+    );
+  });
+
+  it('переключается на вкладку экспертного сопровождения FLOW 07', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && url.endsWith('/deals/curator/queue')) {
+        return Response.json(curatorQueue);
+      }
+      if (method === 'GET' && url.endsWith('/expert/queue')) {
+        return Response.json({ items: [], experts: [] });
+      }
+      if (method === 'GET' && url.endsWith('/expert/profiles')) {
+        return Response.json([]);
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    renderCurator();
+    expect(await screen.findByText('Куратор безопасных сделок')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Экспертное сопровождение (FLOW 07)' }));
+    expect(await screen.findByLabelText('Экспертное сопровождение Ассоциации')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Основная очередь' }));
+    expect(await screen.findByText('Куратор безопасных сделок')).toBeInTheDocument();
   });
 });

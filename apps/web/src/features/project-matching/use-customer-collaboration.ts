@@ -1,6 +1,8 @@
 import type {
+  CatalogueSortBy,
   CollaborationProposal,
-  ContractorCatalogueQuery,
+  ContractorAvailabilityStatus,
+  ContractorOrganizationFormat,
   ContractorWorkFormat,
   CustomerProjectMarketplaceState,
   CustomerReviewCommercialProposalRequest,
@@ -32,6 +34,7 @@ import {
   collaborationKey,
   dealsKey,
   marketplaceKey,
+  optionalAuth,
   projectKey,
   readOptional,
   readResponse,
@@ -43,37 +46,91 @@ const collaborationApi = apiClient.api.v1.collaboration;
 
 export interface ContractorCatalogueFilters {
   q: string;
-  industry: string;
-  service: string;
-  solutionType: string;
-  technology: string;
+  services: string[];
+  solutionTypes: string[];
+  technologies: string[];
+  industries: string[];
+  businessProcesses: string[];
+  organizationFormats: ContractorOrganizationFormat[];
+  availabilityStatuses: ContractorAvailabilityStatus[];
+  city: string;
   workFormat: ContractorWorkFormat | '';
+  projectBudgetRub: string;
+  hasVerifiedCases: boolean;
+  hasSafeDeals: boolean;
+  hasVerifiedMetrics: boolean;
+  sortBy: CatalogueSortBy | '';
+  page: number;
+  pageSize: number;
 }
 
 export const EMPTY_CATALOGUE_FILTERS: ContractorCatalogueFilters = {
   q: '',
-  industry: '',
-  service: '',
-  solutionType: '',
-  technology: '',
+  services: [],
+  solutionTypes: [],
+  technologies: [],
+  industries: [],
+  businessProcesses: [],
+  organizationFormats: [],
+  availabilityStatuses: [],
+  city: '',
   workFormat: '',
+  projectBudgetRub: '',
+  hasVerifiedCases: false,
+  hasSafeDeals: false,
+  hasVerifiedMetrics: false,
+  sortBy: '',
+  page: 1,
+  pageSize: 12,
 };
 
-const catalogueKey = (token: string, sessionId: string, filters: ContractorCatalogueFilters) =>
-  [...projectKey(token, sessionId), 'catalogue', filters] as const;
+const catalogueKey = (
+  token: string | null | undefined,
+  sessionId: string | null | undefined,
+  filters: ContractorCatalogueFilters,
+  rotationSeed: string,
+) =>
+  ['contractor-catalogue', token ?? 'guest', sessionId ?? 'none', rotationSeed, filters] as const;
 
 function buildCatalogueQuery(
-  sessionId: string,
+  sessionId: string | null | undefined,
   filters: ContractorCatalogueFilters,
-): ContractorCatalogueQuery {
+  rotationSeed: string,
+) {
+  const trimmedQ = filters.q.trim();
+  const effectiveSortBy: CatalogueSortBy =
+    filters.sortBy || (trimmedQ ? 'relevance' : 'neutral_rotation');
+  const parsedBudget =
+    filters.projectBudgetRub.trim().length > 0 && Number.isFinite(Number(filters.projectBudgetRub))
+      ? Math.max(0, Math.trunc(Number(filters.projectBudgetRub)))
+      : null;
+
   return {
-    sessionId,
-    ...(filters.q.trim() ? { q: filters.q.trim() } : {}),
-    ...(filters.industry.trim() ? { industry: filters.industry.trim() } : {}),
-    ...(filters.service.trim() ? { service: filters.service.trim() } : {}),
-    ...(filters.solutionType.trim() ? { solutionType: filters.solutionType.trim() } : {}),
-    ...(filters.technology.trim() ? { technology: filters.technology.trim() } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(trimmedQ ? { q: trimmedQ } : {}),
+    ...(filters.services.length > 0 ? { services: filters.services.join(',') } : {}),
+    ...(filters.solutionTypes.length > 0 ? { solutionTypes: filters.solutionTypes.join(',') } : {}),
+    ...(filters.technologies.length > 0 ? { technologies: filters.technologies.join(',') } : {}),
+    ...(filters.industries.length > 0 ? { industries: filters.industries.join(',') } : {}),
+    ...(filters.businessProcesses.length > 0
+      ? { businessProcesses: filters.businessProcesses.join(',') }
+      : {}),
+    ...(filters.organizationFormats.length > 0
+      ? { organizationFormats: filters.organizationFormats.join(',') }
+      : {}),
+    ...(filters.availabilityStatuses.length > 0
+      ? { availabilityStatuses: filters.availabilityStatuses.join(',') }
+      : {}),
+    ...(filters.city.trim() ? { city: filters.city.trim() } : {}),
     ...(filters.workFormat ? { workFormat: filters.workFormat } : {}),
+    ...(parsedBudget !== null ? { projectBudgetRub: String(parsedBudget) } : {}),
+    ...(filters.hasVerifiedCases ? { hasVerifiedCases: 'true' as const } : {}),
+    ...(filters.hasSafeDeals ? { hasSafeDeals: 'true' as const } : {}),
+    ...(filters.hasVerifiedMetrics ? { hasVerifiedMetrics: 'true' as const } : {}),
+    sortBy: effectiveSortBy,
+    rotationSeed,
+    page: String(filters.page),
+    pageSize: String(filters.pageSize),
   };
 }
 
@@ -110,18 +167,19 @@ export function useProjectCollaborationOverview(token: string, sessionId: string
 }
 
 export function useContractorCatalogue(
-  token: string,
-  sessionId: string,
+  token: string | null | undefined,
+  sessionId: string | null | undefined,
   filters: ContractorCatalogueFilters,
+  rotationSeed: string,
   enabled = true,
 ) {
   return useQuery({
-    queryKey: catalogueKey(token, sessionId, filters),
+    queryKey: catalogueKey(token, sessionId, filters, rotationSeed),
     queryFn: async () =>
       readResponse<ListContractorCatalogueResponse>(
         await matching.contractors.$get(
-          { query: buildCatalogueQuery(sessionId, filters) },
-          auth(token),
+          { query: buildCatalogueQuery(sessionId, filters, rotationSeed) },
+          optionalAuth(token),
         ),
       ),
     enabled,

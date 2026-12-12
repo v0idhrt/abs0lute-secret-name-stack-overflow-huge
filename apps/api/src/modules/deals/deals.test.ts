@@ -182,6 +182,7 @@ async function createDealViaApi(
     agreedCostRub?: number;
     agreedTimelineDays?: number;
     observationWindowDays?: number;
+    obligationUnitId?: string;
   },
 ) {
   const res = await requestJson(app, '/api/v1/deals', {
@@ -196,10 +197,57 @@ async function createDealViaApi(
       expectedResultSummary:
         'Автоматизировать обработку первичных документов и сократить ручной ввод.',
       observationWindowDays: input.observationWindowDays ?? 30,
+      ...(input.obligationUnitId ? { obligationUnitId: input.obligationUnitId } : {}),
     },
   });
   expect(res.status).toBe(201);
   return ProjectDealSchema.parse(await res.json());
+}
+
+async function driveSafeDealToAcceptance(
+  app: TestApp,
+  customerToken: string,
+  executorToken: string,
+  sessionId: string,
+  input: {
+    agreedCostRub?: number;
+    agreedTimelineDays?: number;
+    obligationUnitId?: string;
+  } = {},
+) {
+  const deal = await createDealViaApi(app, customerToken, sessionId, {
+    format: 'safe_deal',
+    ...input,
+  });
+  for (const token of [customerToken, executorToken]) {
+    const confirm = await requestJson(app, `/api/v1/deals/${deal.id}/confirm-terms`, {
+      method: 'POST',
+      token,
+      body: { action: 'confirm' },
+    });
+    expect(confirm.status).toBe(200);
+  }
+  for (const [path, token] of [
+    ['reserve-payment', customerToken],
+    ['deliver', executorToken],
+  ] as const) {
+    const response = await requestJson(app, `/api/v1/deals/${deal.id}/${path}`, {
+      method: 'POST',
+      token,
+      body:
+        path === 'reserve-payment'
+          ? { paymentReferenceHint: 'escrow-demo' }
+          : { deliverySummaryNote: 'Результат передан заказчику.' },
+    });
+    expect(response.status).toBe(200);
+  }
+  const accept = await requestJson(app, `/api/v1/deals/${deal.id}/review-delivery`, {
+    method: 'POST',
+    token: customerToken,
+    body: { decision: 'accept', launchedInProduction: true },
+  });
+  expect(accept.status).toBe(200);
+  return ProjectDealSchema.parse(await accept.json());
 }
 
 describe('deals module', () => {
@@ -305,6 +353,7 @@ describe('deals module', () => {
     });
 
     expect(deal.safeDealStatus).toBe('negotiating_terms');
+    expect(deal.obligationUnitId).toBe(deal.id);
     expect(deal.curatorUserId).toBe(DEMO_DEAL_CURATOR_USER_ID);
     expect(deal.offerVersions).toHaveLength(1);
     expect(deal.offerVersions[0]?.version).toBe(1);
@@ -619,6 +668,123 @@ describe('deals module', () => {
     expect(validated.customerCommissionRebateEligible).toBe(true);
     expect(validated.financialEvaluation?.netMonthlyEffectRub).toBe(37_000);
     expect(validated.financialEvaluation?.estimatedPaybackMonths).toBe(4.9);
+  });
+
+  it('records and revokes a ranking warning through the curator checkpoint', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'deals-violation@example.ru',
+      'ООО Нарушение SLA',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+    const executor = await loginDemoExecutor(app);
+    const deal = await driveSafeDealToAcceptance(app, customer.token, executor.token, session.id);
+
+    const before = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    const beforeViolations =
+      before?.reputationSnapshot?.transactional.confirmedViolationsCount ?? 0;
+    expect(before?.obligations?.some((item) => item.obligationUnitId === deal.id)).toBe(true);
+
+    await curatorReviewDealCheckpoint(curatorUser, deal.id, {
+      action: 'record_violation',
+      violationSeverity: 'ranking_warning',
+      publiclyDisclosable: true,
+      comment: 'Подтверждена просрочка по критичному этапу безопасной сделки.',
+    });
+    const after = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    const violation = after?.violations?.find((item) => item.dealId === deal.id);
+    expect(violation).toMatchObject({
+      severity: 'ranking_warning',
+      publiclyDisclosable: true,
+      obligationUnitId: deal.id,
+    });
+    expect(after?.reputationSnapshot?.transactional.confirmedViolationsCount).toBe(
+      beforeViolations + 1,
+    );
+    expect(after?.reputationSnapshot?.transactional.publicRiskWarnings).toHaveLength(1);
+
+    await curatorReviewDealCheckpoint(curatorUser, deal.id, {
+      action: 'revoke_violation',
+      violationId: violation?.id ?? '',
+      comment: 'Нарушение отменено после пересмотра доказательств.',
+    });
+    const revoked = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    expect(revoked?.violations?.find((item) => item.id === violation?.id)).toMatchObject({
+      severity: 'revoked',
+      revokedAt: expect.any(String),
+    });
+    expect(revoked?.reputationSnapshot?.transactional.confirmedViolationsCount).toBe(
+      beforeViolations,
+    );
+    expect(revoked?.reputationSnapshot?.transactional.publicRiskWarnings).toHaveLength(0);
+  });
+
+  it('groups stage deals by obligationUnitId and keeps unknown faults and open disputes neutral', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'deals-stages@example.ru',
+      'ООО Этапные Сделки',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+    const executor = await loginDemoExecutor(app);
+    const before = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    const beforeCompleted = before?.reputationSnapshot?.transactional.completedSafeDealsCount ?? 0;
+    const beforeDelays = before?.transactionalReputation.contractorFaultDelaysCount ?? 0;
+
+    const first = await driveSafeDealToAcceptance(app, customer.token, executor.token, session.id, {
+      obligationUnitId: 'unit-stages',
+    });
+    const second = await driveSafeDealToAcceptance(
+      app,
+      customer.token,
+      executor.token,
+      session.id,
+      { obligationUnitId: 'unit-stages' },
+    );
+    expect(first.obligationUnitId).toBe('unit-stages');
+    expect(second.obligationUnitId).toBe('unit-stages');
+
+    const grouped = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    const obligation = grouped?.obligations?.find(
+      (item) => item.obligationUnitId === 'unit-stages',
+    );
+    expect(obligation?.dealIds.sort()).toEqual([first.id, second.id].sort());
+    expect(grouped?.reputationSnapshot?.transactional.completedSafeDealsCount).toBe(
+      beforeCompleted + 1,
+    );
+
+    await curatorReviewDealCheckpoint(curatorUser, first.id, {
+      action: 'record_delay_fault',
+      faultParty: 'unknown',
+      comment: 'Ответственность сторон за задержку не установлена.',
+    });
+    const unknown = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    expect(
+      unknown?.obligations?.find((item) => item.obligationUnitId === 'unit-stages')
+        ?.delayFaultParty,
+    ).toBe('unknown');
+    expect(unknown?.transactionalReputation.contractorFaultDelaysCount).toBe(beforeDelays);
+
+    const dispute = await requestJson(app, `/api/v1/deals/${second.id}/review-delivery`, {
+      method: 'POST',
+      token: customer.token,
+      body: { decision: 'open_dispute', comment: 'Заказчик оспаривает часть результата.' },
+    });
+    expect(dispute.status).toBe(200);
+    const disputed = await findContractorFullProfileById(DEMO_DEAL_CONTRACTOR_ID);
+    expect(disputed?.reputationSnapshot?.transactional.openDisputesCount).toBe(1);
+    expect(disputed?.transactionalReputation.contractorFaultDelaysCount).toBe(beforeDelays);
+    expect(disputed?.reputationSnapshot?.transactional.acceptedWorks.numerator).toBe(
+      (before?.reputationSnapshot?.transactional.acceptedWorks.numerator ?? 0) + 1,
+    );
   });
 });
 

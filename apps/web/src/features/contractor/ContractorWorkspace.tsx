@@ -1,4 +1,5 @@
 import {
+  CONTRACTOR_AVAILABILITY_LABELS,
   CONTRACTOR_VERIFICATION_LIFECYCLE_LABELS,
   type ExecutorUser,
   TRANSACTIONAL_RELIABILITY_LABELS,
@@ -40,6 +41,11 @@ export function ContractorWorkspace({ user, token, onLogout }: ContractorWorkspa
                 <span>
                   {TRANSACTIONAL_RELIABILITY_LABELS[profile.transactionalReputation.level]}
                 </span>
+                {profile.availability && (
+                  <span>
+                    Доступность: {CONTRACTOR_AVAILABILITY_LABELS[profile.availability.status]}
+                  </span>
+                )}
               </>
             )}
             {user.isDemo && <span>Демо</span>}
@@ -61,7 +67,9 @@ export function ContractorWorkspace({ user, token, onLogout }: ContractorWorkspa
       )}
       {section === 'Мои проекты' && <Projects token={token} />}
       {section === 'Сообщения' && <Messages token={token} />}
-      {profile && section === 'Профиль и портфолио' && <Profile token={token} profile={profile} />}
+      {profile && section === 'Профиль и портфолио' && (
+        <Profile token={token} profile={profile} onOpenProjects={() => setSection('Мои проекты')} />
+      )}
       {profile && section === 'Настройки' && (
         <Settings token={token} profile={profile} user={user} />
       )}

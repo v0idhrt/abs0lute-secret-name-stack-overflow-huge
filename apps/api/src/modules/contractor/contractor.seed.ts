@@ -1,8 +1,10 @@
 import { objectStorage } from '@api/core/storage';
 import type {
   ContractorPortfolioCase,
+  ContractorViolationRecord,
   NonCommercialSubtype,
   SupportingDocumentKind,
+  VerifiedImplementationMetricPublic,
 } from '@app/shared';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { prepareDocument, storageKey, storeDocument } from './contractor.documents';
@@ -47,6 +49,7 @@ export async function ensureSeedDocuments() {
 function company(id: string, name: string, inn: string, city: string) {
   const record = draftProfile(id, name, undefined, now);
   const p = record.profile;
+  p.isDemoSyntheticData = true;
   Object.assign(p, {
     organizationFormat: 'company',
     headline: 'Сквозная автоматизация входящих заявок и интеграция CRM',
@@ -90,6 +93,7 @@ function company(id: string, name: string, inn: string, city: string) {
 function specialist(id: string, name: string, inn: string) {
   const record = draftProfile(id, name, undefined, now);
   const p = record.profile;
+  p.isDemoSyntheticData = true;
   p.city = 'Москва';
   p.mentorReady = true;
   p.industries = ['Логистика', 'Розничная торговля', 'Образование'];
@@ -372,6 +376,115 @@ export function contractorSeeds(): ContractorRecord[] {
     'Прототип представлен на финале',
     { subtype: 'hackathon', link: 'https://github.com/demo-platform/courier-map' },
   );
+
+  y.headline = 'Разработчик интеграций · сильный внешний опыт';
+  y.shortDescription =
+    'Разрабатываю веб-сервисы и интеграции, работаю по актам этапов и передаю документацию. Готов работать с наставником.';
+  y.services.push(
+    'Интеграция информационных систем',
+    'Автоматизация бизнес-процессов',
+    'Аналитика данных',
+  );
+  y.solutionTypes = ['CRM-система', 'Веб-приложение', 'BI-система'];
+  y.technologies = ['Битрикс24', '1С', 'PostgreSQL', 'Python', 'React'];
+  y.industries = ['Логистика', 'Оптовая торговля', 'Производство'];
+  y.minBudgetRub = 150000;
+  y.typicalBudgetRangeLabel = '150–600 тыс. ₽';
+  y.availability = { status: 'accepting_orders', availableFromDate: null, updatedAt: now };
+  y.businessProcesses = ['Продажи и воронка лидов', 'ИТ-интеграции и корпоративная отчётность'];
+  const strongCase = project(
+    young,
+    'Интеграция CRM и 1С для дистрибьютора',
+    'Заказы повторно вводили в двух системах',
+    'Настроил двусторонний обмен сделками и остатками через REST API',
+    'Ручной ввод заказов сократился на 70%',
+    { industry: 'Оптовая торговля' },
+  );
+  strongCase.contractorContribution =
+    'Спроектировал схему обмена и лично реализовал синхронизацию сделок, остатков и статусов оплат между CRM и 1С.';
+  const partialCase = project(
+    young,
+    'Автоматизация обработки заявок',
+    'Обращения терялись между почтой и телефоном',
+    'Собрал единую очередь и маршрутизацию заявок',
+    'Первый этап принят заказчиком',
+    { industry: 'Логистика' },
+  );
+  partialCase.verificationStatus = 'partially_verified';
+  partialCase.completionStatus = 'completed';
+  partialCase.verifiedAt = now;
+  partialCase.verifiedFacts = ['Подтверждено участие в интеграции 1С и CRM по акту этапа 1'];
+  const incompleteCase = project(
+    young,
+    'BI-отчётность по складу',
+    'Остатки собирали вручную в таблицах',
+    'Настроил витрину данных и дашборды по складам',
+    'Пилотные дашборды уже используются',
+    { industry: 'Производство' },
+  );
+  incompleteCase.completionStatus = 'in_progress_confirmed_participation';
+
+  const publicMetricCase = c.profile.cases[0];
+  const ndaMetricCase = c.profile.cases[1];
+  const publicMetricSafeDealId =
+    publicMetricCase?.safeDealBadge?.safeDealId ?? 'demo-c-safe-public';
+  const ndaMetricSafeDealId = ndaMetricCase?.safeDealBadge?.safeDealId ?? 'demo-c-safe-nda';
+  const demoViolations: ContractorViolationRecord[] = [
+    {
+      id: 'violation-demo-beta-soft-sla',
+      dealId: publicMetricSafeDealId,
+      obligationUnitId: publicMetricSafeDealId,
+      severity: 'ranking_warning',
+      publicSummary:
+        'Подтверждена просрочка по критичному этапу безопасной сделки без уважительной причины',
+      internalDetails: 'Куратор зафиксировал нарушение SLA по промежуточной поставке.',
+      blocksNewRecommendations: false,
+      blocksNewInvitations: false,
+      publiclyDisclosable: true,
+      decidedAt: '2026-04-02T10:00:00.000Z',
+      revokedAt: null,
+      version: 1,
+    },
+  ];
+  const demoImplementationResults: VerifiedImplementationMetricPublic[] = [
+    {
+      id: 'demo-c-metric-public-processing-time',
+      safeDealId: publicMetricSafeDealId,
+      caseId: publicMetricCase?.id ?? null,
+      metricName: 'Время обработки заявки',
+      unit: 'мин',
+      beforeValueLabel: '20',
+      afterValueLabel: '8',
+      actualChangeLabel: '20 → 8 мин',
+      agreedTargetLabel: '10 мин',
+      targetAchieved: true,
+      effectState: 'positive',
+      measurementPeriodLabel: '30 дней после запуска',
+      verificationStatusLabel: 'Проверено куратором',
+      contextNote: null,
+      isPubliclyDisclosed: true,
+    },
+    {
+      id: 'demo-c-metric-nda-sla',
+      safeDealId: ndaMetricSafeDealId,
+      caseId: ndaMetricCase?.id ?? null,
+      metricName: 'Доля обращений в пределах SLA',
+      unit: '%',
+      beforeValueLabel: '62',
+      afterValueLabel: '94',
+      actualChangeLabel: '62 → 94 %',
+      agreedTargetLabel: '90 %',
+      targetAchieved: true,
+      effectState: 'positive',
+      measurementPeriodLabel: '30 дней после запуска',
+      verificationStatusLabel: 'Проверено куратором',
+      contextNote: 'Показатель скрыт по условиям конфиденциальности заказчика.',
+      isPubliclyDisclosed: false,
+    },
+  ];
+  c.profile.violations = demoViolations;
+  c.profile.implementationResults = demoImplementationResults;
+
   const records = [maria, a, b, c, pending, young];
   for (const record of records) refresh(record, now);
   return records;

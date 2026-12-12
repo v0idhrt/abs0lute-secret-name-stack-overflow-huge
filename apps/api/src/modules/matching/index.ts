@@ -9,6 +9,12 @@ export {
   resolveProjectAllowedDealFormat,
   resumeProjectSearchOnMatching,
 } from './collaboration-bridge';
+export {
+  buildEngineContractorRecord,
+  type EngineContractorRecord,
+  reprojectCandidateWithLiveNda,
+  runIntelligentMatchingEngine,
+} from './matching.engine';
 export { resetMatchingRepository } from './matching.repository';
 export { matchingRoutes } from './matching.routes';
 export {

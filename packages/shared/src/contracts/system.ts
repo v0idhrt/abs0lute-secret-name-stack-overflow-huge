@@ -213,3 +213,25 @@ export const PrometheusTargetsResponseSchema = z.object({
   error: z.string().optional(),
 });
 export type PrometheusTargetsResponse = z.infer<typeof PrometheusTargetsResponseSchema>;
+
+export const TeapotDrinkSchema = z.enum(['coffee', 'espresso', 'tea', 'matcha']);
+export type TeapotDrink = z.infer<typeof TeapotDrinkSchema>;
+
+export const TeapotQueryParamsSchema = z.object({
+  drink: TeapotDrinkSchema.optional(),
+});
+export type TeapotQueryParams = z.infer<typeof TeapotQueryParamsSchema>;
+
+export const SystemTeapotResponseSchema = z.object({
+  status: z.union([z.literal(418), z.literal(200)]),
+  rfc: z.literal('RFC 2324'),
+  drinkRequested: TeapotDrinkSchema,
+  served: z.boolean(),
+  achievement: z.string().nullable(),
+  message: z.string(),
+  asciiArt: z.array(z.string()),
+  discoveriesTotal: z.number().int().nonnegative(),
+  nextClue: z.string().nullable(),
+  note: z.string(),
+});
+export type SystemTeapotResponse = z.infer<typeof SystemTeapotResponseSchema>;

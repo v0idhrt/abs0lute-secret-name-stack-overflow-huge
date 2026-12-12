@@ -26,3 +26,7 @@ export {
   extractDocumentText,
   MAX_EXTRACTED_TEXT_CHARS,
 } from './document-extractor';
+export {
+  type CustomerWorkspaceSnapshotForExpert,
+  getCustomerWorkspaceSnapshotByUserId,
+} from './expert-bridge';

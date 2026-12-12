@@ -80,6 +80,26 @@ export const demoUserSeeds: DemoUserSeed[] = [
     headline: 'Куратор безопасных сделок и валидации метрик KPI',
     organizationOrTrack: 'Сопровождение безопасных сделок, контроль сроков и эффективности',
   },
+  {
+    id: '00000000-0000-4000-8000-000000000005',
+    role: 'expert',
+    email: 'expert@demo.platform.ru',
+    demoPassword: 'ExpertDemo2026!',
+    fullName: 'Игорь Белов',
+    headline: 'Профильный эксперт Ассоциации: архитектура интеграций 1С/CRM и прикладного ИИ',
+    organizationOrTrack: 'Экспертный совет Ассоциации · ИТ-интеграции, документооборот, LLM/OCR',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000006',
+    role: 'expert',
+    email: 'expert2@demo.platform.ru',
+    demoPassword: 'Expert2Demo2026!',
+    fullName: 'Наталья Громова',
+    headline:
+      'Профильный эксперт Ассоциации: оптимизация бизнес-процессов, ERP и экономика внедрений',
+    organizationOrTrack:
+      'Экспертный совет Ассоциации · Операции, логистика, экономическая целесообразность',
+  },
 ];
 
 export function getDemoAccountsPreview(): DemoAccountPreview[] {

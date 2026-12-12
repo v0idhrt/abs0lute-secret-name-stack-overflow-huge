@@ -61,6 +61,14 @@ const demoAccountsFixture: DemoAccountsResponse = {
       headline: 'Куратор безопасных сделок',
       organizationOrTrack: 'Сопровождение безопасных сделок и метрик',
     },
+    {
+      role: 'expert',
+      email: 'expert@demo.platform.ru',
+      demoPassword: 'ExpertDemo2026!',
+      fullName: 'Игорь Белов',
+      headline: 'Эксперт по интеграциям и ИИ-решениям',
+      organizationOrTrack: 'Ассоциация профильных экспертов',
+    },
   ],
 };
 
@@ -355,5 +363,46 @@ describe('App customer onboarding, executor button & workspace integration', () 
     const demoButtons3 = await screen.findAllByRole('button', { name: 'Войти демо' });
     fireEvent.click(demoButtons3[3] as HTMLElement);
     expect(await screen.findByLabelText('Кабинет куратора безопасных сделок')).toBeInTheDocument();
+  });
+
+  it('routes expert demo login to the expert Association workspace', async () => {
+    const expertSession: AuthSessionResponse = {
+      token: 'expert-jwt',
+      expiresAt: '2026-12-12T15:00:00.000Z',
+      user: {
+        id: '00000000-0000-4000-8000-000000000005',
+        role: 'expert',
+        email: 'expert@demo.platform.ru',
+        fullName: 'Игорь Белов',
+        isDemo: true,
+        createdAt: '2026-12-11T15:00:00.000Z',
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/system/health')) return jsonResponse(healthFixture);
+      if (url.endsWith('/api/v1/auth/demo-accounts')) return jsonResponse(demoAccountsFixture);
+      if (url.endsWith('/api/v1/auth/login/expert')) return jsonResponse(expertSession);
+      if (url.endsWith('/api/v1/expert/queue')) {
+        return jsonResponse({ items: [], experts: [] });
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Уже есть аккаунт? Войти' }));
+    const demoButtons = await screen.findAllByRole('button', { name: 'Войти демо' });
+    fireEvent.click(demoButtons[4] as HTMLElement);
+
+    expect(await screen.findByLabelText('Кабинет эксперта Ассоциации')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Экспертные заявки' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Сообщения' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Профиль' })).toBeInTheDocument();
   });
 });

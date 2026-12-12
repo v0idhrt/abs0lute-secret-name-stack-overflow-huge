@@ -14,17 +14,23 @@ import {
   ListMarketplaceOrdersResponseSchema,
   ListMyBidsResponseSchema,
   ListOrderChatThreadsResponseSchema,
+  ListPublicContractorCasesResponseSchema,
+  ManualInviteCompatibilityResponseSchema,
   MarketplaceOrderSchema,
   MarketplaceOrdersFilterQuerySchema,
+  MatchingRunDetailResponseSchema,
   OrderBidSchema,
   OrderChatThreadSchema,
   ProjectMatchingResponseSchema,
+  PublicPortfolioCaseDetailSchema,
   PublishMarketplaceOrderRequestSchema,
+  ReputationSnapshotSchema,
   RespondCollaborationProposalRequestSchema,
   SendCollaborationProposalsRequestSchema,
   SendCollaborationProposalsResponseSchema,
   SendOrderChatMessageRequestSchema,
   SubmitOrderBidRequestSchema,
+  TriggerProjectMatchingRequestSchema,
   UpdateMarketplaceOrderLifecycleRequestSchema,
   UpdateOrderBidEstimateRequestSchema,
   WithdrawCollaborationProposalRequestSchema,
@@ -35,19 +41,26 @@ import {
   getContractorProfile,
   getCustomerProjectMarketplace,
   getExecutorMarketplaceOrders,
+  getLatestProjectMatchingRun,
+  getManualInviteCompatibility,
   getMarketplaceOrder,
+  getMatchingRunById,
   getProjectMatching,
+  getPublicCaseDetail,
+  getPublicContractorReputation,
   listCollaborationProposals,
   listContractorCatalogue,
   listExecutorProposals,
   listMyOrderBids,
   listOrderThreads,
+  listPublicContractorCases,
   publishMarketplaceOrder,
   respondToCollaborationProposal,
   sendCollaborationProposals,
   sendOrderThreadMessage,
   setContractorFullTzAccess,
   submitOrderBid,
+  triggerProjectMatching,
   updateMarketplaceOrderLifecycle,
   updateOrderBidEstimate,
   withdrawCollaborationProposal,
@@ -86,6 +99,19 @@ const SessionBidParamSchema = z.object({
 const SessionProposalParamSchema = z.object({
   sessionId: z.string().uuid(),
   proposalId: z.string().min(1),
+});
+
+const RunIdParamSchema = z.object({
+  runId: z.string().min(1),
+});
+
+const CaseIdParamSchema = z.object({
+  caseId: z.string().min(1),
+});
+
+const SessionContractorParamSchema = z.object({
+  sessionId: z.string().uuid(),
+  contractorId: z.string().min(1),
 });
 
 const ContractorProfileQuerySchema = z.object({
@@ -133,6 +159,151 @@ const getProjectMatchingRoute = createRoute({
     403: forbiddenError,
     404: notFoundError,
     409: conflictError,
+  },
+});
+
+const triggerProjectMatchingRoute = createRoute({
+  method: 'post',
+  path: '/projects/{sessionId}/matching',
+  tags: ['Matching'],
+  summary: 'Run or recalculate the FLOW 06 v2.0 10-stage Intelligent Matching Engine for a project',
+  request: {
+    params: SessionIdParamSchema,
+    body: {
+      content: {
+        'application/json': { schema: TriggerProjectMatchingRequestSchema },
+      },
+      required: false,
+    },
+  },
+  responses: {
+    201: {
+      description:
+        'Persisted MatchingRun with categorized candidates and evidence-backed explanations',
+      content: { 'application/json': { schema: MatchingRunDetailResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const getLatestProjectMatchingRoute = createRoute({
+  method: 'get',
+  path: '/projects/{sessionId}/matching/latest',
+  tags: ['Matching'],
+  summary: 'Get latest MatchingRun with live staleness check (OUTDATED) and live NDA redaction',
+  request: {
+    params: SessionIdParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'Latest MatchingRun and categorized candidate recommendations',
+      content: { 'application/json': { schema: MatchingRunDetailResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const getMatchingRunByIdRoute = createRoute({
+  method: 'get',
+  path: '/runs/{runId}',
+  tags: ['Matching'],
+  summary: 'Read a specific MatchingRun by id with live NDA filtering',
+  request: {
+    params: RunIdParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'MatchingRun details and candidates',
+      content: { 'application/json': { schema: MatchingRunDetailResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+  },
+});
+
+const getManualInviteCompatibilityRoute = createRoute({
+  method: 'get',
+  path: '/projects/{sessionId}/contractors/{contractorId}/compatibility',
+  tags: ['Matching'],
+  summary: 'Check manual invite compatibility of a contractor against the approved ТЗ',
+  request: {
+    params: SessionContractorParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'Eligibility, warnings and unknown conditions for manual invite',
+      content: { 'application/json': { schema: ManualInviteCompatibilityResponseSchema } },
+    },
+    400: validationError,
+    401: unauthorizedError,
+    403: forbiddenError,
+    404: notFoundError,
+    409: conflictError,
+  },
+});
+
+const listPublicContractorCasesRoute = createRoute({
+  method: 'get',
+  path: '/contractors/{contractorId}/cases',
+  tags: ['Matching'],
+  summary: 'Public NDA-filtered portfolio cases of a verified contractor (guest read-only allowed)',
+  request: {
+    params: ContractorParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'List of publicly disclosed portfolio cases',
+      content: { 'application/json': { schema: ListPublicContractorCasesResponseSchema } },
+    },
+    400: validationError,
+    404: notFoundError,
+  },
+});
+
+const getPublicCaseDetailRoute = createRoute({
+  method: 'get',
+  path: '/cases/{caseId}',
+  tags: ['Matching'],
+  summary: 'Public NDA-filtered portfolio case detail with optional project relevance context',
+  request: {
+    params: CaseIdParamSchema,
+    query: ContractorProfileQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'Public portfolio case detail',
+      content: { 'application/json': { schema: PublicPortfolioCaseDetailSchema } },
+    },
+    400: validationError,
+    404: notFoundError,
+  },
+});
+
+const getPublicContractorReputationRoute = createRoute({
+  method: 'get',
+  path: '/contractors/{contractorId}/reputation',
+  tags: ['Matching'],
+  summary: 'Public FLOW 06 v2.0 ReputationSnapshot (guest read-only allowed)',
+  request: {
+    params: ContractorParamSchema,
+  },
+  responses: {
+    200: {
+      description: 'Structured professional & transactional reputation snapshot',
+      content: { 'application/json': { schema: ReputationSnapshotSchema } },
+    },
+    400: validationError,
+    404: notFoundError,
   },
 });
 
@@ -605,6 +776,48 @@ export const matchingRoutes = new OpenAPIHono({
   .openapi(getProjectMatchingRoute, async (c) => {
     const { sessionId } = c.req.valid('param');
     const result = await getProjectMatching(c.req.header('authorization'), sessionId);
+    return c.json(result, 200);
+  })
+  .openapi(triggerProjectMatchingRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const contentType = c.req.header('content-type') ?? '';
+    const body = contentType.includes('application/json') ? (c.req.valid('json') ?? {}) : {};
+    const result = await triggerProjectMatching(c.req.header('authorization'), sessionId, body);
+    return c.json(result, 201);
+  })
+  .openapi(getLatestProjectMatchingRoute, async (c) => {
+    const { sessionId } = c.req.valid('param');
+    const result = await getLatestProjectMatchingRun(c.req.header('authorization'), sessionId);
+    return c.json(result, 200);
+  })
+  .openapi(getMatchingRunByIdRoute, async (c) => {
+    const { runId } = c.req.valid('param');
+    const result = await getMatchingRunById(c.req.header('authorization'), runId);
+    return c.json(result, 200);
+  })
+  .openapi(getManualInviteCompatibilityRoute, async (c) => {
+    const { sessionId, contractorId } = c.req.valid('param');
+    const result = await getManualInviteCompatibility(
+      c.req.header('authorization'),
+      sessionId,
+      contractorId,
+    );
+    return c.json(result, 200);
+  })
+  .openapi(listPublicContractorCasesRoute, async (c) => {
+    const { contractorId } = c.req.valid('param');
+    const result = await listPublicContractorCases(c.req.header('authorization'), contractorId);
+    return c.json(result, 200);
+  })
+  .openapi(getPublicCaseDetailRoute, async (c) => {
+    const { caseId } = c.req.valid('param');
+    const { sessionId } = c.req.valid('query');
+    const result = await getPublicCaseDetail(c.req.header('authorization'), caseId, sessionId);
+    return c.json(result, 200);
+  })
+  .openapi(getPublicContractorReputationRoute, async (c) => {
+    const { contractorId } = c.req.valid('param');
+    const result = await getPublicContractorReputation(c.req.header('authorization'), contractorId);
     return c.json(result, 200);
   })
   .openapi(listContractorCatalogueRoute, async (c) => {

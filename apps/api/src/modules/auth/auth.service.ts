@@ -8,6 +8,7 @@ import type {
   DemoAccountsResponse,
   ExecutorPhoneVerifyResponse,
   ExecutorUser,
+  ExpertUser,
   LoginRequest,
   RegisterCustomerRequest,
   RegisterExecutorRequest,
@@ -50,6 +51,10 @@ function toAuthUser(user: StoredAuthUser): AuthUser {
 
   if (user.role === 'manager') {
     return { ...base, role: 'manager' };
+  }
+
+  if (user.role === 'expert') {
+    return { ...base, role: 'expert' };
   }
 
   return { ...base, role: 'curator' };
@@ -270,6 +275,29 @@ export function loginManager(input: LoginRequest) {
 }
 export function loginCurator(input: LoginRequest) {
   return loginAs('curator', input);
+}
+export function loginExpert(input: LoginRequest) {
+  return loginAs('expert', input);
+}
+
+export async function findExpertById(id: string): Promise<ExpertUser | null> {
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return null;
+  const stored = await getAuthRepository().findById(id);
+  if (stored?.role !== 'expert') return null;
+  const user = toAuthUser(stored);
+  return user.role === 'expert' ? user : null;
+}
+
+export async function listExpertUsers(): Promise<ExpertUser[]> {
+  const rows = await getAuthRepository().listByRole('expert');
+  const experts: ExpertUser[] = [];
+  for (const row of rows) {
+    const user = toAuthUser(row);
+    if (user.role === 'expert') {
+      experts.push(user);
+    }
+  }
+  return experts;
 }
 
 export async function findExecutorById(id: string): Promise<ExecutorUser | null> {

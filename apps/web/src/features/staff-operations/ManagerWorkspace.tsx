@@ -1,4 +1,5 @@
 import {
+  CASE_COMPLETION_STATUS_LABELS,
   CASE_VERIFICATION_STATUS_LABELS,
   CONTRACTOR_LEGAL_STATUS_LABELS,
   CONTRACTOR_ORGANIZATION_FORMAT_LABELS,
@@ -13,7 +14,8 @@ import {
   SUPPORTING_DOCUMENT_KIND_LABELS,
 } from '@app/shared';
 import { useState } from 'react';
-import { Area, BADGE, BUTTON, Form, PANEL, QueryState } from './ui';
+import { AssociationExpertSupportPanel } from '@/features/expert-workspace';
+import { Area, BADGE, BUTTON, Form, PANEL, QueryState, Select } from './ui';
 import {
   useDecideCase,
   useDecideContractor,
@@ -165,9 +167,23 @@ function CaseDecision({
         maxLength={2000}
         defaultValue={item.managerReviewComment ?? ''}
       />
+      <Area
+        name="verifiedFacts"
+        label="Подтверждённые факты (по одному на строку)"
+        defaultValue={item.verifiedFacts?.join('\n') ?? ''}
+      />
+      <Select
+        name="completionStatus"
+        label="Статус завершённости проекта"
+        options={{ '': 'Не менять', ...CASE_COMPLETION_STATUS_LABELS }}
+        defaultValue={item.completionStatus ?? ''}
+      />
       <div className="flex flex-wrap gap-2">
         <button type="submit" name="decision" value="verified" className={BUTTON}>
           Подтвердить кейс
+        </button>
+        <button type="submit" name="decision" value="partially_verified" className={BUTTON}>
+          Частично подтвердить факты
         </button>
         <button type="submit" name="decision" value="needs_clarification" className={BUTTON}>
           Запросить уточнения
@@ -209,7 +225,20 @@ function CaseCard({
         {item.isNda && <span className={BADGE}>NDA</span>}
         {item.origin === 'platform_safe_deal' && <span className={BADGE}>Безопасная сделка</span>}
         {item.safeDealBadge && <span className={BADGE}>Проверенные метрики</span>}
+        {item.completionStatus && (
+          <span className={BADGE}>{CASE_COMPLETION_STATUS_LABELS[item.completionStatus]}</span>
+        )}
       </div>
+      {item.verifiedFacts && item.verifiedFacts.length > 0 && (
+        <div>
+          <h6 className="font-medium">Подтверждённые факты</h6>
+          <ul className="list-disc pl-5">
+            {item.verifiedFacts.map((fact) => (
+              <li key={fact}>{fact}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <p>Задача: {item.businessProblem}</p>
       <p>Решение: {item.solutionDescription}</p>
       <p>
@@ -504,6 +533,7 @@ export function ManagerWorkspace({
   onLogout: () => void;
 }) {
   const queue = useManagerQueue(token);
+  const [view, setView] = useState<'primary' | 'association'>('primary');
   const [filter, setFilter] = useState<FilterKey>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspected, setInspected] = useState<InspectConfidentialDocumentResponse[]>([]);
@@ -543,55 +573,80 @@ export function ManagerWorkspace({
         </button>
       </header>
 
-      <QueryState query={queue} />
+      <nav aria-label="Режим кабинета менеджера" className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={BUTTON}
+          aria-pressed={view === 'primary'}
+          onClick={() => setView('primary')}
+        >
+          Основная очередь
+        </button>
+        <button
+          type="button"
+          className={BUTTON}
+          aria-pressed={view === 'association'}
+          onClick={() => setView('association')}
+        >
+          Экспертное сопровождение (FLOW 07)
+        </button>
+      </nav>
 
-      {queue.data && (
+      {view === 'association' ? (
+        <AssociationExpertSupportPanel token={token} />
+      ) : (
         <>
-          <nav aria-label="Фильтр статусов" className="flex flex-wrap gap-2">
-            {FILTERS.map((entry) => (
-              <button
-                key={entry.key}
-                type="button"
-                className={BUTTON}
-                aria-pressed={filter === entry.key}
-                onClick={() => {
-                  setFilter(entry.key);
-                  setSelectedId(null);
-                }}
-              >
-                {entry.label}
-              </button>
-            ))}
-          </nav>
+          <QueryState query={queue} />
 
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-            <section aria-label="Очередь заявок" className="space-y-2">
-              <h4 className="font-medium">Очередь заявок</h4>
-              {items.length === 0 && <p>Заявок с выбранным статусом нет.</p>}
-              {items.map((item) => (
-                <QueueItemButton
-                  key={item.contractor.id}
-                  item={item}
-                  active={selected?.contractor.id === item.contractor.id}
-                  onSelect={() => setSelectedId(item.contractor.id)}
-                />
-              ))}
-            </section>
-            <section aria-label="Проверка заявки" className="space-y-3">
-              {selected ? (
-                <ApplicationPanel
-                  token={token}
-                  item={selected}
-                  inspectedById={inspectedById}
-                  onInspected={onInspected}
-                />
-              ) : (
-                <p>Выберите заявку для проверки.</p>
-              )}
-            </section>
-          </div>
+          {queue.data && (
+            <>
+              <nav aria-label="Фильтр статусов" className="flex flex-wrap gap-2">
+                {FILTERS.map((entry) => (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    className={BUTTON}
+                    aria-pressed={filter === entry.key}
+                    onClick={() => {
+                      setFilter(entry.key);
+                      setSelectedId(null);
+                    }}
+                  >
+                    {entry.label}
+                  </button>
+                ))}
+              </nav>
 
-          <AccessLog entries={accessLog} />
+              <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+                <section aria-label="Очередь заявок" className="space-y-2">
+                  <h4 className="font-medium">Очередь заявок</h4>
+                  {items.length === 0 && <p>Заявок с выбранным статусом нет.</p>}
+                  {items.map((item) => (
+                    <QueueItemButton
+                      key={item.contractor.id}
+                      item={item}
+                      active={selected?.contractor.id === item.contractor.id}
+                      onSelect={() => setSelectedId(item.contractor.id)}
+                    />
+                  ))}
+                </section>
+                <section aria-label="Проверка заявки" className="space-y-3">
+                  {selected ? (
+                    <ApplicationPanel
+                      token={token}
+                      item={selected}
+                      inspectedById={inspectedById}
+                      onInspected={onInspected}
+                    />
+                  ) : (
+                    <p>Выберите заявку для проверки.</p>
+                  )}
+                </section>
+              </div>
+
+              <AccessLog entries={accessLog} />
+            </>
+          )}
         </>
       )}
     </section>

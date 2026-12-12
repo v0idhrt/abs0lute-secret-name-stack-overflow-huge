@@ -1,5 +1,5 @@
 import { createApp } from '@api/app';
-import { resetAuthRepository } from '@api/modules/auth';
+import { findExpertById, listExpertUsers, resetAuthRepository } from '@api/modules/auth';
 import {
   AuthSessionResponseSchema,
   AuthUserSchema,
@@ -19,6 +19,20 @@ const DEMO_CUSTOMER = {
 const DEMO_EXECUTOR = {
   email: 'executor@demo.platform.ru',
   password: 'ExecutorDemo2026!',
+};
+
+const DEMO_EXPERT_1 = {
+  id: '00000000-0000-4000-8000-000000000005',
+  email: 'expert@demo.platform.ru',
+  password: 'ExpertDemo2026!',
+  fullName: 'Игорь Белов',
+};
+
+const DEMO_EXPERT_2 = {
+  id: '00000000-0000-4000-8000-000000000006',
+  email: 'expert2@demo.platform.ru',
+  password: 'Expert2Demo2026!',
+  fullName: 'Наталья Громова',
 };
 
 async function requestJson(
@@ -43,7 +57,7 @@ async function requestJson(
 
 async function login(
   app: ReturnType<typeof createApp>,
-  role: 'customer' | 'executor' | 'manager' | 'curator',
+  role: 'customer' | 'executor' | 'manager' | 'curator' | 'expert',
   email: string,
   password: string,
 ) {
@@ -203,41 +217,121 @@ describe('auth module', () => {
       expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
     }
   });
-  it.each(['manager', 'curator'] as const)('rejects a %s phone on both OTP paths', async (role) => {
-    await send();
-    await executorPhone('send-code');
-    await getAuthRepository().create({
-      role,
-      phone: '+79991234567',
-      email: 'staff@example.org',
-      passwordHash: 'unused',
-      fullName: 'Дежурный сотрудник',
-    });
-    for (const response of [
-      await verify(),
-      await send(),
-      await executorPhone('verify-code'),
-      await executorPhone('send-code'),
-    ]) {
-      expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
-    }
-  });
+  it.each(['manager', 'curator', 'expert'] as const)(
+    'rejects a %s phone on both OTP paths',
+    async (role) => {
+      await send();
+      await executorPhone('send-code');
+      await getAuthRepository().create({
+        role,
+        phone: '+79991234567',
+        email: 'staff@example.org',
+        passwordHash: 'unused',
+        fullName: 'Дежурный сотрудник',
+      });
+      for (const response of [
+        await verify(),
+        await send(),
+        await executorPhone('verify-code'),
+        await executorPhone('send-code'),
+      ]) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
+      }
+    },
+  );
 
-  it('lists the four demo accounts matching the shared contract', async () => {
+  it('lists all six demo accounts including two Association experts matching the shared contract', async () => {
     const res = await requestJson(app, '/api/v1/auth/demo-accounts');
     expect(res.status).toBe(200);
 
     const body = DemoAccountsResponseSchema.parse(await res.json());
-    expect(body.accounts).toHaveLength(4);
+    expect(body.accounts).toHaveLength(6);
     expect(body.accounts.map((account) => account.role)).toEqual([
       'customer',
       'executor',
       'manager',
       'curator',
+      'expert',
+      'expert',
     ]);
     expect(body.accounts[0]?.email).toBe(DEMO_CUSTOMER.email);
     expect(body.accounts[1]?.email).toBe(DEMO_EXECUTOR.email);
+    expect(body.accounts[4]).toMatchObject({
+      role: 'expert',
+      email: DEMO_EXPERT_1.email,
+      demoPassword: DEMO_EXPERT_1.password,
+      fullName: DEMO_EXPERT_1.fullName,
+    });
+    expect(body.accounts[5]).toMatchObject({
+      role: 'expert',
+      email: DEMO_EXPERT_2.email,
+      demoPassword: DEMO_EXPERT_2.password,
+      fullName: DEMO_EXPERT_2.fullName,
+    });
+  });
+
+  it('logs in both Association demo experts, resolves /me, enforces ROLE_MISMATCH, and exposes read facades without open registration', async () => {
+    for (const demoExpert of [DEMO_EXPERT_1, DEMO_EXPERT_2]) {
+      const loginRes = await login(app, 'expert', demoExpert.email, demoExpert.password);
+      expect(loginRes.status).toBe(200);
+
+      const session = AuthSessionResponseSchema.parse(await loginRes.json());
+      expect(session.user).toMatchObject({
+        id: demoExpert.id,
+        role: 'expert',
+        email: demoExpert.email,
+        fullName: demoExpert.fullName,
+        isDemo: true,
+      });
+
+      const meRes = await requestJson(app, '/api/v1/auth/me', { token: session.token });
+      expect(meRes.status).toBe(200);
+      expect(AuthUserSchema.parse(await meRes.json())).toEqual(session.user);
+    }
+
+    // Wrong password -> 401 INVALID_CREDENTIALS
+    const badPassword = await login(app, 'expert', DEMO_EXPERT_1.email, 'WrongPassword!');
+    expect(badPassword.status).toBe(401);
+    expect(await badPassword.json()).toMatchObject({ error: { code: 'INVALID_CREDENTIALS' } });
+
+    // Non-expert calling /login/expert -> 403 ROLE_MISMATCH
+    const customerAsExpert = await login(
+      app,
+      'expert',
+      DEMO_CUSTOMER.email,
+      DEMO_CUSTOMER.password,
+    );
+    expect(customerAsExpert.status).toBe(403);
+    expect(await customerAsExpert.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
+
+    // Expert calling /login/customer and /login/executor -> 403 ROLE_MISMATCH
+    for (const wrongRole of ['customer', 'executor'] as const) {
+      const wrongRoleRes = await login(app, wrongRole, DEMO_EXPERT_1.email, DEMO_EXPERT_1.password);
+      expect(wrongRoleRes.status).toBe(403);
+      expect(await wrongRoleRes.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
+    }
+
+    // No public /register/expert endpoint (FLOW 07 Section 07.06)
+    const registerExpertRes = await requestJson(app, '/api/v1/auth/register/expert', {
+      method: 'POST',
+      body: { email: 'self@expert.ru', password: 'Password123!', fullName: 'Самозванец' },
+    });
+    expect(registerExpertRes.status).toBe(404);
+
+    // Public read facades for expert module
+    const experts = await listExpertUsers();
+    expect(experts).toHaveLength(2);
+    expect(experts.map((expert) => expert.email).sort()).toEqual(
+      [DEMO_EXPERT_1.email, DEMO_EXPERT_2.email].sort(),
+    );
+    expect(await findExpertById(DEMO_EXPERT_1.id)).toMatchObject({
+      id: DEMO_EXPERT_1.id,
+      role: 'expert',
+      email: DEMO_EXPERT_1.email,
+    });
+    expect(await findExpertById('00000000-0000-4000-8000-000000000001')).toBeNull();
+    expect(await findExpertById('not-a-uuid')).toBeNull();
   });
 
   it('logs in the demo customer', async () => {
@@ -408,6 +502,8 @@ describe('auth module', () => {
     expect(spec.paths['/api/v1/auth/login/executor']).toBeDefined();
     expect(spec.paths['/api/v1/auth/login/manager']).toBeDefined();
     expect(spec.paths['/api/v1/auth/login/curator']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/login/expert']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/register/expert']).toBeUndefined();
     expect(spec.paths['/api/v1/auth/executor/phone/send-code']).toBeDefined();
     expect(spec.paths['/api/v1/auth/executor/phone/verify-code']).toBeDefined();
     expect(spec.paths['/api/v1/auth/me']).toBeDefined();

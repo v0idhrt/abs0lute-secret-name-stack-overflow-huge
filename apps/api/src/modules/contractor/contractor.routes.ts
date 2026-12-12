@@ -17,8 +17,10 @@ import {
   ManagerDecideContractorRequestSchema,
   type ManagerUser,
   ManagerVerificationQueueResponseSchema,
+  OwnReputationDetailResponseSchema,
   ProposeDictionaryValueRequestSchema,
   SubmitContractorVerificationRequestSchema,
+  UpdateContractorAvailabilityRequestSchema,
   UpdateContractorBasicProfileRequestSchema,
   UpdateContractorLegalProfileRequestSchema,
   UpdateContractorSettingsRequestSchema,
@@ -36,10 +38,12 @@ import {
   inspectDocument,
   managerQueue,
   ownProfile,
+  ownReputation,
   proposeValue,
   saveCase,
   settings,
   submitVerification,
+  updateAvailability,
   updateBasic,
   updateLegal,
   uploadDocument,
@@ -262,6 +266,31 @@ export const contractorRoutes = base
       },
     }),
     async (c) => c.json(await settings(c.get('executor'), c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'patch',
+      path: '/me/availability',
+      tags: ['Contractor'],
+      request: { body: jsonBody(UpdateContractorAvailabilityRequestSchema) },
+      responses: {
+        200: jsonResponse(ContractorFullProfileSchema, 'ContractorFullProfile'),
+        ...errors,
+      },
+    }),
+    async (c) => c.json(await updateAvailability(c.get('executor'), c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/me/reputation',
+      tags: ['Contractor'],
+      responses: {
+        200: jsonResponse(OwnReputationDetailResponseSchema, 'OwnReputationDetailResponse'),
+        ...errors,
+      },
+    }),
+    async (c) => c.json(await ownReputation(c.get('executor')), 200),
   )
   .openapi(
     createRoute({

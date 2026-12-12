@@ -1,35 +1,50 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
+import { emitMatchingInvalidation } from '@api/core/matching-invalidation';
 import { recordDomainEvent } from '@api/core/metrics';
 import { objectStorage } from '@api/core/storage';
 import { findExecutorById, updateExecutorContacts } from '@api/modules/auth';
-import type {
-  ContractorFullProfile,
-  ContractorSummary,
-  CustomDictionaryProposal,
-  ExecutorUser,
-  InspectConfidentialDocumentResponse,
-  ManagerDecideCaseRequest,
-  ManagerDecideContractorRequest,
-  ManagerUser,
-  ManagerVerificationQueueResponse,
-  ProposeDictionaryValueRequest,
-  RelatedLegalEntitySummary,
-  SubmitContractorVerificationRequest,
-  UpdateContractorBasicProfileRequest,
-  UpdateContractorLegalProfileRequest,
-  UpdateContractorSettingsRequest,
-  UploadCaseSupportingDocumentRequest,
-  UpsertAchievementRequest,
-  UpsertPortfolioCaseRequest,
+import {
+  CASE_VERIFICATION_STATUS_LABELS,
+  type ContractorFullProfile,
+  type ContractorSummary,
+  type CustomDictionaryProposal,
+  type ExecutorUser,
+  type InspectConfidentialDocumentResponse,
+  type ManagerDecideCaseRequest,
+  type ManagerDecideContractorRequest,
+  type ManagerUser,
+  type ManagerVerificationQueueResponse,
+  type OwnReputationDetailResponse,
+  type OwnReputationSourceItem,
+  type ProposeDictionaryValueRequest,
+  type RelatedLegalEntitySummary,
+  type SubmitContractorVerificationRequest,
+  type UpdateContractorAvailabilityRequest,
+  type UpdateContractorBasicProfileRequest,
+  type UpdateContractorLegalProfileRequest,
+  type UpdateContractorSettingsRequest,
+  type UploadCaseSupportingDocumentRequest,
+  type UpsertAchievementRequest,
+  type UpsertPortfolioCaseRequest,
 } from '@app/shared';
 import { accessEntry, prepareDocument, storageKey, storeDocument } from './contractor.documents';
-import { draftProfile, portfolioCase, publicSummary, setLegal } from './contractor.profile';
+import {
+  buildReputationSnapshot,
+  draftProfile,
+  portfolioCase,
+  publicSummary,
+  setLegal,
+} from './contractor.profile';
 import { getContractorRepository, missingProfile } from './contractor.repository';
 
 export async function listPublicVerifiedContractors(): Promise<ContractorSummary[]> {
   const profiles = await getContractorRepository().list();
   return profiles.filter((p) => p.verificationStatus === 'approved').map((p) => publicSummary(p));
+}
+
+export async function listAllContractorFullProfiles(): Promise<ContractorFullProfile[]> {
+  return getContractorRepository().list();
 }
 
 export async function findPublicContractorById(
@@ -66,8 +81,8 @@ async function editOwn<T>(user: ExecutorUser, edit: (p: ContractorFullProfile) =
   return getContractorRepository().edit(id, ({ profile }) => edit(profile));
 }
 
-export function updateBasic(user: ExecutorUser, input: UpdateContractorBasicProfileRequest) {
-  return editOwn(user, (p) => {
+export async function updateBasic(user: ExecutorUser, input: UpdateContractorBasicProfileRequest) {
+  const profile = await editOwn(user, (p) => {
     Object.assign(p, input);
     if (input.minBudgetRub !== undefined)
       p.typicalBudgetRangeLabel =
@@ -76,6 +91,34 @@ export function updateBasic(user: ExecutorUser, input: UpdateContractorBasicProf
           : `От ${input.minBudgetRub.toLocaleString('ru-RU')} ₽`;
     return p;
   });
+  await emitMatchingInvalidation({
+    trigger: 'ContractorProfileUpdated',
+    contractorId: profile.id,
+    reason: 'Обновлён профиль исполнителя',
+  });
+  return profile;
+}
+
+export async function updateAvailability(
+  user: ExecutorUser,
+  input: UpdateContractorAvailabilityRequest,
+) {
+  const now = new Date().toISOString();
+  const profile = await editOwn(user, (p) => {
+    p.availability = {
+      status: input.status,
+      availableFromDate:
+        input.status === 'available_from_date' ? (input.availableFromDate ?? null) : null,
+      updatedAt: now,
+    };
+    return p;
+  });
+  await emitMatchingInvalidation({
+    trigger: 'ContractorAvailabilityChanged',
+    contractorId: profile.id,
+    reason: 'Обновлён статус доступности исполнителя',
+  });
+  return profile;
 }
 
 export function proposeValue(user: ExecutorUser, input: ProposeDictionaryValueRequest) {
@@ -91,20 +134,35 @@ export function proposeValue(user: ExecutorUser, input: ProposeDictionaryValueRe
   });
 }
 
-export function updateLegal(user: ExecutorUser, input: UpdateContractorLegalProfileRequest) {
-  return editOwn(user, (p) => {
+export async function updateLegal(user: ExecutorUser, input: UpdateContractorLegalProfileRequest) {
+  const profile = await editOwn(user, (p) => {
     setLegal(p, input, user.fullName);
     return p;
   });
+  await emitMatchingInvalidation({
+    trigger: 'ContractorProfileUpdated',
+    contractorId: profile.id,
+    reason: 'Обновлены юридические данные исполнителя',
+  });
+  return profile;
 }
 
-export function submitVerification(user: ExecutorUser, input: SubmitContractorVerificationRequest) {
-  return editOwn(user, (p) => {
+export async function submitVerification(
+  user: ExecutorUser,
+  input: SubmitContractorVerificationRequest,
+) {
+  const profile = await editOwn(user, (p) => {
     p.verificationStatus = 'pending_review';
     if (input.additionalInfoForManager !== undefined)
       p.additionalInfoForManager = input.additionalInfoForManager;
     return p;
   });
+  await emitMatchingInvalidation({
+    trigger: 'ContractorVerified',
+    contractorId: profile.id,
+    reason: 'Исполнитель отправил профиль на верификацию',
+  });
+  return profile;
 }
 
 function requireCase(p: ContractorFullProfile, caseId: string) {
@@ -124,14 +182,24 @@ function externalCase(p: ContractorFullProfile, caseId: string) {
   return item;
 }
 
-export function saveCase(user: ExecutorUser, input: UpsertPortfolioCaseRequest, caseId?: string) {
-  return editOwn(user, (p) => {
+export async function saveCase(
+  user: ExecutorUser,
+  input: UpsertPortfolioCaseRequest,
+  caseId?: string,
+) {
+  const result = await editOwn(user, (p) => {
     const old = caseId ? externalCase(p, caseId) : undefined;
     const item = portfolioCase(p.id, input, old);
     if (old) p.cases[p.cases.indexOf(old)] = item;
     else p.cases.push(item);
-    return item;
+    return { item, contractorId: p.id };
   });
+  await emitMatchingInvalidation({
+    trigger: 'CaseVisibilityChanged',
+    contractorId: result.contractorId,
+    reason: 'Исполнитель сохранил кейс портфолио',
+  });
+  return result.item;
 }
 
 function normalizedHint(value: string | null) {
@@ -205,6 +273,169 @@ export async function settings(user: ExecutorUser, input: UpdateContractorSettin
   });
 }
 
+/**
+ * FLOW 06 Screen 06.05: own reputation and availability view.
+ * Shows the full snapshot, provenance of every indicator, confirmed facts, uncertainties,
+ * active restrictions and the three standard correction paths (no separate rating disputes).
+ */
+export async function ownReputation(user: ExecutorUser): Promise<OwnReputationDetailResponse> {
+  const profile = await ownProfile(user);
+  const snapshot = profile.reputationSnapshot ?? buildReputationSnapshot(profile);
+  const obligations = profile.obligations ?? [];
+  const violations = profile.violations ?? [];
+  const achievements = profile.achievements;
+
+  const caseEntities = profile.cases.map((item) => ({
+    entityType: 'case' as const,
+    entityId: item.id,
+    title: item.title,
+    statusLabel: CASE_VERIFICATION_STATUS_LABELS[item.verificationStatus],
+  }));
+  const achievementEntities = achievements.map((item) => ({
+    entityType: 'achievement' as const,
+    entityId: item.id,
+    title: item.title,
+    statusLabel: item.verified ? 'Награда подтверждена' : 'Награда заявлена',
+  }));
+  const dealEntities = obligations.flatMap((obligation) =>
+    obligation.dealIds.map((dealId) => ({
+      entityType: 'deal' as const,
+      entityId: dealId,
+      title: `Безопасная сделка ${dealId}`,
+      statusLabel: obligation.isCompletedSafeDeal ? 'Завершена' : 'В работе',
+    })),
+  );
+  const activeViolations = violations.filter(
+    (violation) => !violation.revokedAt && violation.severity !== 'revoked',
+  );
+  const violationEntities = activeViolations.map((violation) => ({
+    entityType: 'violation' as const,
+    entityId: violation.id,
+    title: violation.publicSummary,
+    statusLabel:
+      violation.severity === 'blocking_restriction'
+        ? 'Блокирующее ограничение'
+        : violation.severity === 'open_dispute'
+          ? 'Открытая претензия'
+          : 'Подтверждённое нарушение',
+  }));
+  const metricEntities = (profile.implementationResults ?? []).map((metric) => ({
+    entityType: 'deal' as const,
+    entityId: metric.safeDealId,
+    title: metric.metricName,
+    statusLabel: metric.verificationStatusLabel,
+  }));
+
+  const sources: OwnReputationSourceItem[] = [
+    {
+      indicatorKey: 'professional_experience',
+      indicatorLabel: 'Профессиональный опыт и кейсы',
+      formattedValue: `${snapshot.professional.verifiedCompletedCommercialCasesCount} подтверждённых завершённых, ${snapshot.professional.partiallyVerifiedCasesCount} частично подтверждённых`,
+      sourceFlow: 'FLOW_01',
+      sourceEntities: [...caseEntities, ...achievementEntities],
+    },
+    {
+      indicatorKey: 'safe_deal_acceptance',
+      indicatorLabel: 'Приёмка работ в безопасных сделках',
+      formattedValue: snapshot.transactional.acceptedWorks.formatted,
+      sourceFlow: 'FLOW_03_04',
+      sourceEntities: dealEntities,
+    },
+    {
+      indicatorKey: 'safe_deal_deadlines',
+      indicatorLabel: 'Сроки без вины исполнителя',
+      formattedValue: snapshot.transactional.onTimeWithoutContractorFault.formatted,
+      sourceFlow: 'FLOW_03_04',
+      sourceEntities: dealEntities,
+    },
+    {
+      indicatorKey: 'confirmed_violations',
+      indicatorLabel: 'Подтверждённые нарушения',
+      formattedValue: `${snapshot.transactional.confirmedViolationsCount} из ${snapshot.transactional.assessedDealsForViolationsCount}`,
+      sourceFlow: 'FLOW_03_04',
+      sourceEntities: violationEntities,
+    },
+    {
+      indicatorKey: 'implementation_metrics',
+      indicatorLabel: 'Проверенные результаты внедрений',
+      formattedValue: snapshot.transactional.metricsVerifiedWhenDue.formatted,
+      sourceFlow: 'FLOW_05',
+      sourceEntities: metricEntities,
+    },
+  ];
+
+  const confirmedFacts = profile.cases
+    .filter(
+      (item) =>
+        item.verificationStatus === 'verified' || item.verificationStatus === 'partially_verified',
+    )
+    .map((item) => ({
+      caseId: item.id,
+      caseTitle: item.title,
+      verificationStatus: CASE_VERIFICATION_STATUS_LABELS[item.verificationStatus],
+      completionStatus: item.completionStatus ?? 'completed',
+      facts: item.verifiedFacts ?? [],
+    }));
+
+  const uncertain = new Set<string>();
+  for (const item of profile.cases) {
+    if (
+      item.verificationStatus === 'pending_review' ||
+      item.verificationStatus === 'needs_clarification'
+    )
+      uncertain.add(`Кейс «${item.title}» ожидает проверки или уточнения менеджером`);
+  }
+  if (!profile.availability || profile.availability.status === 'unspecified')
+    uncertain.add(
+      'Статус доступности не указан — укажите его, чтобы персональный подбор учитывал срок старта',
+    );
+  for (const obligation of obligations) {
+    if (obligation.hasOpenDispute)
+      uncertain.add(
+        `По обязательству «${obligation.obligationUnitId}» открыт спор: до решения куратора репутация не снижается`,
+      );
+    if (obligation.metricsEvaluationApplicable && !obligation.metricsEvaluationDue)
+      uncertain.add(
+        `Результаты по обязательству «${obligation.obligationUnitId}» ожидают периода оценки`,
+      );
+    if (obligation.delayFaultParty === 'unknown')
+      uncertain.add(
+        `По обязательству «${obligation.obligationUnitId}» ответственность за просрочку не установлена и не штрафует исполнителя`,
+      );
+  }
+
+  return {
+    snapshot,
+    sources,
+    confirmedFacts,
+    missingOrUncertainItems: [...uncertain],
+    activeRestrictions: activeViolations,
+    appealAndCorrectionPaths: [
+      {
+        scope: 'professional_experience',
+        label: 'Оспорить или уточнить профессиональный опыт',
+        targetSection: 'Портфолио и кейсы',
+        ruleNote:
+          'Изменения и уточнения по кейсам, подтверждённым фактам и наградам рассматривает менеджер верификации.',
+      },
+      {
+        scope: 'safe_deal_facts',
+        label: 'Уточнить факты безопасной сделки',
+        targetSection: 'Безопасные сделки',
+        ruleNote:
+          'Приёмку, сроки, распределение ответственности за просрочку и нарушения фиксирует куратор безопасных сделок.',
+      },
+      {
+        scope: 'implementation_metrics',
+        label: 'Скорректировать проверенные метрики',
+        targetSection: 'Результаты внедрений',
+        ruleNote:
+          'Метрики проверяет куратор; при частичном скрытии по NDA интерфейс явно предупреждает о неполноте выборки.',
+      },
+    ],
+  };
+}
+
 function relatedEntities(p: ContractorFullProfile) {
   const entities = new Map<string, RelatedLegalEntitySummary>();
   for (const item of p.cases) {
@@ -244,12 +475,12 @@ export async function managerQueue(): Promise<ManagerVerificationQueueResponse> 
   return { items, recentDocumentAccessLog: await repo.recent() };
 }
 
-export function decideContractor(
+export async function decideContractor(
   manager: ManagerUser,
   contractorId: string,
   input: ManagerDecideContractorRequest,
 ) {
-  return getContractorRepository().edit(contractorId, ({ profile }) => {
+  const profile = await getContractorRepository().edit(contractorId, ({ profile }) => {
     profile.verificationStatus = input.decision;
     profile.verificationDecisionHistory.push({
       ...input,
@@ -260,15 +491,21 @@ export function decideContractor(
     });
     return profile;
   });
+  await emitMatchingInvalidation({
+    trigger: 'ContractorVerified',
+    contractorId,
+    reason: `Решение по верификации исполнителя: ${input.decision}`,
+  });
+  return profile;
 }
 
-export function decideCase(
+export async function decideCase(
   manager: ManagerUser,
   contractorId: string,
   caseId: string,
   input: ManagerDecideCaseRequest,
 ) {
-  return getContractorRepository().edit(contractorId, ({ profile, caseDecisions }) => {
+  const item = await getContractorRepository().edit(contractorId, ({ profile, caseDecisions }) => {
     const item = externalCase(profile, caseId);
     const verified = input.decision === 'verified';
     if (verified && item.projectKind === 'commercial') {
@@ -287,8 +524,17 @@ export function decideCase(
     item.verifiedAt = verified ? now : null;
     item.managerReviewComment = input.comment;
     item.updatedAt = now;
+    item.completionStatus = input.completionStatus ?? item.completionStatus ?? 'completed';
+    if (input.verifiedFacts) item.verifiedFacts = input.verifiedFacts;
+    else if (input.decision === 'partially_verified') item.verifiedFacts = [];
     return item;
   });
+  await emitMatchingInvalidation({
+    trigger: 'CaseVerificationChanged',
+    contractorId,
+    reason: `Решение по кейсу: ${input.decision}`,
+  });
+  return item;
 }
 
 export async function inspectDocument(

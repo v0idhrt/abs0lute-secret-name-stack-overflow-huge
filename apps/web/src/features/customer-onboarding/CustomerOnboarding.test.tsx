@@ -18,6 +18,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from '@/core/query-client';
 import { clearStoredAuthToken, getStoredAuthToken } from '@/features/auth';
+import {
+  clearPendingContractorInvite,
+  savePendingContractorInvite,
+} from '@/features/project-matching';
 import { CustomerBusinessWorkspace } from './CustomerBusinessWorkspace';
 import { CustomerGuestFlow } from './CustomerGuestFlow';
 import {
@@ -224,6 +228,7 @@ describe('CustomerOnboarding', () => {
   afterEach(() => {
     cleanup();
     clearOnboardingDraft();
+    clearPendingContractorInvite();
     clearStoredAuthToken();
     vi.restoreAllMocks();
   });
@@ -916,5 +921,79 @@ describe('CustomerOnboarding', () => {
       expect(docsScope.queryByText('warehouse-reglament.md')).not.toBeInTheDocument();
     });
     expect(capturedDeleteAuthHeader).toBe('Bearer customer-onboarding-jwt-token');
+  });
+
+  it('supports guest catalogue button, pending contractor notice, top-level customer catalogue tab, and Section 18.2 invite banner', async () => {
+    const onSwitchToCatalogue = vi.fn();
+    savePendingContractorInvite({
+      contractorId: 'contractor-deferred',
+      contractorName: 'Студия Выбранная',
+    });
+
+    const guestView = renderWithQueryClient(
+      <CustomerGuestFlow onSwitchToCatalogue={onSwitchToCatalogue} />,
+    );
+    expect(
+      screen.getByText(
+        /Выбран исполнитель «Студия Выбранная» — войдите или создайте проект, чтобы отправить приглашение/,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Каталог подрядчиков' }));
+    expect(onSwitchToCatalogue).toHaveBeenCalledTimes(1);
+    guestView.unmount();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = getRequestUrl(input);
+      if (url.endsWith('/api/v1/business-profile/me')) {
+        return jsonResponse(makeEnrichedWorkspace(), 200);
+      }
+      if (url.endsWith('/api/v1/diagnostic/sessions')) {
+        return jsonResponse(
+          {
+            sessions: [
+              {
+                id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+                businessRequestId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+                requestType: 'knows_problem',
+                rawQuery: 'Автоматизация заявок',
+                status: 'completed',
+                sufficiencyScore: 1,
+                turnsCount: 4,
+                businessFunctionL0: 'sales_and_marketing',
+                processFamilyL1: 'Обработка заявок',
+                confirmedProblem: 'Ускорить обработку заявок',
+                recommendedApproach: 'system_integration',
+                isAiNeeded: false,
+                createdAt: NOW_ISO,
+                updatedAt: NOW_ISO,
+              },
+            ],
+          },
+          200,
+        );
+      }
+      if (url.includes('/api/v1/matching/contractors?')) {
+        return jsonResponse({ contractors: [], totalCount: 0 }, 200);
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404);
+    });
+
+    renderWithQueryClient(
+      <CustomerBusinessWorkspace
+        user={customerUser}
+        token="customer-onboarding-jwt-token"
+        onLogout={vi.fn()}
+      />,
+    );
+
+    const banner = await screen.findByRole('status', { name: 'Отложенное приглашение подрядчика' });
+    expect(banner).toHaveTextContent(
+      'Вы хотели пригласить «Студия Выбранная» — перейти к отправке приглашения',
+    );
+
+    fireEvent.click(within(banner).getByRole('button', { name: 'Перейти к отправке приглашения' }));
+    expect(
+      await screen.findByRole('region', { name: 'Общий каталог подрядчиков' }),
+    ).toBeInTheDocument();
   });
 });

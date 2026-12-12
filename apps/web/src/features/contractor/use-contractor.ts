@@ -3,8 +3,10 @@ import {
   type ContractorSummary,
   InnLookupRequestSchema,
   type InnLookupResponse,
+  type OwnReputationDetailResponse,
   ProposeDictionaryValueRequestSchema,
   SubmitContractorVerificationRequestSchema,
+  UpdateContractorAvailabilityRequestSchema,
   UpdateContractorBasicProfileRequestSchema,
   UpdateContractorLegalProfileRequestSchema,
   UpdateContractorSettingsRequestSchema,
@@ -28,6 +30,34 @@ export function usePublicPreview(token: string) {
   });
 }
 
+export function useUpdateAvailability(token: string) {
+  return useAction(
+    token,
+    async (data) => {
+      const status = value(data, 'status');
+      const availableFromDate =
+        status === 'available_from_date' ? value(data, 'availableFromDate') || null : null;
+      const json = UpdateContractorAvailabilityRequestSchema.parse({
+        status,
+        availableFromDate,
+      });
+      return read<ContractorFullProfile>(me.availability.$patch({ json }, auth(token)));
+    },
+    'profile',
+    'preview',
+    'reputation',
+  );
+}
+
+export function useOwnReputation(token: string, enabled = true) {
+  return useQuery({
+    queryKey: workspaceKey(token, 'reputation'),
+    queryFn: () => read<OwnReputationDetailResponse>(me.reputation.$get({}, auth(token))),
+    enabled,
+    retry: false,
+  });
+}
+
 export function useBasicProfile(token: string) {
   return useAction(
     token,
@@ -43,6 +73,7 @@ export function useBasicProfile(token: string) {
         solutionTypes: data.getAll('solutionTypes'),
         technologies: data.getAll('technologies'),
         industries: data.getAll('industries'),
+        businessProcesses: data.getAll('businessProcesses').map(String),
         teamSize: amount(data, 'teamSize'),
         minBudgetRub: amount(data, 'minBudgetRub'),
         mentorReady: data.has('mentorReady'),

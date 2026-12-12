@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const UserRoleSchema = z.enum(['customer', 'executor', 'manager', 'curator']);
+export const UserRoleSchema = z.enum(['customer', 'executor', 'manager', 'curator', 'expert']);
 export type UserRole = z.infer<typeof UserRoleSchema>;
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
@@ -8,6 +8,7 @@ export const USER_ROLE_LABELS: Record<UserRole, string> = {
   executor: 'Исполнитель',
   manager: 'Менеджер верификации',
   curator: 'Куратор безопасных сделок',
+  expert: 'Профильный эксперт Ассоциации',
 };
 
 export const ExperienceLevelSchema = z.enum(['junior', 'middle', 'senior', 'studio']);
@@ -68,11 +69,18 @@ export const CuratorUserSchema = z.object({
 });
 export type CuratorUser = z.infer<typeof CuratorUserSchema>;
 
+export const ExpertUserSchema = z.object({
+  ...BaseUserFields,
+  role: z.literal('expert'),
+});
+export type ExpertUser = z.infer<typeof ExpertUserSchema>;
+
 export const AuthUserSchema = z.discriminatedUnion('role', [
   CustomerUserSchema,
   ExecutorUserSchema,
   ManagerUserSchema,
   CuratorUserSchema,
+  ExpertUserSchema,
 ]);
 export type AuthUser = z.infer<typeof AuthUserSchema>;
 

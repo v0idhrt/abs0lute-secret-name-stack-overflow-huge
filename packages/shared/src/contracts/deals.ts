@@ -302,7 +302,13 @@ export const SafeDealOfferVersionSchema = z.object({
 });
 export type SafeDealOfferVersion = z.infer<typeof SafeDealOfferVersionSchema>;
 
-export const DelayFaultPartySchema = z.enum(['contractor', 'customer', 'mutual', 'force_majeure']);
+export const DelayFaultPartySchema = z.enum([
+  'contractor',
+  'customer',
+  'mutual',
+  'force_majeure',
+  'unknown',
+]);
 export type DelayFaultParty = z.infer<typeof DelayFaultPartySchema>;
 
 export const DELAY_FAULT_PARTY_LABELS: Record<DelayFaultParty, string> = {
@@ -310,6 +316,7 @@ export const DELAY_FAULT_PARTY_LABELS: Record<DelayFaultParty, string> = {
   customer: 'По вине заказчика (доступы / обратная связь — без штрафа исполнителя)',
   mutual: 'Обоюдное согласованное изменение срока (без штрафа)',
   force_majeure: 'Внешние обстоятельства (без штрафа)',
+  unknown: 'Ответственность сторон не установлена (без автоматического штрафа)',
 };
 
 export const DeadlineChangeRecordSchema = z.object({
@@ -406,6 +413,7 @@ export const ProjectDealSchema = z.object({
   sourceBidId: z.string().nullable(),
   sourceCommercialProposalId: z.string().nullable().optional(),
   sourceCommercialProposalVersion: z.number().int().positive().nullable().optional(),
+  obligationUnitId: z.string().optional(),
   threadId: z.string().nullable(),
   projectTitle: z.string(),
   recommendedApproach: SolutionApproachSchema,
@@ -457,6 +465,7 @@ export const CreateProjectDealRequestSchema = z.object({
   sourceBidId: z.string().nullable().optional(),
   sourceCommercialProposalId: z.string().nullable().optional(),
   sourceCommercialProposalVersion: z.number().int().positive().nullable().optional(),
+  obligationUnitId: z.string().trim().min(1).max(160).optional(),
   threadId: z.string().nullable().optional(),
   format: DealFormatSchema,
   agreedCostRub: z.number().int().nonnegative(),
@@ -574,11 +583,16 @@ export const CuratorReviewDealCheckpointRequestSchema = z.object({
     'record_delay_fault',
     'resolve_dispute',
     'mark_efficiency_not_evaluated',
+    'record_violation',
+    'revoke_violation',
   ]),
   faultParty: DelayFaultPartySchema.optional(),
   resolutionOutcome: z
     .enum(['accept_work', 'return_for_rework', 'partial_completion', 'cancel'])
     .optional(),
+  violationId: z.string().trim().min(1).max(120).optional(),
+  violationSeverity: z.enum(['blocking_restriction', 'ranking_warning']).optional(),
+  publiclyDisclosable: z.boolean().optional(),
   comment: z.string().trim().min(2).max(2000),
 });
 export type CuratorReviewDealCheckpointRequest = z.infer<

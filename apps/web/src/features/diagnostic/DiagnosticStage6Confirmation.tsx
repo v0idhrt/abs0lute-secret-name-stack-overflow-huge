@@ -4,6 +4,7 @@ import {
   DesiredTimelineSchema,
   DIAGNOSTIC_HYPOTHESIS_CONFIDENCE_LABELS,
   EmployeeRangeSchema,
+  type ExpertRequest,
   INDUSTRY_DICTIONARY_OPTIONS,
   SOLUTION_APPROACH_LABELS,
   type SystemCategory,
@@ -326,9 +327,14 @@ function ResultBlock({
   );
 }
 
-export function DiagnosticStage6Confirmation(props: ConfirmationProps) {
+export function DiagnosticStage6Confirmation(
+  props: ConfirmationProps & {
+    activeExpertRequest?: ExpertRequest | null;
+    onOpenExpertSupport?: () => void;
+  },
+) {
   const form = useConfirmationDraft(props);
-  const { session, proposal, profile, approval } = props;
+  const { session, proposal, profile, approval, activeExpertRequest, onOpenExpertSupport } = props;
   return (
     <section
       className="space-y-3 text-sm text-slate-200"
@@ -412,6 +418,9 @@ export function DiagnosticStage6Confirmation(props: ConfirmationProps) {
         review={session.expertReview}
         approval={approval}
         isConfirming={form.pending || form.mode !== 'view'}
+        ragCoverage={session.ragRetrieval?.coverage}
+        activeExpertRequest={activeExpertRequest}
+        onOpenExpertSupport={onOpenExpertSupport}
       />
     </section>
   );

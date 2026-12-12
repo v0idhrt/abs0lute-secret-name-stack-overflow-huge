@@ -22,6 +22,7 @@ import {
   type CollaborationProposalTzSnapshot,
   type CommercialProposalVersion,
   type ConfirmDealTermsRequest,
+  type ContractorViolationRecord,
   type CounterpartyConfirmMetricsRequest,
   type CreateProjectDealRequest,
   type CuratorReviewDealCheckpointRequest,
@@ -35,6 +36,7 @@ import {
   type DealMilestone,
   type DelayFaultParty,
   type DeliverDealWorkRequest,
+  type ImplementationEffectState,
   type ListProjectDealsResponse,
   type MetricEvidenceItem,
   PROPOSAL_START_CONDITION_LABELS,
@@ -464,8 +466,9 @@ export async function createProjectDeal(
     status: 'pending',
   }));
 
+  const dealId = `deal-${randomUUID()}`;
   const baseDeal: StoredProjectDeal = {
-    id: `deal-${randomUUID()}`,
+    id: dealId,
     sessionId: input.sessionId,
     businessProfileId: context.businessProfileId,
     customerUserId: context.customerUserId,
@@ -478,6 +481,7 @@ export async function createProjectDeal(
     sourceBidId: input.sourceBidId ?? null,
     sourceCommercialProposalId: input.sourceCommercialProposalId ?? null,
     sourceCommercialProposalVersion: input.sourceCommercialProposalVersion ?? null,
+    obligationUnitId: input.obligationUnitId ?? input.sourceCommercialProposalId ?? dealId,
     threadId: input.threadId ?? null,
     projectTitle: context.projectTitle,
     recommendedApproach: context.recommendedApproach,
@@ -788,15 +792,36 @@ function actualDurationDays(deal: StoredProjectDeal): number {
   return Math.max(1, Math.ceil((end - start) / 86_400_000));
 }
 
+function contractorDelayFaultParty(
+  party: DelayFaultParty | undefined,
+): 'executor' | 'customer' | 'mutual' | 'external_or_force_majeure' | 'unknown' | undefined {
+  if (!party) return undefined;
+  if (party === 'contractor') return 'executor';
+  if (party === 'force_majeure') return 'external_or_force_majeure';
+  return party;
+}
+
+function latestDeadlineFaultParty(deal: StoredProjectDeal): DelayFaultParty | undefined {
+  return [...deal.deadlineHistory].reverse().find((change) => Boolean(change.faultParty))
+    ?.faultParty;
+}
+
+function dealObligationUnitId(deal: StoredProjectDeal): string {
+  return deal.obligationUnitId ?? deal.sourceCommercialProposalId ?? deal.id;
+}
+
 function buildSafeDealAcceptedInput(
   deal: StoredProjectDeal,
 ): Parameters<typeof recordSafeDealAcceptedOnContractor>[0] {
   const contractorFaultDelayCount = deal.deadlineHistory.filter(
     (change) => change.faultParty === 'contractor',
   ).length;
+  const onTime = completedOnTime(deal);
   return {
     contractorId: deal.contractorId,
     safeDealId: deal.id,
+    obligationUnitId: dealObligationUnitId(deal),
+    eventKey: `safe-deal-accepted:${deal.id}`,
     projectTitle: deal.projectTitle,
     clientName: deal.hidden.hideClientName ? null : deal.customerDisplayLabel,
     clientIndustry: deal.hidden.clientIndustry,
@@ -809,9 +834,14 @@ function buildSafeDealAcceptedInput(
     technologies: deal.hidden.technologies,
     actualCostRub: deal.agreedCostRub,
     actualDurationDays: actualDurationDays(deal),
-    completedOnTime: completedOnTime(deal),
+    completedOnTime: onTime,
+    delayFaultParty: onTime ? undefined : contractorDelayFaultParty(latestDeadlineFaultParty(deal)),
     contractorFaultDelayCount,
     hideClientName: deal.hidden.hideClientName,
+    metricsEvaluationApplicable: deal.metrics.length > 0,
+    metricsEvaluationDue:
+      deal.scheduledEfficiencyEvaluationAt !== null &&
+      new Date(deal.scheduledEfficiencyEvaluationAt).getTime() <= Date.now(),
   };
 }
 
@@ -892,6 +922,14 @@ export async function reviewDealDelivery(
     disputes: [...deal.disputes, dispute],
     updatedAt: now,
   };
+  // Open disputes are neutral: the contractor is never penalized automatically.
+  await recordSafeDealPenaltyOnContractor({
+    contractorId: deal.contractorId,
+    safeDealId: deal.id,
+    obligationUnitId: dealObligationUnitId(deal),
+    eventKey: `dispute-open:${deal.id}:${dispute.id}`,
+    hasOpenDispute: true,
+  });
   recordDomainEvent('deals', 'review_delivery', 'dispute_opened');
   return toPublicDeal(await getDealsRepository().saveDeal(updated));
 }
@@ -1112,12 +1150,14 @@ export async function curatorReviewDealCheckpoint(
         curatorNote: input.comment,
         createdAt: now,
       };
-      if (faultParty === 'contractor') {
-        await recordSafeDealPenaltyOnContractor({
-          contractorId: deal.contractorId,
-          contractorFaultDelaysDelta: 1,
-        });
-      }
+      await recordSafeDealPenaltyOnContractor({
+        contractorId: deal.contractorId,
+        safeDealId: deal.id,
+        obligationUnitId: dealObligationUnitId(deal),
+        eventKey: `deadline-fault:${record.id}`,
+        delayFaultParty: contractorDelayFaultParty(faultParty),
+        contractorFaultDelaysDelta: faultParty === 'contractor' ? 1 : 0,
+      });
       updated = {
         ...deal,
         deadlineHistory: [...deal.deadlineHistory, record],
@@ -1127,6 +1167,7 @@ export async function curatorReviewDealCheckpoint(
     case 'resolve_dispute': {
       const faultParty = input.faultParty ?? null;
       const outcome = input.resolutionOutcome ?? 'accept_work';
+      const openDispute = deal.disputes.find((dispute) => dispute.status === 'open');
       const disputes = deal.disputes.map((dispute) =>
         dispute.status === 'open'
           ? {
@@ -1139,12 +1180,14 @@ export async function curatorReviewDealCheckpoint(
             }
           : dispute,
       );
-      if (faultParty === 'contractor') {
-        await recordSafeDealPenaltyOnContractor({
-          contractorId: deal.contractorId,
-          justifiedClaimsDelta: 1,
-        });
-      }
+      await recordSafeDealPenaltyOnContractor({
+        contractorId: deal.contractorId,
+        safeDealId: deal.id,
+        obligationUnitId: dealObligationUnitId(deal),
+        eventKey: `dispute-resolved:${deal.id}:${openDispute?.id ?? 'none'}`,
+        hasOpenDispute: false,
+        justifiedClaimsDelta: faultParty === 'contractor' ? 1 : 0,
+      });
       const safeDealStatus: SafeDealStatus =
         outcome === 'accept_work'
           ? 'completed'
@@ -1172,6 +1215,48 @@ export async function curatorReviewDealCheckpoint(
       };
       break;
     }
+    case 'record_violation': {
+      const violationId = input.violationId ?? `violation-${randomUUID()}`;
+      const severity = input.violationSeverity ?? 'ranking_warning';
+      const violation: ContractorViolationRecord = {
+        id: violationId,
+        dealId: deal.id,
+        obligationUnitId: dealObligationUnitId(deal),
+        severity,
+        publicSummary: input.comment,
+        internalDetails: input.comment,
+        blocksNewRecommendations: severity === 'blocking_restriction',
+        blocksNewInvitations: severity === 'blocking_restriction',
+        publiclyDisclosable: input.publiclyDisclosable ?? false,
+        decidedAt: now,
+        revokedAt: null,
+        version: 1,
+      };
+      await recordSafeDealPenaltyOnContractor({
+        contractorId: deal.contractorId,
+        safeDealId: deal.id,
+        obligationUnitId: dealObligationUnitId(deal),
+        eventKey: `violation-recorded:${violationId}:v1`,
+        violationDecision: violation,
+      });
+      break;
+    }
+    case 'revoke_violation': {
+      if (!input.violationId)
+        throw new AppError(
+          'VIOLATION_ID_REQUIRED',
+          'Укажите идентификатор нарушения для отмены',
+          400,
+        );
+      await recordSafeDealPenaltyOnContractor({
+        contractorId: deal.contractorId,
+        safeDealId: deal.id,
+        obligationUnitId: dealObligationUnitId(deal),
+        eventKey: `violation-revoked:${input.violationId}`,
+        revokeViolationId: input.violationId,
+      });
+      break;
+    }
     default:
       break;
   }
@@ -1192,6 +1277,23 @@ function metricEffectSummary(metric: DealEfficiencyMetric): string {
   const before = metricValueLabel(metric.baselineValue, metric.baselineUnknownNote);
   const after = metricValueLabel(metric.measuredAfterValue, null);
   return `${metric.name}: ${before} → ${after} ${metric.unit}`;
+}
+
+function metricImplementationEffectState(metric: DealEfficiencyMetric): ImplementationEffectState {
+  if (metric.measuredAfterValue === null) return 'not_measured_yet';
+  if (metric.achievedTarget === true) return 'positive';
+  if (metric.achievedTarget === false) return 'negative';
+  return 'neutral';
+}
+
+function metricValidationEventKey(
+  deal: StoredProjectDeal,
+  metrics: ReadonlyArray<DealEfficiencyMetric>,
+): string {
+  const signature = metrics
+    .map((metric) => `${metric.id}:${metric.measuredAfterValue ?? 'null'}`)
+    .join('|');
+  return `metrics-verified:${deal.id}:${signature}`;
 }
 
 export async function curatorValidateMetrics(
@@ -1227,6 +1329,8 @@ export async function curatorValidateMetrics(
     const verifiedMetricsInput = {
       contractorId: deal.contractorId,
       safeDealId: deal.id,
+      obligationUnitId: dealObligationUnitId(deal),
+      eventKey: metricValidationEventKey(deal, metrics),
       metricsStatus: 'checked_by_curator' as const,
       verifiedMetricsSummary: metrics.map((metric) => ({
         metricName: metric.name,
@@ -1234,6 +1338,12 @@ export async function curatorValidateMetrics(
         beforeValueLabel: metricValueLabel(metric.baselineValue, metric.baselineUnknownNote),
         afterValueLabel: metricValueLabel(metric.measuredAfterValue, null),
         effectSummary: metricEffectSummary(metric),
+        agreedTargetLabel:
+          metric.targetValue === null ? null : `${metric.targetValue} ${metric.unit}`,
+        targetAchieved: metric.achievedTarget,
+        effectState: metricImplementationEffectState(metric),
+        isPubliclyDisclosed: !deal.hidden.hideClientName,
+        contextNote: metric.comparableConditionsNote,
       })),
       achievedKpi,
       evaluationPeriodLabel,

@@ -9,10 +9,13 @@ import {
   PrometheusTargetsResponseSchema,
   SystemDiagnosticsSchema,
   SystemHealthSchema,
+  SystemTeapotResponseSchema,
+  TeapotQueryParamsSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { z } from 'zod';
 import {
+  brewSystemTeapot,
   getSystemDiagnostics,
   getSystemHealth,
   getSystemMetricsText,
@@ -199,6 +202,42 @@ const prometheusTargetsRoute = createRoute({
   },
 });
 
+const teapotRoute = createRoute({
+  method: 'get',
+  path: '/teapot',
+  tags: ['System'],
+  summary: 'HTCPCP/1.0 coffee brewer status (RFC 2324)',
+  request: {
+    query: TeapotQueryParamsSchema,
+  },
+  responses: {
+    200: {
+      description: 'Tea brewed successfully — curious reviewer achievement unlocked',
+      content: {
+        'application/json': {
+          schema: SystemTeapotResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Unsupported drink parameter',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    418: {
+      description: "I'm a teapot (RFC 2324) — refuses to brew coffee",
+      content: {
+        'application/json': {
+          schema: SystemTeapotResponseSchema,
+        },
+      },
+    },
+  },
+});
+
 export const systemRoutes = new OpenAPIHono({
   defaultHook: (result, c) => {
     if (result.success) {
@@ -238,6 +277,8 @@ export const systemRoutes = new OpenAPIHono({
 })
   .openapi(healthRoute, async (c) => {
     const health = await getSystemHealth();
+    c.header('X-Built-With', 'Bun, Hono, Drizzle, and questionable amounts of caffeine');
+    c.header('X-Easter-Egg', 'GET /api/v1/system/teapot');
     return c.json(health, 200);
   })
   .openapi(diagnosticsRoute, async (c) => {
@@ -265,4 +306,16 @@ export const systemRoutes = new OpenAPIHono({
     assertDiagnosticsAccess(c.req.header('x-diagnostics-token'));
     const result = await getSystemPrometheusTargets();
     return c.json(result, 200);
+  })
+  .openapi(teapotRoute, (c) => {
+    const { drink } = c.req.valid('query');
+    const payload = brewSystemTeapot(drink, c.req.header('user-agent'));
+    c.header('X-Greeting', 'Privet s Region 93!');
+    if (payload.status === 200) {
+      c.header('X-Achievement-Unlocked', 'curious-reviewer');
+      return c.json(payload, 200);
+    }
+    c.header('X-Teapot-Status', 'short-and-stout');
+    c.header('X-Next-Clue', '/api/v1/system/teapot?drink=tea');
+    return c.json(payload, 418);
   });

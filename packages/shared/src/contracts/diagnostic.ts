@@ -448,8 +448,22 @@ export const TechnicalSpecificationSchema = z.object({
   estimatedBudgetRange: EstimatedBudgetRangeSchema,
   desiredTimeline: DesiredTimelineSchema,
   definedBudgetRub: z.number().int().nonnegative().nullable(),
+  expertVerifiedTzVersion: z.number().int().positive().nullable().optional(),
+  expertVerifiedConclusionId: z.string().nullable().optional(),
+  expertVerifiedByName: z.string().nullable().optional(),
+  expertVerifiedAt: z.string().nullable().optional(),
 });
 export type TechnicalSpecification = z.infer<typeof TechnicalSpecificationSchema>;
+
+export function isExpertVerificationBadgeActive(
+  spec: TechnicalSpecification | null | undefined,
+): boolean {
+  return Boolean(
+    spec &&
+      typeof spec.expertVerifiedTzVersion === 'number' &&
+      spec.expertVerifiedTzVersion === spec.version,
+  );
+}
 
 export const DiagnosticFinalResultSchema = z.object({
   completedAt: z.string(),

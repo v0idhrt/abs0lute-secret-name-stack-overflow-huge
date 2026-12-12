@@ -216,6 +216,16 @@ export function useLoginCurator() {
   });
 }
 
+export function useLoginExpert() {
+  return useAuthSessionMutation<LoginRequest>(async (input) => {
+    const response = await apiClient.api.v1.auth.login.expert.$post({ json: input });
+    if (!response.ok) {
+      throw new Error(await extractApiErrorMessage(response));
+    }
+    return (await response.json()) as AuthSessionResponse;
+  });
+}
+
 export function useSendExecutorPhoneCode() {
   return useMutation({
     mutationFn: async (

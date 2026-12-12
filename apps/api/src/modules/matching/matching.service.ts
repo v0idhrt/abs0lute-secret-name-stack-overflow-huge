@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
+import { emitMatchingInvalidation } from '@api/core/matching-invalidation';
 import { recordDomainEvent } from '@api/core/metrics';
 import { getCurrentUserFromHeader } from '@api/modules/auth';
 import { getCustomerWorkspaceForDiagnostic } from '@api/modules/business-profile';
@@ -7,6 +8,7 @@ import {
   findContractorFullProfileById,
   findContractorFullProfileByOwnerUserId,
   findPublicContractorById,
+  listAllContractorFullProfiles,
   listPublicVerifiedContractors,
 } from '@api/modules/contractor';
 import { getMyDiagnosticSession } from '@api/modules/diagnostic';
@@ -14,17 +16,21 @@ import {
   AI_SUITABILITY_VERDICT_LABELS,
   type AllowedDealFormat,
   type AuthUser,
+  type CatalogueSortBy,
+  CONTRACTOR_AVAILABILITY_LABELS,
   CONTRACTOR_VERIFICATION_LABELS,
   type CollaborationProposal,
   type CollaborationProposalTzSnapshot,
   type ContractorCaseStudy,
   type ContractorCatalogueQuery,
+  type ContractorFullProfile,
   type ContractorProfileDetailResponse,
   type ContractorSummary,
   type ContractorVerificationLifecycleStatus,
   type ContractorVerificationStatus,
   type CustomerDecideBidRequest,
   type CustomerProjectMarketplaceState,
+  computeNeutralCatalogueRotationHash,
   DESIRED_TIMELINE_LABELS,
   type DemoResponseQuota,
   type DesiredTimeline,
@@ -40,8 +46,15 @@ import {
   type ListMarketplaceOrdersResponse,
   type ListMyBidsResponse,
   type ListOrderChatThreadsResponse,
+  type ListPublicContractorCasesResponse,
+  type ManualInviteCompatibilityResponse,
   type MarketplaceOrder,
   type MarketplaceOrdersFilterQuery,
+  type MatchedContractorItem,
+  type MatchingCandidate,
+  type MatchingRun,
+  type MatchingRunDetailResponse,
+  matchDictionaryTermOrSynonym,
   type OrderBid,
   type OrderBidCostType,
   type OrderBudgetMode,
@@ -51,7 +64,9 @@ import {
   type OrderTimelineMode,
   type ProjectMatchingResponse,
   type ProjectShortBrief,
+  type PublicPortfolioCaseDetail,
   type PublishMarketplaceOrderRequest,
+  type ReputationSnapshot,
   type RespondCollaborationProposalRequest,
   type SendCollaborationProposalsRequest,
   type SendCollaborationProposalsResponse,
@@ -63,13 +78,26 @@ import {
   type TechnicalSpecSection,
   TRANSACTIONAL_RELIABILITY_LABELS,
   type TransactionalReliabilityLevel,
+  type TriggerProjectMatchingRequest,
   type UpdateMarketplaceOrderLifecycleRequest,
   type UpdateOrderBidEstimateRequest,
   type WithdrawCollaborationProposalRequest,
 } from '@app/shared';
 import { hasContractorFullTzAccess } from './collaboration-bridge';
 import {
+  buildEngineContractorRecord,
+  buildMatchedContractorItemFromCandidate,
+  buildPublicPortfolioCaseDetail,
+  buildSanitizedContractorPublicText,
+  checkManualInviteCompatibility,
+  detectMatchingRunStaleness,
+  type EngineContractorRecord,
+  reprojectCandidateWithLiveNda,
+  runIntelligentMatchingEngine,
+} from './matching.engine';
+import {
   getMatchingRepository,
+  type MatchingRunWithCandidates,
   type StoredOrderChatThread,
   toPublicThread,
 } from './matching.repository';
@@ -202,10 +230,18 @@ function queryMatchesHaystack(haystack: string, query: string): boolean {
   if (queryTokens.length === 0) {
     return true;
   }
-  const haystackStems = new Set(tokenize(haystack).map(stem));
-  return queryTokens.every(
-    (token) => normalizedHaystack.includes(token) || haystackStems.has(stem(token)),
-  );
+  const haystackTokens = tokenize(haystack);
+  return queryTokens.every((token) => {
+    if (normalizedHaystack.includes(token)) {
+      return true;
+    }
+    if (/\d/.test(token) || token.length < 4) {
+      return false;
+    }
+    const prefixLen = Math.min(Math.max(4, token.length - 2), 8);
+    const prefix = token.slice(0, prefixLen);
+    return haystackTokens.some((hToken) => hToken.startsWith(prefix));
+  });
 }
 
 function buildBudgetRange(complexity: 'low' | 'medium' | 'high'): EstimatedBudgetRange {
@@ -329,35 +365,6 @@ function requireCompletedResult(session: DiagnosticSession): DiagnosticFinalResu
     );
   }
   return session.result;
-}
-
-function buildMatchingContext(
-  industryValue: string | null,
-  systems: Array<{ name: string; category: string }>,
-  session: DiagnosticSession,
-  result: DiagnosticFinalResult,
-  approvedTz: TechnicalSpecification,
-): MatchingContext {
-  const industry = industryValue?.trim() || session.classification.industry || null;
-  const stackSignals = Array.from(
-    new Set(
-      [
-        ...systems.map((system) => system.name),
-        ...systems.map((system) => system.category),
-        ...session.facts.map((fact) => fact.value),
-      ]
-        .map((signal) => signal.trim())
-        .filter((signal) => signal.length > 0),
-    ),
-  );
-
-  return {
-    recommendedApproach: approvedTz.recommendedApproach,
-    secondaryApproaches: result.aiAssessment.secondaryApproaches,
-    isAiNeeded: approvedTz.isAiNeeded,
-    industry,
-    stackSignals,
-  };
 }
 
 function contractorText(contractor: ContractorSummary): string {
@@ -624,21 +631,33 @@ export function evaluateContractorForRanking(
   };
 }
 
-const evaluateContractor = evaluateContractorForRanking;
-
 function genericMatchArguments(contractor: ContractorSummary): string[] {
   const args = [
     `Специализация: ${contractor.headline}.`,
     `Ключевые компетенции: ${contractor.competencies.slice(0, 4).join(', ')}.`,
   ];
-  const verifiedResult = contractor.verifiedResultsSummary[0];
-  if (verifiedResult) {
-    args.push(`Подтверждённый результат: ${verifiedResult}.`);
+  const snapshot = contractor.reputationSnapshot;
+  if (snapshot) {
+    const verifiedCases = snapshot.professional.verifiedCompletedCommercialCasesCount;
+    if (verifiedCases > 0) {
+      args.push(`Подтверждённых завершённых коммерческих кейсов: ${verifiedCases}.`);
+    }
+    if (snapshot.transactional.hasPlatformSafeDealHistory) {
+      args.push(
+        `Безопасные сделки: ${snapshot.transactional.completedSafeDealsCount} завершено, работы приняты — ${snapshot.transactional.acceptedWorks.formatted}.`,
+      );
+    } else {
+      args.push(snapshot.transactional.emptyHistoryLabel);
+    }
+  } else {
+    const verifiedResult = contractor.verifiedResultsSummary[0];
+    if (verifiedResult) {
+      args.push(`Подтверждённый результат: ${verifiedResult}.`);
+    }
   }
+  const availabilityStatus = contractor.availability?.status ?? 'unspecified';
   args.push(
-    `Статус «${CONTRACTOR_VERIFICATION_LABELS[contractor.verificationStatus]}», рейтинг ${
-      contractor.reputationScore
-    } из 5, ${contractor.completedPilotsCount} завершённых пилотов.`,
+    `Статус «${CONTRACTOR_VERIFICATION_LABELS[contractor.verificationStatus]}», доступность: ${CONTRACTOR_AVAILABILITY_LABELS[availabilityStatus]}.`,
   );
   return args.slice(0, 4);
 }
@@ -748,172 +767,666 @@ async function requireAnyRole(
   return user;
 }
 
-async function loadMergedContractors(): Promise<ContractorSummary[]> {
-  const repository = getMatchingRepository();
-  const [catalogue, publicContractors] = await Promise.all([
-    repository.listContractors(),
-    listPublicVerifiedContractors(),
-  ]);
-  const contractorsById = new Map<string, ContractorSummary>();
-  for (const contractor of catalogue) {
-    contractorsById.set(contractor.id, contractor);
-  }
-  for (const contractor of publicContractors) {
-    contractorsById.set(contractor.id, contractor);
-  }
-  return Array.from(contractorsById.values());
+function placeholderSummaryFromFullProfile(profile: ContractorFullProfile): ContractorSummary {
+  const company = profile.organizationFormat === 'company';
+  const team = profile.organizationFormat === 'team';
+  return {
+    id: profile.id,
+    name: profile.displayName,
+    headline: profile.headline,
+    organizationType: company ? 'studio' : team ? 'mentor_team' : 'specialist',
+    organizationFormat: profile.organizationFormat,
+    description: profile.shortDescription,
+    city: profile.city,
+    workFormat: profile.workFormat,
+    competencies: Array.from(new Set([...profile.services, ...profile.solutionTypes])),
+    services: profile.services,
+    solutionTypes: profile.solutionTypes,
+    industries: profile.industries,
+    businessProcesses: profile.businessProcesses ?? [],
+    supportedApproaches: profile.supportedApproaches,
+    systemsStack: profile.technologies,
+    verifiedResultsSummary: [],
+    reputationScore: Math.round(profile.professionalReputation.score / 2) / 10,
+    completedPilotsCount: profile.transactionalReputation.completedSafeDealsCount,
+    verificationStatus: company
+      ? 'verified_company'
+      : team
+        ? 'mentor_curated_team'
+        : 'verified_specialist',
+    professionalReputation: profile.professionalReputation,
+    transactionalReputation: profile.transactionalReputation,
+    availability: profile.availability,
+    minBudgetRub: profile.minBudgetRub,
+    typicalBudgetRangeLabel: profile.typicalBudgetRangeLabel,
+    typicalTimelineLabel: profile.typicalTimelineLabel,
+    cases: [],
+  };
 }
 
-function computeCatalogueBaseScore(contractor: ContractorSummary): number {
-  const professionalScore =
-    contractor.professionalReputation?.score ?? Math.round(contractor.reputationScore * 14);
-  const transactionalModifier = contractor.transactionalReputation?.rankingModifier ?? 0;
-  const ratingComponent = Math.round(contractor.reputationScore * 4);
-  return Math.max(
-    1,
-    Math.min(100, Math.round(professionalScore * 0.7 + ratingComponent + transactionalModifier)),
+async function loadMergedEngineContractors(): Promise<EngineContractorRecord[]> {
+  const repository = getMatchingRepository();
+  const [seedCatalogue, publicContractors, fullProfiles] = await Promise.all([
+    repository.listContractors(),
+    listPublicVerifiedContractors(),
+    listAllContractorFullProfiles(),
+  ]);
+
+  const fullById = new Map(fullProfiles.map((profile) => [profile.id, profile]));
+  const summaryById = new Map<string, ContractorSummary>();
+  for (const contractor of seedCatalogue) {
+    summaryById.set(contractor.id, contractor);
+  }
+  for (const contractor of publicContractors) {
+    summaryById.set(contractor.id, contractor);
+  }
+
+  const allIds = new Set<string>([...summaryById.keys(), ...fullById.keys()]);
+  const records: EngineContractorRecord[] = [];
+  for (const id of allIds) {
+    const fullProfile = fullById.get(id) ?? null;
+    const baseSummary =
+      summaryById.get(id) ?? (fullProfile ? placeholderSummaryFromFullProfile(fullProfile) : null);
+    if (!baseSummary) {
+      continue;
+    }
+    records.push(buildEngineContractorRecord(baseSummary, fullProfile));
+  }
+  return records;
+}
+
+function isPubliclyAdmittedContractor(record: EngineContractorRecord): boolean {
+  return (
+    record.lifecycleStatus === 'approved' &&
+    !record.reputationSnapshot.transactional.hasActiveBlockingRestriction
   );
 }
 
-function matchesContractorCatalogueQuery(
+function splitMultiParam(single?: string, multi?: string): string[] {
+  const raw: string[] = [];
+  if (single?.trim()) {
+    raw.push(single.trim());
+  }
+  if (multi?.trim()) {
+    for (const part of multi.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) {
+        raw.push(trimmed);
+      }
+    }
+  }
+  return Array.from(new Set(raw));
+}
+
+function resolveOrganizationFormat(
   contractor: ContractorSummary,
+): 'individual' | 'team' | 'company' {
+  if (contractor.organizationFormat) {
+    return contractor.organizationFormat;
+  }
+  if (contractor.organizationType === 'studio') {
+    return 'company';
+  }
+  if (contractor.organizationType === 'mentor_team') {
+    return 'team';
+  }
+  return 'individual';
+}
+
+function computeCatalogueQueryScore(contractor: ContractorSummary, query: string): number {
+  const normQ = normalize(query);
+  if (!normQ) {
+    return 0;
+  }
+  const titleText = `${contractor.name} ${contractor.headline}`;
+  const skillsText = [
+    ...contractor.services,
+    ...(contractor.solutionTypes ?? []),
+    ...contractor.competencies,
+    ...contractor.systemsStack,
+    ...(contractor.businessProcesses ?? []),
+  ].join(' ');
+  const casesText = contractor.cases
+    .map(
+      (c) => `${c.title} ${c.problemSolved} ${c.solutionDelivered} ${c.systemsInvolved.join(' ')}`,
+    )
+    .join(' ');
+  const tokens = tokenize(query);
+  let score = 0;
+  if (normalize(titleText).includes(normQ)) score += 40;
+  if (normalize(skillsText).includes(normQ)) score += 30;
+  if (normalize(casesText).includes(normQ)) score += 20;
+  for (const token of tokens) {
+    if (normalize(titleText).includes(token)) score += 8;
+    if (normalize(skillsText).includes(token)) score += 6;
+    if (normalize(casesText).includes(token)) score += 4;
+  }
+  return score;
+}
+
+function matchesContractorCatalogueQuery(
+  record: EngineContractorRecord,
   query: ContractorCatalogueQuery,
-): boolean {
+): { matched: boolean; budgetNeedsClarification: boolean; queryScore: number } {
+  const contractor = record.summary;
+  const snapshot = record.reputationSnapshot;
+
+  let queryScore = 0;
   if (query.q?.trim()) {
-    const haystack = [
-      contractor.name,
-      contractor.headline,
-      contractor.description,
-      ...contractor.competencies,
-      ...contractor.services,
-      ...contractor.systemsStack,
-    ].join(' ');
+    const haystack = buildSanitizedContractorPublicText(contractor);
     if (!queryMatchesHaystack(haystack, query.q)) {
-      return false;
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
     }
+    queryScore = computeCatalogueQueryScore(contractor, query.q);
   }
-  if (query.industry?.trim()) {
-    const industryMatched =
-      contractor.industries.some((industry) => textMatches(industry, query.industry ?? '')) ||
-      contractor.cases.some((caseStudy) =>
-        textMatches(caseStudy.clientIndustry, query.industry ?? ''),
-      );
+
+  const industries = splitMultiParam(query.industry, query.industries);
+  if (industries.length > 0) {
+    const industryMatched = industries.some(
+      (ind) =>
+        contractor.industries.some((value) => textMatches(value, ind)) ||
+        contractor.cases.some((caseStudy) => textMatches(caseStudy.clientIndustry, ind)),
+    );
     if (!industryMatched) {
-      return false;
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
     }
   }
-  if (query.service?.trim()) {
-    const serviceMatched =
-      contractor.services.some((service) => textMatches(service, query.service ?? '')) ||
-      contractor.competencies.some((competency) => textMatches(competency, query.service ?? ''));
+
+  const services = splitMultiParam(query.service, query.services);
+  if (services.length > 0) {
+    const serviceMatched = services.some(
+      (srv) =>
+        contractor.services.some(
+          (value) => textMatches(value, srv) || matchDictionaryTermOrSynonym(value, srv),
+        ) ||
+        contractor.competencies.some(
+          (value) => textMatches(value, srv) || matchDictionaryTermOrSynonym(value, srv),
+        ) ||
+        contractor.cases.some((c) =>
+          (c.servicesProvided ?? []).some(
+            (value) => textMatches(value, srv) || matchDictionaryTermOrSynonym(value, srv),
+          ),
+        ),
+    );
     if (!serviceMatched) {
-      return false;
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
     }
   }
-  if (query.solutionType?.trim()) {
+
+  const solutionTypes = splitMultiParam(query.solutionType, query.solutionTypes);
+  if (solutionTypes.length > 0) {
     const solutionCandidates = [
       ...(contractor.solutionTypes ?? []),
       ...contractor.supportedApproaches,
       ...contractor.supportedApproaches.map((approach) => SOLUTION_APPROACH_LABELS[approach]),
+      ...contractor.cases.flatMap((c) => c.solutionTypes ?? []),
     ];
-    if (!solutionCandidates.some((candidate) => textMatches(candidate, query.solutionType ?? ''))) {
-      return false;
+    const solutionMatched = solutionTypes.some((st) =>
+      solutionCandidates.some(
+        (candidate) => textMatches(candidate, st) || matchDictionaryTermOrSynonym(candidate, st),
+      ),
+    );
+    if (!solutionMatched) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
     }
   }
-  if (query.technology?.trim()) {
+
+  const technologies = splitMultiParam(query.technology, query.technologies);
+  if (technologies.length > 0) {
     const techCandidates = [
       ...contractor.systemsStack,
       ...contractor.competencies,
       ...contractor.cases.flatMap((caseStudy) => caseStudy.systemsInvolved),
     ];
-    if (!techCandidates.some((candidate) => textMatches(candidate, query.technology ?? ''))) {
-      return false;
+    const techMatched = technologies.some((tech) => {
+      const aliases = [tech, ...(SYSTEM_CATEGORY_ALIASES[tech.toLowerCase()] ?? [])];
+      return aliases.some((alias) =>
+        techCandidates.some((candidate) => textMatches(candidate, alias)),
+      );
+    });
+    if (!techMatched) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
     }
   }
+
+  const businessProcesses = splitMultiParam(undefined, query.businessProcesses);
+  if (businessProcesses.length > 0) {
+    const procCandidates = [
+      ...(contractor.businessProcesses ?? []),
+      ...contractor.cases.flatMap((c) => c.businessProcesses ?? []),
+      ...contractor.cases.map((c) => `${c.problemSolved} ${c.solutionDelivered}`),
+    ];
+    const procMatched = businessProcesses.some((bp) =>
+      procCandidates.some((candidate) => matchDictionaryTermOrSynonym(candidate, bp)),
+    );
+    if (!procMatched) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  const orgFormats = splitMultiParam(undefined, query.organizationFormats);
+  if (orgFormats.length > 0) {
+    const actualFormat = resolveOrganizationFormat(contractor);
+    if (!orgFormats.includes(actualFormat)) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  const availabilityStatuses = splitMultiParam(undefined, query.availabilityStatuses);
+  if (availabilityStatuses.length > 0) {
+    const actualAvailability = contractor.availability?.status ?? 'unspecified';
+    if (!availabilityStatuses.includes(actualAvailability)) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
   if (query.workFormat) {
     const effectiveWorkFormat = contractor.workFormat ?? 'remote';
     if (effectiveWorkFormat !== query.workFormat) {
-      return false;
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
     }
   }
-  return true;
+
+  if (query.city?.trim()) {
+    if (!textMatches(contractor.city, query.city)) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  let budgetNeedsClarification = false;
+  if (query.projectBudgetRub !== undefined) {
+    const minBudget = contractor.minBudgetRub ?? null;
+    if (minBudget === null) {
+      budgetNeedsClarification = true;
+    } else if (minBudget > query.projectBudgetRub) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  if (query.hasVerifiedCases === true) {
+    if (snapshot.professional.verifiedCompletedCommercialCasesCount === 0) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  if (query.hasSafeDeals === true) {
+    if (snapshot.transactional.completedSafeDealsCount === 0) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  if (query.hasVerifiedMetrics === true) {
+    if (
+      snapshot.totalVerifiedResultsCount === 0 &&
+      snapshot.verifiedImplementationResults.length === 0
+    ) {
+      return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+    }
+  }
+
+  return { matched: true, budgetNeedsClarification, queryScore };
+}
+
+async function resolveOptionalUser(authHeader: string | undefined): Promise<AuthUser | null> {
+  if (!authHeader?.trim()) {
+    return null;
+  }
+  return getCurrentUserFromHeader(authHeader);
+}
+
+function projectRunWithLiveContractors(
+  stored: MatchingRunWithCandidates,
+  liveContractorsById: ReadonlyMap<string, EngineContractorRecord>,
+  proposalsByContractorId: ReadonlyMap<string, CollaborationProposal>,
+): MatchingRunDetailResponse {
+  const projectedCandidates: MatchingCandidate[] = [];
+  const cleanPrimary: Array<{ candidate: MatchingCandidate; contractor: EngineContractorRecord }> =
+    [];
+  const cleanConditional: Array<{
+    candidate: MatchingCandidate;
+    contractor: EngineContractorRecord;
+  }> = [];
+  const riskSeparated: Array<{ candidate: MatchingCandidate; contractor: EngineContractorRecord }> =
+    [];
+
+  for (const rawCandidate of stored.candidates) {
+    const live = liveContractorsById.get(rawCandidate.contractorId) ?? null;
+    const projected = reprojectCandidateWithLiveNda(rawCandidate, live);
+    projectedCandidates.push(projected);
+
+    if (!live || !isPubliclyAdmittedContractor(live)) {
+      continue;
+    }
+    if (projected.category === 'INELIGIBLE' || projected.category === 'NO_RELEVANT_EVIDENCE') {
+      continue;
+    }
+
+    if (projected.hasRiskWarningSeparation) {
+      riskSeparated.push({ candidate: projected, contractor: live });
+    } else if (projected.category === 'HIGH_RELEVANCE' || projected.category === 'SUITABLE') {
+      cleanPrimary.push({ candidate: projected, contractor: live });
+    } else if (projected.category === 'NEEDS_CLARIFICATION') {
+      cleanConditional.push({ candidate: projected, contractor: live });
+    }
+  }
+
+  const byRank = (a: { candidate: MatchingCandidate }, b: { candidate: MatchingCandidate }) =>
+    (a.candidate.rankPosition ?? Number.MAX_SAFE_INTEGER) -
+    (b.candidate.rankPosition ?? Number.MAX_SAFE_INTEGER);
+
+  cleanPrimary.sort(byRank);
+  cleanConditional.sort(byRank);
+  riskSeparated.sort(byRank);
+
+  const toItems = (
+    list: Array<{ candidate: MatchingCandidate; contractor: EngineContractorRecord }>,
+    startRank: number,
+  ): MatchedContractorItem[] =>
+    list.map(({ candidate, contractor }, idx) => {
+      const monotonicScore = Math.max(1, 98 - (startRank + idx) * 2);
+      return buildMatchedContractorItemFromCandidate(
+        candidate,
+        contractor,
+        proposalsByContractorId.get(contractor.id) ?? null,
+        monotonicScore,
+      );
+    });
+
+  const topPool = cleanPrimary.slice(0, 3);
+  const otherPool = cleanPrimary.slice(3);
+
+  const topRecommendations = toItems(topPool, 0);
+  const otherSuitableCandidates = toItems(otherPool, topPool.length);
+  const conditionalCandidates = toItems(cleanConditional, cleanPrimary.length);
+  const riskSeparatedCandidates = toItems(
+    riskSeparated,
+    cleanPrimary.length + cleanConditional.length,
+  );
+
+  return {
+    run: stored.run,
+    candidates: projectedCandidates,
+    topRecommendations,
+    otherSuitableCandidates,
+    conditionalCandidates,
+    riskSeparatedCandidates,
+  };
+}
+
+export async function triggerProjectMatching(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: TriggerProjectMatchingRequest = {},
+): Promise<MatchingRunDetailResponse> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+  const result = requireCompletedResult(session);
+  const approvedTz = buildApprovedTechnicalSpec(session, result);
+  const repository = getMatchingRepository();
+
+  const [engineContractors, existingOrder, proposals] = await Promise.all([
+    loadMergedEngineContractors(),
+    repository.findMarketplaceOrderBySessionId(session.id),
+    repository.listProposalsBySessionId(workspace.profile.id, session.id),
+  ]);
+  const liveById = new Map(engineContractors.map((c) => [c.id, c]));
+  const proposalsByContractorId = new Map(proposals.map((p) => [p.contractorId, p]));
+
+  if (!input.forceRecalculate) {
+    const existing = await repository.findLatestMatchingRunByProjectId(session.id);
+    if (existing && existing.run.status === 'COMPLETED') {
+      const staleReason = detectMatchingRunStaleness(
+        existing.run,
+        existing.candidates,
+        approvedTz.version,
+        liveById,
+      );
+      if (!staleReason) {
+        recordDomainEvent('matching', 'trigger_project_matching', 'cached');
+        return projectRunWithLiveContractors(existing, liveById, proposalsByContractorId);
+      }
+      await repository.markMatchingRunOutdatedById(existing.run.id, staleReason);
+    }
+  }
+
+  const rotationKey = input.rotationSeed?.trim() || randomUUID();
+  const output = await runIntelligentMatchingEngine({
+    session,
+    result,
+    approvedTz,
+    industry: workspace.profile.industry.value,
+    systems: workspace.systems,
+    existingOrder,
+    existingProposals: proposals,
+    contractors: engineContractors,
+    initiatedBy: user.id,
+    rotationKey,
+  });
+
+  const saved = await repository.saveMatchingRunWithCandidates(output.run, output.candidates);
+  recordDomainEvent('matching', 'trigger_project_matching', 'ok');
+  return projectRunWithLiveContractors(saved, liveById, proposalsByContractorId);
+}
+
+export async function getLatestProjectMatchingRun(
+  authHeader: string | undefined,
+  sessionId: string,
+): Promise<MatchingRunDetailResponse> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+  const result = requireCompletedResult(session);
+  const approvedTz = buildApprovedTechnicalSpec(session, result);
+  const repository = getMatchingRepository();
+
+  const existing = await repository.findLatestMatchingRunByProjectId(session.id);
+  if (!existing) {
+    return triggerProjectMatching(authHeader, sessionId, {});
+  }
+
+  const [engineContractors, proposals] = await Promise.all([
+    loadMergedEngineContractors(),
+    repository.listProposalsBySessionId(workspace.profile.id, session.id),
+  ]);
+  const liveById = new Map(engineContractors.map((c) => [c.id, c]));
+  const proposalsByContractorId = new Map(proposals.map((p) => [p.contractorId, p]));
+
+  let currentRun: MatchingRun = existing.run;
+  if (currentRun.status === 'COMPLETED') {
+    const staleReason = detectMatchingRunStaleness(
+      currentRun,
+      existing.candidates,
+      approvedTz.version,
+      liveById,
+    );
+    if (staleReason) {
+      currentRun = (await repository.markMatchingRunOutdatedById(currentRun.id, staleReason)) ?? {
+        ...currentRun,
+        status: 'OUTDATED',
+        outdatedReason: staleReason,
+      };
+    }
+  }
+
+  recordDomainEvent('matching', 'get_latest_matching_run', 'ok');
+  return projectRunWithLiveContractors(
+    { run: currentRun, candidates: existing.candidates },
+    liveById,
+    proposalsByContractorId,
+  );
+}
+
+export async function getMatchingRunById(
+  authHeader: string | undefined,
+  runId: string,
+): Promise<MatchingRunDetailResponse> {
+  const user = await requireAnyRole(authHeader, ['customer', 'curator', 'manager']);
+  const repository = getMatchingRepository();
+  const stored = await repository.findMatchingRunById(runId);
+  if (!stored) {
+    throw new AppError('MATCHING_RUN_NOT_FOUND', 'Запуск подбора подрядчиков не найден', 404);
+  }
+
+  let currentTzVersion = stored.run.specificationVersionNumber;
+  let proposalsByContractorId = new Map<string, CollaborationProposal>();
+
+  if (user.role === 'customer') {
+    const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+    const session = await getMyDiagnosticSession(authHeader, stored.run.projectId);
+    if (session.businessProfileId !== workspace.profile.id) {
+      throw new AppError(
+        'SESSION_ACCESS_DENIED',
+        'Запуск подбора принадлежит другому заказчику',
+        403,
+      );
+    }
+    if (session.result) {
+      currentTzVersion = buildApprovedTechnicalSpec(session, session.result).version;
+    }
+    const proposals = await repository.listProposalsBySessionId(workspace.profile.id, session.id);
+    proposalsByContractorId = new Map(proposals.map((p) => [p.contractorId, p]));
+  }
+
+  const engineContractors = await loadMergedEngineContractors();
+  const liveById = new Map(engineContractors.map((c) => [c.id, c]));
+
+  let currentRun: MatchingRun = stored.run;
+  if (currentRun.status === 'COMPLETED') {
+    const staleReason = detectMatchingRunStaleness(
+      currentRun,
+      stored.candidates,
+      currentTzVersion,
+      liveById,
+    );
+    if (staleReason) {
+      currentRun = (await repository.markMatchingRunOutdatedById(currentRun.id, staleReason)) ?? {
+        ...currentRun,
+        status: 'OUTDATED',
+        outdatedReason: staleReason,
+      };
+    }
+  }
+
+  recordDomainEvent('matching', 'get_matching_run', 'ok');
+  return projectRunWithLiveContractors(
+    { run: currentRun, candidates: stored.candidates },
+    liveById,
+    proposalsByContractorId,
+  );
 }
 
 export async function listContractorCatalogue(
   authHeader: string | undefined,
   query: ContractorCatalogueQuery,
 ): Promise<ListContractorCatalogueResponse> {
-  const user = await requireAnyRole(authHeader, ['customer', 'executor', 'curator', 'manager']);
-  const repository = getMatchingRepository();
-  const allContractors = await loadMergedContractors();
-  const filtered = allContractors.filter((contractor) =>
-    matchesContractorCatalogueQuery(contractor, query),
-  );
+  const user = await resolveOptionalUser(authHeader);
+  const allRecords = await loadMergedEngineContractors();
+  const admittedRecords = allRecords.filter(isPubliclyAdmittedContractor);
 
-  let context: MatchingContext | null = null;
-  let proposalsByContractorId = new Map<string, CollaborationProposal>();
+  const matchedEntries = admittedRecords
+    .map((record) => ({
+      record,
+      filterResult: matchesContractorCatalogueQuery(record, query),
+    }))
+    .filter((entry) => entry.filterResult.matched);
 
-  if (query.sessionId && user.role === 'customer') {
+  const sessionItemsByContractorId = new Map<string, MatchedContractorItem>();
+  let hasSessionContext = false;
+
+  if (query.sessionId && user?.role === 'customer') {
     try {
-      const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
-      const session = await getMyDiagnosticSession(authHeader, query.sessionId);
-      if (
-        session.businessProfileId === workspace.profile.id &&
-        session.status === 'completed' &&
-        session.result
-      ) {
-        const approvedTz = buildApprovedTechnicalSpec(session, session.result);
-        context = buildMatchingContext(
-          workspace.profile.industry.value,
-          workspace.systems,
-          session,
-          session.result,
-          approvedTz,
-        );
-        const proposals = await repository.listProposalsBySessionId(
-          workspace.profile.id,
-          session.id,
-        );
-        proposalsByContractorId = new Map(
-          proposals.map((proposal) => [proposal.contractorId, proposal]),
-        );
+      const runDetail = await getLatestProjectMatchingRun(authHeader, query.sessionId);
+      const allSessionItems = [
+        ...runDetail.topRecommendations,
+        ...runDetail.otherSuitableCandidates,
+        ...runDetail.conditionalCandidates,
+        ...runDetail.riskSeparatedCandidates,
+      ];
+      for (const item of allSessionItems) {
+        sessionItemsByContractorId.set(item.contractor.id, item);
       }
+      hasSessionContext = true;
     } catch {
-      // Non-owner or unavailable session: fall back to general catalogue ranking
+      // Non-owner or incomplete diagnostic session: fall back to general catalogue
     }
   }
 
-  const contractors = filtered
-    .map((contractor) => {
-      if (context) {
-        const evaluation = evaluateContractor(contractor, context);
-        const existingProposal = proposalsByContractorId.get(contractor.id) ?? null;
-        return {
-          contractor,
-          relevanceScore: evaluation.relevanceScore,
-          matchArguments: evaluation.matchArguments,
-          relevantCases: evaluation.relevantCases,
-          existingProposalId: existingProposal?.id ?? null,
-          existingProposalStatus: existingProposal?.status ?? null,
-        };
-      }
+  const rotationSeed = query.rotationSeed?.trim() || new Date().toISOString().slice(0, 10);
+  const hasSearchQuery = Boolean(query.q?.trim());
+  const appliedSortBy: CatalogueSortBy =
+    query.sortBy ?? (hasSearchQuery || hasSessionContext ? 'relevance' : 'neutral_rotation');
+
+  const unsortedEntries = matchedEntries.map(({ record, filterResult }) => {
+    const sessionItem = sessionItemsByContractorId.get(record.id);
+    if (sessionItem) {
       return {
-        contractor,
-        relevanceScore: computeCatalogueBaseScore(contractor),
-        matchArguments: genericMatchArguments(contractor),
-        relevantCases: contractor.cases.slice(0, 3),
-        existingProposalId: null,
-        existingProposalStatus: null,
+        item: {
+          ...sessionItem,
+          budgetNeedsClarification:
+            filterResult.budgetNeedsClarification || sessionItem.budgetNeedsClarification,
+        },
+        queryScore: filterResult.queryScore,
+        rotationHash: computeNeutralCatalogueRotationHash(record.id, rotationSeed),
       };
-    })
-    .sort(
-      (left, right) =>
-        right.relevanceScore - left.relevanceScore ||
-        right.contractor.reputationScore - left.contractor.reputationScore,
-    );
+    }
+    const baseItem: MatchedContractorItem = {
+      contractor: record.summary,
+      relevanceScore: hasSearchQuery ? Math.max(1, Math.min(100, filterResult.queryScore)) : 50,
+      matchArguments: genericMatchArguments(record.summary),
+      relevantCases: record.summary.cases.slice(0, 3),
+      budgetNeedsClarification: filterResult.budgetNeedsClarification,
+      riskWarnings: record.reputationSnapshot.transactional.publicRiskWarnings,
+      hasRiskWarningSeparation:
+        record.reputationSnapshot.transactional.publicRiskWarnings.length > 0,
+      existingProposalId: null,
+      existingProposalStatus: null,
+    };
+    return {
+      item: baseItem,
+      queryScore: filterResult.queryScore,
+      rotationHash: computeNeutralCatalogueRotationHash(record.id, rotationSeed),
+    };
+  });
+
+  unsortedEntries.sort((left, right) => {
+    if (appliedSortBy === 'name') {
+      return left.item.contractor.name.localeCompare(right.item.contractor.name, 'ru');
+    }
+    if (appliedSortBy === 'neutral_rotation') {
+      return left.rotationHash.localeCompare(right.rotationHash);
+    }
+    // 'relevance'
+    if (hasSessionContext) {
+      const leftRank = left.item.rankPosition ?? Number.MAX_SAFE_INTEGER;
+      const rightRank = right.item.rankPosition ?? Number.MAX_SAFE_INTEGER;
+      if (leftRank !== rightRank) {
+        return leftRank - rightRank;
+      }
+      if (left.item.relevanceScore !== right.item.relevanceScore) {
+        return right.item.relevanceScore - left.item.relevanceScore;
+      }
+    }
+    if (hasSearchQuery && left.queryScore !== right.queryScore) {
+      return right.queryScore - left.queryScore;
+    }
+    return left.rotationHash.localeCompare(right.rotationHash);
+  });
+
+  const totalCount = unsortedEntries.length;
+  let finalEntries = unsortedEntries;
+  if (query.page !== undefined || query.pageSize !== undefined) {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const start = (page - 1) * pageSize;
+    finalEntries = unsortedEntries.slice(start, start + pageSize);
+  }
 
   recordDomainEvent('matching', 'list_contractor_catalogue', 'ok');
-  return { contractors };
+  return {
+    contractors: finalEntries.map((entry) => entry.item),
+    totalCount,
+    rotationSeed,
+    appliedSortBy,
+  };
 }
 
 export async function getProjectMatching(
@@ -924,42 +1437,19 @@ export async function getProjectMatching(
   const session = await getMyDiagnosticSession(authHeader, sessionId);
   const result = requireCompletedResult(session);
   const approvedTz = buildApprovedTechnicalSpec(session, result);
-  const context = buildMatchingContext(
-    workspace.profile.industry.value,
-    workspace.systems,
-    session,
-    result,
-    approvedTz,
-  );
-
   const repository = getMatchingRepository();
-  const [contractors, proposals] = await Promise.all([
-    loadMergedContractors(),
+
+  const [runDetail, proposals] = await Promise.all([
+    getLatestProjectMatchingRun(authHeader, sessionId),
     repository.listProposalsBySessionId(workspace.profile.id, session.id),
   ]);
 
-  const proposalsByContractorId = new Map(
-    proposals.map((proposal) => [proposal.contractorId, proposal]),
-  );
-
-  const recommendedContractors = contractors
-    .map((contractor) => {
-      const evaluation = evaluateContractor(contractor, context);
-      const existingProposal = proposalsByContractorId.get(contractor.id) ?? null;
-      return {
-        contractor,
-        relevanceScore: evaluation.relevanceScore,
-        matchArguments: evaluation.matchArguments,
-        relevantCases: evaluation.relevantCases,
-        existingProposalId: existingProposal?.id ?? null,
-        existingProposalStatus: existingProposal?.status ?? null,
-      };
-    })
-    .sort(
-      (left, right) =>
-        right.relevanceScore - left.relevanceScore ||
-        right.contractor.reputationScore - left.contractor.reputationScore,
-    );
+  const recommendedContractors = [
+    ...runDetail.topRecommendations,
+    ...runDetail.otherSuitableCandidates,
+    ...runDetail.conditionalCandidates,
+    ...runDetail.riskSeparatedCandidates,
+  ];
 
   recordDomainEvent('matching', 'get_project_matching', 'ok');
 
@@ -973,6 +1463,11 @@ export async function getProjectMatching(
     estimatedBudgetRange: approvedTz.estimatedBudgetRange,
     definedBudgetRub: approvedTz.definedBudgetRub,
     recommendedContractors,
+    latestMatchingRun: runDetail.run,
+    topRecommendations: runDetail.topRecommendations,
+    otherSuitableCandidates: runDetail.otherSuitableCandidates,
+    conditionalCandidates: runDetail.conditionalCandidates,
+    riskSeparatedCandidates: runDetail.riskSeparatedCandidates,
     proposals,
   };
 }
@@ -1037,48 +1532,220 @@ export async function findProposalDealContextForExecutor(
   };
 }
 
+async function findEngineContractorById(
+  contractorId: string,
+): Promise<EngineContractorRecord | null> {
+  const repository = getMatchingRepository();
+  const [localSummary, fullProfile, publicSummary] = await Promise.all([
+    repository.findContractorById(contractorId),
+    findContractorFullProfileById(contractorId),
+    findPublicContractorById(contractorId),
+  ]);
+  const baseSummary =
+    publicSummary ??
+    localSummary ??
+    (fullProfile ? placeholderSummaryFromFullProfile(fullProfile) : null);
+  if (!baseSummary) {
+    return null;
+  }
+  return buildEngineContractorRecord(baseSummary, fullProfile);
+}
+
 export async function getContractorProfile(
   authHeader: string | undefined,
   contractorId: string,
   sessionId?: string,
 ): Promise<ContractorProfileDetailResponse> {
-  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
-  const repository = getMatchingRepository();
-  const contractor =
-    (await repository.findContractorById(contractorId)) ??
-    (await findPublicContractorById(contractorId));
-  if (!contractor) {
+  const user = await resolveOptionalUser(authHeader);
+  const record = await findEngineContractorById(contractorId);
+  if (!record || !isPubliclyAdmittedContractor(record)) {
     throw contractorNotFoundError();
   }
 
-  if (!sessionId) {
+  if (!sessionId || user?.role !== 'customer') {
     recordDomainEvent('matching', 'get_contractor_profile', 'ok');
     return {
-      contractor,
+      contractor: record.summary,
       relevanceScore: null,
-      matchArguments: genericMatchArguments(contractor),
+      matchArguments: genericMatchArguments(record.summary),
+      reputationSnapshot: record.reputationSnapshot,
+      projectCandidate: null,
+      compatibility: null,
     };
   }
 
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
   const session = await getMyDiagnosticSession(authHeader, sessionId);
   const result = requireCompletedResult(session);
   const approvedTz = buildApprovedTechnicalSpec(session, result);
-  const context = buildMatchingContext(
-    workspace.profile.industry.value,
-    workspace.systems,
+  const repository = getMatchingRepository();
+  const [runDetail, existingOrder] = await Promise.all([
+    getLatestProjectMatchingRun(authHeader, sessionId),
+    repository.findMarketplaceOrderBySessionId(session.id),
+  ]);
+
+  const allItems = [
+    ...runDetail.topRecommendations,
+    ...runDetail.otherSuitableCandidates,
+    ...runDetail.conditionalCandidates,
+    ...runDetail.riskSeparatedCandidates,
+  ];
+  const matchedItem = allItems.find((item) => item.contractor.id === contractorId) ?? null;
+  const projectCandidate =
+    runDetail.candidates.find((c) => c.contractorId === contractorId) ?? null;
+  const compatibility = await checkManualInviteCompatibility({
+    contractor: record,
     session,
     result,
     approvedTz,
-  );
-  const evaluation = evaluateContractor(contractor, context);
+    industry: workspace.profile.industry.value,
+    systems: workspace.systems,
+    existingOrder,
+  });
 
   recordDomainEvent('matching', 'get_contractor_profile', 'ok');
 
   return {
-    contractor,
-    relevanceScore: evaluation.relevanceScore,
-    matchArguments: evaluation.matchArguments,
+    contractor: record.summary,
+    relevanceScore: matchedItem?.relevanceScore ?? 0,
+    matchArguments:
+      matchedItem?.matchArguments ??
+      (projectCandidate && projectCandidate.explanations.length > 0
+        ? projectCandidate.explanations.map((e) => e.text)
+        : genericMatchArguments(record.summary)),
+    reputationSnapshot: record.reputationSnapshot,
+    projectCandidate,
+    compatibility,
   };
+}
+
+export async function listPublicContractorCases(
+  authHeader: string | undefined,
+  contractorId: string,
+): Promise<ListPublicContractorCasesResponse> {
+  await resolveOptionalUser(authHeader);
+  const record = await findEngineContractorById(contractorId);
+  if (!record || !isPubliclyAdmittedContractor(record)) {
+    throw contractorNotFoundError();
+  }
+
+  const cases: PublicPortfolioCaseDetail[] = [];
+  for (const summaryCase of record.summary.cases) {
+    const detail = buildPublicPortfolioCaseDetail(record, summaryCase.id, null);
+    if (detail) {
+      cases.push(detail);
+    }
+  }
+
+  recordDomainEvent('matching', 'list_public_contractor_cases', 'ok');
+  return {
+    contractorId: record.id,
+    contractorName: record.summary.name,
+    cases,
+  };
+}
+
+export async function getPublicCaseDetail(
+  authHeader: string | undefined,
+  caseId: string,
+  sessionId?: string,
+): Promise<PublicPortfolioCaseDetail> {
+  const user = await resolveOptionalUser(authHeader);
+  const allRecords = await loadMergedEngineContractors();
+  const admitted = allRecords.filter(isPubliclyAdmittedContractor);
+
+  let owner: EngineContractorRecord | null = null;
+  for (const record of admitted) {
+    if (
+      record.summary.cases.some((c) => c.id === caseId) ||
+      record.fullProfile?.cases.some(
+        (c) =>
+          c.id === caseId &&
+          c.verificationStatus !== 'draft' &&
+          c.verificationStatus !== 'rejected',
+      )
+    ) {
+      owner = record;
+      break;
+    }
+  }
+
+  if (!owner) {
+    throw new AppError('CASE_NOT_FOUND', 'Публичный кейс не найден', 404);
+  }
+
+  let projectRelevanceContext: PublicPortfolioCaseDetail['projectRelevanceContext'] = null;
+  if (sessionId && user?.role === 'customer') {
+    try {
+      const session = await getMyDiagnosticSession(authHeader, sessionId);
+      if (session.status === 'completed' && session.result) {
+        const runDetail = await getLatestProjectMatchingRun(authHeader, sessionId);
+        const candidate = runDetail.candidates.find((c) => c.contractorId === owner.id);
+        const matchingEv = (candidate?.evidence ?? []).filter((e) => e.caseId === caseId);
+        const matchingExplanations = (candidate?.explanations ?? []).filter(
+          (e) => e.caseId === caseId,
+        );
+        projectRelevanceContext = {
+          sessionId: session.id,
+          projectTitle: projectTitleFor(session.result),
+          matchedAspects: matchingEv.map((e) => e.applicabilityNote),
+          applicabilityNotes: matchingExplanations.map((e) => e.text),
+        };
+      }
+    } catch {
+      projectRelevanceContext = null;
+    }
+  }
+
+  const detail = buildPublicPortfolioCaseDetail(owner, caseId, projectRelevanceContext);
+  if (!detail) {
+    throw new AppError('CASE_NOT_FOUND', 'Публичный кейс не найден', 404);
+  }
+
+  recordDomainEvent('matching', 'get_public_case_detail', 'ok');
+  return detail;
+}
+
+export async function getPublicContractorReputation(
+  authHeader: string | undefined,
+  contractorId: string,
+): Promise<ReputationSnapshot> {
+  await resolveOptionalUser(authHeader);
+  const record = await findEngineContractorById(contractorId);
+  if (!record || !isPubliclyAdmittedContractor(record)) {
+    throw contractorNotFoundError();
+  }
+  recordDomainEvent('matching', 'get_public_contractor_reputation', 'ok');
+  return record.reputationSnapshot;
+}
+
+export async function getManualInviteCompatibility(
+  authHeader: string | undefined,
+  sessionId: string,
+  contractorId: string,
+): Promise<ManualInviteCompatibilityResponse> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getMyDiagnosticSession(authHeader, sessionId);
+  const result = requireCompletedResult(session);
+  const approvedTz = buildApprovedTechnicalSpec(session, result);
+  const record = await findEngineContractorById(contractorId);
+  if (!record) {
+    throw contractorNotFoundError();
+  }
+  const existingOrder = await getMatchingRepository().findMarketplaceOrderBySessionId(session.id);
+
+  const compatibility = await checkManualInviteCompatibility({
+    contractor: record,
+    session,
+    result,
+    approvedTz,
+    industry: workspace.profile.industry.value,
+    systems: workspace.systems,
+    existingOrder,
+  });
+
+  recordDomainEvent('matching', 'check_manual_invite_compatibility', 'ok');
+  return compatibility;
 }
 
 function buildTzSnapshot(approvedTz: TechnicalSpecification): CollaborationProposalTzSnapshot {
@@ -1111,16 +1778,28 @@ export async function sendCollaborationProposals(
   const repository = getMatchingRepository();
 
   const contractorIds = Array.from(new Set(input.contractorIds));
-  const mergedContractors = await loadMergedContractors();
-  const contractorsById = new Map(
-    mergedContractors.map((contractor) => [contractor.id, contractor]),
-  );
+  const engineContractors = await loadMergedEngineContractors();
+  const engineById = new Map(engineContractors.map((record) => [record.id, record]));
   const selectedContractors = contractorIds.map((contractorId) => {
-    const contractor = contractorsById.get(contractorId);
-    if (!contractor) {
+    const record = engineById.get(contractorId);
+    if (!record) {
       throw contractorNotFoundError();
     }
-    return contractor;
+    if (record.lifecycleStatus !== 'approved') {
+      throw new AppError(
+        'CONTRACTOR_NOT_ELIGIBLE',
+        'Нельзя отправить приглашение неверифицированному или приостановленному исполнителю',
+        409,
+      );
+    }
+    if (record.reputationSnapshot.transactional.hasActiveBlockingRestriction) {
+      throw new AppError(
+        'CONTRACTOR_RESTRICTED',
+        'У исполнителя действует блокирующее ограничение на получение новых приглашений',
+        409,
+      );
+    }
+    return record.summary;
   });
 
   const existingOrder = await repository.findMarketplaceOrderBySessionId(session.id);
@@ -2758,6 +3437,14 @@ export async function respondToCollaborationProposal(
   });
 
   recordDomainEvent('matching', 'respond_proposal', input.action);
+  if (input.action === 'decline') {
+    await emitMatchingInvalidation({
+      trigger: 'InvitationStatusChanged',
+      sessionId: proposal.sessionId,
+      contractorId: executor.contractorId,
+      reason: `Исполнитель «${executor.displayName}» отклонил персональное приглашение — рекомендуется обновить подбор.`,
+    });
+  }
   const projectedProposal = await projectProposalForExecutor(
     updatedProposal,
     executor.contractorId,

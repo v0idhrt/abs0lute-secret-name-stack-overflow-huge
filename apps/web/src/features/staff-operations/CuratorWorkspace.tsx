@@ -1,4 +1,5 @@
 import {
+  CONTRACTOR_VIOLATION_SEVERITY_LABELS,
   type CuratorUser,
   DEAL_FORMAT_LABELS,
   DELAY_FAULT_PARTY_LABELS,
@@ -8,7 +9,9 @@ import {
   type ProjectDeal,
   SAFE_DEAL_STATUS_LABELS,
 } from '@app/shared';
-import { Area, BADGE, BUTTON, Form, PANEL, QueryState, Select } from './ui';
+import { useState } from 'react';
+import { AssociationExpertSupportPanel } from '@/features/expert-workspace';
+import { Area, BADGE, BUTTON, FIELD, Form, PANEL, QueryState, Select } from './ui';
 import { useCheckpoint, useCuratorQueue, useValidateMetrics } from './use-staff-operations';
 
 const DATE = (value: string | null) => (value ? new Date(value).toLocaleString('ru-RU') : '—');
@@ -106,6 +109,8 @@ function CheckpointForms({ token, deal }: { token: string; deal: ProjectDeal }) 
   const delay = useCheckpoint(token, deal.id);
   const dispute = useCheckpoint(token, deal.id);
   const notEvaluated = useCheckpoint(token, deal.id);
+  const violation = useCheckpoint(token, deal.id);
+  const revoke = useCheckpoint(token, deal.id);
   return (
     <section aria-label="Действия куратора" className="space-y-3">
       <h6 className="font-medium">Контрольные точки куратора</h6>
@@ -187,6 +192,60 @@ function CheckpointForms({ token, deal }: { token: string; deal: ProjectDeal }) 
               className={BUTTON}
             >
               Отметить «Эффективность не оценена»
+            </button>
+          </Form>
+        </div>
+        <div className={PANEL}>
+          <Form
+            label="Фиксация подтверждённого нарушения"
+            action={violation}
+            reset
+            success="Нарушение зафиксировано"
+          >
+            <Select
+              name="violationSeverity"
+              label="Степень нарушения"
+              options={{
+                ranking_warning: CONTRACTOR_VIOLATION_SEVERITY_LABELS.ranking_warning,
+                blocking_restriction: CONTRACTOR_VIOLATION_SEVERITY_LABELS.blocking_restriction,
+              }}
+            />
+            <label className="flex items-start gap-2">
+              <input type="checkbox" name="publiclyDisclosable" className="mt-1" />
+              Публично раскрывать предупреждение о нарушении
+            </label>
+            <Area
+              name="comment"
+              label="Основание и комментарий (обязательно)"
+              required
+              minLength={2}
+              maxLength={2000}
+            />
+            <button type="submit" name="action" value="record_violation" className={BUTTON}>
+              Зафиксировать нарушение
+            </button>
+          </Form>
+        </div>
+        <div className={PANEL}>
+          <Form
+            label="Отмена решения о нарушении"
+            action={revoke}
+            reset
+            success="Решение о нарушении отменено"
+          >
+            <label className="block">
+              Идентификатор нарушения
+              <input className={FIELD} name="violationId" required minLength={1} maxLength={120} />
+            </label>
+            <Area
+              name="comment"
+              label="Причина отмены (обязательно)"
+              required
+              minLength={2}
+              maxLength={2000}
+            />
+            <button type="submit" name="action" value="revoke_violation" className={BUTTON}>
+              Отменить решение о нарушении
             </button>
           </Form>
         </div>
@@ -343,6 +402,7 @@ export function CuratorWorkspace({
   onLogout: () => void;
 }) {
   const queue = useCuratorQueue(token);
+  const [view, setView] = useState<'primary' | 'association'>('primary');
   return (
     <section
       aria-label="Кабинет куратора безопасных сделок"
@@ -361,26 +421,51 @@ export function CuratorWorkspace({
         </button>
       </header>
 
-      <QueryState query={queue} />
+      <nav aria-label="Режим кабинета куратора" className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={BUTTON}
+          aria-pressed={view === 'primary'}
+          onClick={() => setView('primary')}
+        >
+          Основная очередь
+        </button>
+        <button
+          type="button"
+          className={BUTTON}
+          aria-pressed={view === 'association'}
+          onClick={() => setView('association')}
+        >
+          Экспертное сопровождение (FLOW 07)
+        </button>
+      </nav>
 
-      {queue.data && (
+      {view === 'association' ? (
+        <AssociationExpertSupportPanel token={token} />
+      ) : (
         <>
-          <section aria-label="Сводка куратора" className="grid gap-3 sm:grid-cols-3">
-            <Counter label="Открытые споры" value={queue.data.openDisputesCount} />
-            <Counter
-              label="Ожидают проверки метрик"
-              value={queue.data.pendingMetricsValidationCount}
-            />
-            <Counter label="Просроченные этапы" value={queue.data.overdueDealsCount} />
-          </section>
+          <QueryState query={queue} />
 
-          <section aria-label="Сделки куратора" className="space-y-4">
-            <h4 className="font-medium">Безопасные сделки</h4>
-            {queue.data.deals.length === 0 && <p>Активных сделок для сопровождения нет.</p>}
-            {queue.data.deals.map((deal) => (
-              <DealCard key={deal.id} token={token} deal={deal} />
-            ))}
-          </section>
+          {queue.data && (
+            <>
+              <section aria-label="Сводка куратора" className="grid gap-3 sm:grid-cols-3">
+                <Counter label="Открытые споры" value={queue.data.openDisputesCount} />
+                <Counter
+                  label="Ожидают проверки метрик"
+                  value={queue.data.pendingMetricsValidationCount}
+                />
+                <Counter label="Просроченные этапы" value={queue.data.overdueDealsCount} />
+              </section>
+
+              <section aria-label="Сделки куратора" className="space-y-4">
+                <h4 className="font-medium">Безопасные сделки</h4>
+                {queue.data.deals.length === 0 && <p>Активных сделок для сопровождения нет.</p>}
+                {queue.data.deals.map((deal) => (
+                  <DealCard key={deal.id} token={token} deal={deal} />
+                ))}
+              </section>
+            </>
+          )}
         </>
       )}
     </section>

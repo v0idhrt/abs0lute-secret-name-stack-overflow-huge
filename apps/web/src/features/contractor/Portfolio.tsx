@@ -1,4 +1,5 @@
 import {
+  CASE_COMPLETION_STATUS_LABELS,
   CASE_VERIFICATION_STATUS_LABELS,
   type ContractorFullProfile,
   type ContractorPortfolioCase,
@@ -18,7 +19,7 @@ const groups = {
 export function Portfolio({ profile, token }: { profile: ContractorFullProfile; token: string }) {
   const [adding, setAdding] = useState(false);
   return (
-    <section className={panel}>
+    <section className={panel} id="portfolio">
       <h2>Портфолио</h2>
       {Object.entries(groups).map(([key, title]) => {
         const items = profile.cases.filter(
@@ -49,14 +50,26 @@ export function Portfolio({ profile, token }: { profile: ContractorFullProfile; 
 function CaseCard({ item, token }: { item: ContractorPortfolioCase; token: string }) {
   const [editing, setEditing] = useState(false);
   return (
-    <article className={panel}>
+    <article className={panel} id={`portfolio-case-${item.id}`} aria-label={`Кейс «${item.title}»`}>
       <h4 className="font-medium">
         {item.title} {item.isNda && '· NDA'}
       </h4>
       <p>
-        {CASE_VERIFICATION_STATUS_LABELS[item.verificationStatus]} · {item.clientIndustry} ·{' '}
-        {item.periodLabel}
+        {CASE_VERIFICATION_STATUS_LABELS[item.verificationStatus]}
+        {item.completionStatus === 'in_progress_confirmed_participation' &&
+          ` · ${CASE_COMPLETION_STATUS_LABELS[item.completionStatus]}`}{' '}
+        · {item.clientIndustry} · {item.periodLabel}
       </p>
+      {item.verifiedFacts && item.verifiedFacts.length > 0 && (
+        <section aria-label="Подтверждённые факты кейса">
+          <p>Подтверждённые менеджером факты:</p>
+          <ul className="list-disc pl-5">
+            {item.verifiedFacts.map((fact) => (
+              <li key={fact}>{fact}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       <p>
         {item.businessProblem} · {item.solutionDescription}
       </p>
@@ -165,6 +178,12 @@ function CaseEditor({
             defaultValue={item?.nonCommercialSubtype ?? 'pet_project'}
           />
         )}
+        <Select
+          label="Статус завершённости проекта"
+          name="completionStatus"
+          options={CASE_COMPLETION_STATUS_LABELS}
+          defaultValue={item?.completionStatus ?? 'completed'}
+        />
         <Field label="Название заказчика" name="clientName" defaultValue={item?.clientName ?? ''} />
         <Field
           label="Отрасль заказчика"

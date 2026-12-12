@@ -10,18 +10,26 @@ import type {
   CustomerReviewDeliveryRequest,
   DealFormat,
   DesiredTimeline,
+  DiagnosticSessionSummary,
   FullTzAccessMode,
+  ListDiagnosticSessionsResponse,
   ListProjectDealsResponse,
+  ManualInviteCompatibilityResponse,
   MarketplaceOrder,
+  MatchedContractorItem,
+  MatchingCandidateCategory,
+  MatchingRunDetailResponse,
   OrderBid,
   OrderBudgetMode,
   OrderChatThread,
   OrderTimelineMode,
   ProjectDeal,
   ProjectMatchingResponse,
+  PublicPortfolioCaseDetail,
   PublishMarketplaceOrderRequest,
   SendCollaborationProposalsRequest,
   SendCollaborationProposalsResponse,
+  TriggerProjectMatchingRequest,
 } from '@app/shared';
 import {
   CounterpartyConfirmMetricsRequestSchema,
@@ -49,6 +57,13 @@ export const dealsKey = (token: string, sessionId: string) =>
 export const collaborationKey = (token: string, sessionId: string) =>
   [...projectKey(token, sessionId), 'collaboration'] as const;
 export const auth = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
+export const optionalAuth = (token?: string | null) =>
+  token ? { headers: { Authorization: `Bearer ${token}` } } : undefined;
+
+export function resolveCandidateCategory(item: MatchedContractorItem): MatchingCandidateCategory {
+  if (item.category) return item.category;
+  return item.relevanceScore >= 80 ? 'HIGH_RELEVANCE' : 'SUITABLE';
+}
 
 export async function readResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
@@ -90,26 +105,139 @@ export function useProjectMatching(token: string, sessionId: string) {
     // При возврате с этапа 7 у того же проекта могут измениться ТЗ и примечания.
     gcTime: 0,
     refetchInterval: (query) => (query.state.data?.proposals.length ? 30_000 : false),
-    select: (project) => ({
-      ...project,
-      recommendedContractors: [...project.recommendedContractors].sort(
-        (a, b) => b.relevanceScore - a.relevanceScore,
-      ),
-    }),
+    select: (project) => {
+      if (project.topRecommendations !== undefined) {
+        return project;
+      }
+      return {
+        ...project,
+        recommendedContractors: [...project.recommendedContractors].sort((a, b) => {
+          if (a.rankPosition != null && b.rankPosition != null) {
+            return a.rankPosition - b.rankPosition;
+          }
+          return b.relevanceScore - a.relevanceScore;
+        }),
+      };
+    },
   });
 }
 
-export function useContractorProfile(token: string, contractorId: string, sessionId: string) {
+export function useTriggerProjectMatching(token: string, sessionId: string) {
+  const client = useQueryClient();
+  const queryKey = projectKey(token, sessionId);
+  return useMutation({
+    mutationFn: async (input: TriggerProjectMatchingRequest = { forceRecalculate: true }) =>
+      readResponse<MatchingRunDetailResponse>(
+        await projectApi.matching.$post({ param: { sessionId }, json: input }, auth(token)),
+      ),
+    onSuccess: async (result) => {
+      await client.cancelQueries({ queryKey, exact: true });
+      const existing = client.getQueryData<ProjectMatchingResponse>(queryKey);
+      if (existing) {
+        client.setQueryData<ProjectMatchingResponse>(queryKey, {
+          ...existing,
+          latestMatchingRun: result.run,
+          topRecommendations: result.topRecommendations,
+          otherSuitableCandidates: result.otherSuitableCandidates,
+          conditionalCandidates: result.conditionalCandidates,
+          riskSeparatedCandidates: result.riskSeparatedCandidates,
+          recommendedContractors: [
+            ...result.topRecommendations,
+            ...result.otherSuitableCandidates,
+            ...result.conditionalCandidates,
+            ...result.riskSeparatedCandidates,
+          ],
+        });
+      } else {
+        await client.invalidateQueries({ queryKey, exact: true });
+      }
+    },
+  });
+}
+
+export function useContractorProfile(
+  token: string | null | undefined,
+  contractorId: string,
+  sessionId?: string | null,
+) {
   return useQuery({
-    queryKey: [...projectKey(token, sessionId), 'contractor', contractorId],
+    queryKey: ['contractor-profile', token ?? 'guest', sessionId ?? 'none', contractorId] as const,
     queryFn: async () =>
       readResponse<ContractorProfileDetailResponse>(
         await matching.contractors[':contractorId'].$get(
-          { param: { contractorId }, query: { sessionId } },
-          auth(token),
+          {
+            param: { contractorId },
+            query: sessionId ? { sessionId } : {},
+          },
+          optionalAuth(token),
         ),
       ),
     gcTime: 0,
+  });
+}
+
+export function usePublicCaseDetail(
+  token: string | null | undefined,
+  caseId: string | null,
+  sessionId?: string | null,
+) {
+  return useQuery({
+    queryKey: ['public-case-detail', token ?? 'guest', sessionId ?? 'none', caseId] as const,
+    queryFn: async (): Promise<PublicPortfolioCaseDetail | null> => {
+      if (!caseId) return null;
+      const response = await matching.cases[':caseId'].$get(
+        {
+          param: { caseId },
+          query: sessionId ? { sessionId } : {},
+        },
+        optionalAuth(token),
+      );
+      if (response.status === 404) return null;
+      return readResponse<PublicPortfolioCaseDetail>(response);
+    },
+    enabled: Boolean(caseId),
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useManualInviteCompatibility(
+  token: string | null | undefined,
+  sessionId: string | null | undefined,
+  contractorId: string | null | undefined,
+) {
+  return useQuery({
+    queryKey: ['manual-invite-compatibility', token, sessionId, contractorId] as const,
+    queryFn: async (): Promise<ManualInviteCompatibilityResponse | null> => {
+      if (!token || !sessionId || !contractorId) return null;
+      return readOptional<ManualInviteCompatibilityResponse | null>(
+        projectApi.contractors[':contractorId'].compatibility.$get(
+          { param: { sessionId, contractorId } },
+          auth(token),
+        ),
+        null,
+      );
+    },
+    enabled: Boolean(token && sessionId && contractorId),
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useCustomerCompletedProjects(token: string | null | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ['customer-completed-projects', token] as const,
+    queryFn: async (): Promise<DiagnosticSessionSummary[]> => {
+      if (!token) return [];
+      const data = await readOptional<ListDiagnosticSessionsResponse>(
+        apiClient.api.v1.diagnostic.sessions.$get({ query: {} }, auth(token)),
+        { sessions: [] },
+      );
+      return data.sessions.filter((session) => session.status === 'completed');
+    },
+    enabled: Boolean(token) && enabled,
+    gcTime: 0,
+    retry: false,
   });
 }
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
+import { subscribeMatchingInvalidation } from '@api/core/matching-invalidation';
 import type {
   AllowedDealFormat,
   CollaborationProposal,
@@ -10,6 +11,8 @@ import type {
   ContractorVerificationStatus,
   DesiredTimeline,
   MarketplaceOrder,
+  MatchingCandidate,
+  MatchingRun,
   OrderBid,
   OrderChatThread,
 } from '@app/shared';
@@ -21,9 +24,13 @@ import {
   executorProposalInbox,
   type MarketplaceOrderBidRow,
   type MarketplaceOrderRow,
+  type MatchingCandidateRow,
+  type MatchingRunRow,
   marketplaceOrderBids,
   marketplaceOrders,
+  matchingCandidates,
   matchingContractors,
+  matchingRuns,
   type OrderChatThreadRow,
   orderChatThreads,
 } from './matching.schema';
@@ -74,6 +81,11 @@ export interface UpdateCollaborationProposalPatch {
 
 export type StoredOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };
 
+export interface MatchingRunWithCandidates {
+  run: MatchingRun;
+  candidates: MatchingCandidate[];
+}
+
 export interface MatchingRepository {
   listContractors(): Promise<ContractorSummary[]>;
   findContractorById(contractorId: string): Promise<ContractorSummary | null>;
@@ -119,6 +131,19 @@ export interface MatchingRepository {
   saveExecutorProposalInbox(
     item: ExecutorProposalInboxMetadata,
   ): Promise<ExecutorProposalInboxMetadata>;
+  saveMatchingRunWithCandidates(
+    run: MatchingRun,
+    candidates: MatchingCandidate[],
+  ): Promise<MatchingRunWithCandidates>;
+  findLatestMatchingRunByProjectId(projectId: string): Promise<MatchingRunWithCandidates | null>;
+  findMatchingRunById(runId: string): Promise<MatchingRunWithCandidates | null>;
+  markMatchingRunsOutdatedByProject(projectId: string, reason: string): Promise<number>;
+  markMatchingRunsOutdatedByContractor(
+    contractorId: string,
+    reason: string,
+    includeAllCompleted?: boolean,
+  ): Promise<number>;
+  markMatchingRunOutdatedById(runId: string, reason: string): Promise<MatchingRun | null>;
 }
 
 type StoredCollaborationProposal = CollaborationProposal & { createdByUserId: string };
@@ -203,6 +228,54 @@ function mapProposalRow(
 
 function mapSeedProposal(proposal: SeedCollaborationProposal): StoredCollaborationProposal {
   return structuredClone(proposal);
+}
+
+function mapMatchingRunRow(row: MatchingRunRow): MatchingRun {
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    specificationVersionId: row.specificationVersionId,
+    specificationVersionNumber: row.specificationVersionNumber,
+    initiatedBy: row.initiatedBy,
+    requirements: row.requirements,
+    policyVersion: row.policyVersion,
+    rotationKey: row.rotationKey,
+    status: row.status,
+    outcome: row.outcome,
+    rejectionSummary: row.rejectionSummary ?? null,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt ? row.completedAt.toISOString() : null,
+    outdatedReason: row.outdatedReason ?? null,
+    errorCode: row.errorCode ?? null,
+  };
+}
+
+function mapMatchingCandidateRow(row: MatchingCandidateRow): MatchingCandidate {
+  return {
+    id: row.id,
+    matchingRunId: row.matchingRunId,
+    contractorId: row.contractorId,
+    category: row.category,
+    rankPosition: row.rankPosition ?? null,
+    hasRiskWarningSeparation: row.hasRiskWarningSeparation,
+    mandatoryChecks: row.mandatoryChecks,
+    preferredMatches: row.preferredMatches,
+    evidence: row.evidence,
+    explanations: row.explanations,
+    missingInformation: row.missingInformation,
+    riskReference: row.riskReference,
+    exclusionReasons: row.exclusionReasons,
+    sourceVersions: row.sourceVersions,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function sortStoredCandidates(candidates: MatchingCandidate[]): MatchingCandidate[] {
+  return [...candidates].sort((left, right) => {
+    const leftRank = left.rankPosition ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = right.rankPosition ?? Number.MAX_SAFE_INTEGER;
+    return leftRank - rightRank || left.contractorId.localeCompare(right.contractorId);
+  });
 }
 
 export class DrizzleMatchingRepository implements MatchingRepository {
@@ -574,6 +647,160 @@ export class DrizzleMatchingRepository implements MatchingRepository {
       .returning();
     return row?.details ?? item;
   }
+
+  async saveMatchingRunWithCandidates(
+    run: MatchingRun,
+    candidates: MatchingCandidate[],
+  ): Promise<MatchingRunWithCandidates> {
+    const db = getDb();
+    await db
+      .insert(matchingRuns)
+      .values({
+        id: run.id,
+        projectId: run.projectId,
+        specificationVersionId: run.specificationVersionId,
+        specificationVersionNumber: run.specificationVersionNumber,
+        initiatedBy: run.initiatedBy,
+        requirements: run.requirements,
+        policyVersion: run.policyVersion,
+        rotationKey: run.rotationKey,
+        status: run.status,
+        outcome: run.outcome,
+        rejectionSummary: run.rejectionSummary,
+        outdatedReason: run.outdatedReason,
+        errorCode: run.errorCode,
+        createdAt: new Date(run.createdAt),
+        completedAt: run.completedAt ? new Date(run.completedAt) : null,
+      })
+      .onConflictDoUpdate({
+        target: matchingRuns.id,
+        set: {
+          status: run.status,
+          outcome: run.outcome,
+          rejectionSummary: run.rejectionSummary,
+          outdatedReason: run.outdatedReason,
+          errorCode: run.errorCode,
+          completedAt: run.completedAt ? new Date(run.completedAt) : null,
+        },
+      });
+
+    if (candidates.length > 0) {
+      await db.delete(matchingCandidates).where(eq(matchingCandidates.matchingRunId, run.id));
+      await db.insert(matchingCandidates).values(
+        candidates.map((candidate) => ({
+          id: candidate.id,
+          matchingRunId: run.id,
+          contractorId: candidate.contractorId,
+          category: candidate.category,
+          rankPosition: candidate.rankPosition,
+          hasRiskWarningSeparation: candidate.hasRiskWarningSeparation,
+          mandatoryChecks: candidate.mandatoryChecks,
+          preferredMatches: candidate.preferredMatches,
+          evidence: candidate.evidence,
+          explanations: candidate.explanations,
+          missingInformation: candidate.missingInformation,
+          riskReference: candidate.riskReference,
+          exclusionReasons: candidate.exclusionReasons,
+          sourceVersions: candidate.sourceVersions,
+          createdAt: new Date(candidate.createdAt),
+        })),
+      );
+    }
+
+    return {
+      run: structuredClone(run),
+      candidates: sortStoredCandidates(structuredClone(candidates)),
+    };
+  }
+
+  async findLatestMatchingRunByProjectId(
+    projectId: string,
+  ): Promise<MatchingRunWithCandidates | null> {
+    const [row] = await getDb()
+      .select()
+      .from(matchingRuns)
+      .where(eq(matchingRuns.projectId, projectId))
+      .orderBy(desc(matchingRuns.createdAt))
+      .limit(1);
+    if (!row) {
+      return null;
+    }
+    const candidateRows = await getDb()
+      .select()
+      .from(matchingCandidates)
+      .where(eq(matchingCandidates.matchingRunId, row.id));
+    return {
+      run: mapMatchingRunRow(row),
+      candidates: sortStoredCandidates(candidateRows.map(mapMatchingCandidateRow)),
+    };
+  }
+
+  async findMatchingRunById(runId: string): Promise<MatchingRunWithCandidates | null> {
+    const [row] = await getDb()
+      .select()
+      .from(matchingRuns)
+      .where(eq(matchingRuns.id, runId))
+      .limit(1);
+    if (!row) {
+      return null;
+    }
+    const candidateRows = await getDb()
+      .select()
+      .from(matchingCandidates)
+      .where(eq(matchingCandidates.matchingRunId, row.id));
+    return {
+      run: mapMatchingRunRow(row),
+      candidates: sortStoredCandidates(candidateRows.map(mapMatchingCandidateRow)),
+    };
+  }
+
+  async markMatchingRunsOutdatedByProject(projectId: string, reason: string): Promise<number> {
+    const rows = await getDb()
+      .update(matchingRuns)
+      .set({ status: 'OUTDATED', outdatedReason: reason })
+      .where(and(eq(matchingRuns.projectId, projectId), eq(matchingRuns.status, 'COMPLETED')))
+      .returning({ id: matchingRuns.id });
+    return rows.length;
+  }
+
+  async markMatchingRunsOutdatedByContractor(
+    contractorId: string,
+    reason: string,
+    includeAllCompleted = false,
+  ): Promise<number> {
+    const db = getDb();
+    if (includeAllCompleted) {
+      const rows = await db
+        .update(matchingRuns)
+        .set({ status: 'OUTDATED', outdatedReason: reason })
+        .where(eq(matchingRuns.status, 'COMPLETED'))
+        .returning({ id: matchingRuns.id });
+      return rows.length;
+    }
+    const candidateRows = await db
+      .select({ matchingRunId: matchingCandidates.matchingRunId })
+      .from(matchingCandidates)
+      .where(eq(matchingCandidates.contractorId, contractorId));
+    const runIds = Array.from(new Set(candidateRows.map((row) => row.matchingRunId)));
+    if (runIds.length === 0) {
+      return 0;
+    }
+    const rows = await db
+      .update(matchingRuns)
+      .set({ status: 'OUTDATED', outdatedReason: reason })
+      .where(and(inArray(matchingRuns.id, runIds), eq(matchingRuns.status, 'COMPLETED')))
+      .returning({ id: matchingRuns.id });
+    return rows.length;
+  }
+
+  async markMatchingRunOutdatedById(runId: string, reason: string): Promise<MatchingRun | null> {
+    const [row] = await getDb()
+      .update(matchingRuns)
+      .set({ status: 'OUTDATED', outdatedReason: reason })
+      .where(eq(matchingRuns.id, runId))
+      .returning();
+    return row ? mapMatchingRunRow(row) : null;
+  }
 }
 
 export class InMemoryMatchingRepository implements MatchingRepository {
@@ -583,6 +810,10 @@ export class InMemoryMatchingRepository implements MatchingRepository {
   private bidsById = new Map<string, OrderBid>();
   private threadsById = new Map<string, StoredOrderChatThread>();
   private inboxByProposalId = new Map<string, ExecutorProposalInboxMetadata>();
+  private matchingRunsById = new Map<string, MatchingRun>();
+  private matchingCandidatesByRunId = new Map<string, MatchingCandidate[]>();
+  private matchingRunSequence = 0;
+  private matchingRunOrder = new Map<string, number>();
 
   constructor() {
     this.reset();
@@ -608,6 +839,10 @@ export class InMemoryMatchingRepository implements MatchingRepository {
     this.inboxByProposalId = new Map(
       DEFAULT_SEED_INBOX_METADATA.map((item) => [item.proposalId, structuredClone(item)]),
     );
+    this.matchingRunsById.clear();
+    this.matchingCandidatesByRunId.clear();
+    this.matchingRunOrder.clear();
+    this.matchingRunSequence = 0;
   }
 
   async listContractors(): Promise<ContractorSummary[]> {
@@ -823,7 +1058,138 @@ export class InMemoryMatchingRepository implements MatchingRepository {
     this.inboxByProposalId.set(item.proposalId, structuredClone(item));
     return structuredClone(item);
   }
+
+  async saveMatchingRunWithCandidates(
+    run: MatchingRun,
+    candidates: MatchingCandidate[],
+  ): Promise<MatchingRunWithCandidates> {
+    this.matchingRunsById.set(run.id, structuredClone(run));
+    if (!this.matchingRunOrder.has(run.id)) {
+      this.matchingRunSequence += 1;
+      this.matchingRunOrder.set(run.id, this.matchingRunSequence);
+    }
+    const deduped = Array.from(
+      new Map(candidates.map((candidate) => [candidate.contractorId, candidate])).values(),
+    );
+    const sorted = sortStoredCandidates(structuredClone(deduped));
+    this.matchingCandidatesByRunId.set(run.id, sorted);
+    return {
+      run: structuredClone(run),
+      candidates: structuredClone(sorted),
+    };
+  }
+
+  async findLatestMatchingRunByProjectId(
+    projectId: string,
+  ): Promise<MatchingRunWithCandidates | null> {
+    const runs = Array.from(this.matchingRunsById.values())
+      .filter((run) => run.projectId === projectId)
+      .sort(
+        (left, right) =>
+          right.createdAt.localeCompare(left.createdAt) ||
+          (this.matchingRunOrder.get(right.id) ?? 0) - (this.matchingRunOrder.get(left.id) ?? 0),
+      );
+    const latest = runs[0];
+    if (!latest) {
+      return null;
+    }
+    const candidates = this.matchingCandidatesByRunId.get(latest.id) ?? [];
+    return {
+      run: structuredClone(latest),
+      candidates: sortStoredCandidates(structuredClone(candidates)),
+    };
+  }
+
+  async findMatchingRunById(runId: string): Promise<MatchingRunWithCandidates | null> {
+    const run = this.matchingRunsById.get(runId);
+    if (!run) {
+      return null;
+    }
+    const candidates = this.matchingCandidatesByRunId.get(runId) ?? [];
+    return {
+      run: structuredClone(run),
+      candidates: sortStoredCandidates(structuredClone(candidates)),
+    };
+  }
+
+  async markMatchingRunsOutdatedByProject(projectId: string, reason: string): Promise<number> {
+    let updated = 0;
+    for (const [id, run] of this.matchingRunsById.entries()) {
+      if (run.projectId === projectId && run.status === 'COMPLETED') {
+        this.matchingRunsById.set(id, {
+          ...run,
+          status: 'OUTDATED',
+          outdatedReason: reason,
+        });
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
+  async markMatchingRunsOutdatedByContractor(
+    contractorId: string,
+    reason: string,
+    includeAllCompleted = false,
+  ): Promise<number> {
+    let updated = 0;
+    for (const [id, run] of this.matchingRunsById.entries()) {
+      if (run.status !== 'COMPLETED') {
+        continue;
+      }
+      const candidates = this.matchingCandidatesByRunId.get(id) ?? [];
+      const containsContractor =
+        includeAllCompleted || candidates.some((c) => c.contractorId === contractorId);
+      if (containsContractor) {
+        this.matchingRunsById.set(id, {
+          ...run,
+          status: 'OUTDATED',
+          outdatedReason: reason,
+        });
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
+  async markMatchingRunOutdatedById(runId: string, reason: string): Promise<MatchingRun | null> {
+    const run = this.matchingRunsById.get(runId);
+    if (!run) {
+      return null;
+    }
+    const updated: MatchingRun = {
+      ...run,
+      status: 'OUTDATED',
+      outdatedReason: reason,
+    };
+    this.matchingRunsById.set(runId, updated);
+    return structuredClone(updated);
+  }
 }
+
+let invalidationSubscribed = false;
+
+function ensureMatchingInvalidationSubscription(): void {
+  if (invalidationSubscribed) {
+    return;
+  }
+  invalidationSubscribed = true;
+  subscribeMatchingInvalidation(async (signal) => {
+    const repository = getMatchingRepository();
+    if (signal.sessionId) {
+      await repository.markMatchingRunsOutdatedByProject(signal.sessionId, signal.reason);
+    }
+    if (signal.contractorId) {
+      await repository.markMatchingRunsOutdatedByContractor(
+        signal.contractorId,
+        signal.reason,
+        signal.trigger === 'ContractorVerified',
+      );
+    }
+  });
+}
+
+ensureMatchingInvalidationSubscription();
 
 const inMemoryMatchingRepository = new InMemoryMatchingRepository();
 let drizzleMatchingRepository: DrizzleMatchingRepository | null = null;

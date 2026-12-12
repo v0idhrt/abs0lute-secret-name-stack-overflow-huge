@@ -6,6 +6,7 @@ import { seedCollaboration } from '@api/modules/collaboration';
 import { seedContractors } from '@api/modules/contractor';
 import { seedDeals } from '@api/modules/deals';
 import { seedDiagnosticRagCases } from '@api/modules/diagnostic';
+import { seedExpertSupport } from '@api/modules/expert';
 import { seedMatchingContractors } from '@api/modules/matching';
 import { systemAuditEvents } from '@api/modules/system/system.schema';
 import { count } from 'drizzle-orm';
@@ -36,6 +37,7 @@ export async function runMigrateAndSeed(databaseUrl = config.DATABASE_URL): Prom
     await seedDemoUsers(db);
     await seedDemoBusinessProfile(db);
     await seedDiagnosticRagCases(db);
+    await seedExpertSupport(db);
     await seedContractors(db);
     await seedMatchingContractors(db);
     await seedCollaboration(db);

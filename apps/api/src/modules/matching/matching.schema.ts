@@ -1,15 +1,36 @@
 import type {
   AllowedDealFormat,
+  CandidateSourceVersions,
   CollaborationProposalStatus,
   CollaborationProposalTzSnapshot,
   ContractorSummary,
   ContractorVerificationStatus,
   DesiredTimeline,
+  ExtractedProjectRequirement,
+  MandatoryRequirementCheck,
   MarketplaceOrder,
+  MatchingCandidateCategory,
+  MatchingEvidenceItem,
+  MatchingExplanationItem,
+  MatchingOutcome,
+  MatchingRejectionSummary,
+  MatchingRunStatus,
   OrderBid,
   OrderChatThread,
+  PreferredRequirementMatch,
+  PublicRiskWarning,
 } from '@app/shared';
-import { index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 export const matchingContractors = pgTable('matching_contractors', {
   id: text('id').primaryKey(),
@@ -136,9 +157,61 @@ export interface ExecutorProposalInboxMetadata {
   terminationReason?: string | null;
 }
 
+export const matchingRuns = pgTable(
+  'matching_runs',
+  {
+    id: text('id').primaryKey(),
+    projectId: uuid('project_id').notNull(),
+    specificationVersionId: text('specification_version_id').notNull(),
+    specificationVersionNumber: integer('specification_version_number').notNull(),
+    initiatedBy: text('initiated_by').notNull(),
+    requirements: jsonb('requirements').$type<ExtractedProjectRequirement[]>().notNull(),
+    policyVersion: text('policy_version').notNull(),
+    rotationKey: text('rotation_key').notNull(),
+    status: text('status').$type<MatchingRunStatus>().notNull(),
+    outcome: text('outcome').$type<MatchingOutcome>().notNull(),
+    rejectionSummary: jsonb('rejection_summary').$type<MatchingRejectionSummary | null>(),
+    outdatedReason: text('outdated_reason'),
+    errorCode: text('error_code'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [index('matching_runs_project_idx').on(table.projectId)],
+);
+
+export const matchingCandidates = pgTable(
+  'matching_candidates',
+  {
+    id: text('id').primaryKey(),
+    matchingRunId: text('matching_run_id').notNull(),
+    contractorId: text('contractor_id').notNull(),
+    category: text('category').$type<MatchingCandidateCategory>().notNull(),
+    rankPosition: integer('rank_position'),
+    hasRiskWarningSeparation: boolean('has_risk_warning_separation').notNull().default(false),
+    mandatoryChecks: jsonb('mandatory_checks').$type<MandatoryRequirementCheck[]>().notNull(),
+    preferredMatches: jsonb('preferred_matches').$type<PreferredRequirementMatch[]>().notNull(),
+    evidence: jsonb('evidence').$type<MatchingEvidenceItem[]>().notNull(),
+    explanations: jsonb('explanations').$type<MatchingExplanationItem[]>().notNull(),
+    missingInformation: jsonb('missing_information').$type<string[]>().notNull(),
+    riskReference: jsonb('risk_reference').$type<PublicRiskWarning[]>().notNull(),
+    exclusionReasons: jsonb('exclusion_reasons').$type<string[]>().notNull(),
+    sourceVersions: jsonb('source_versions').$type<CandidateSourceVersions>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('matching_candidates_run_idx').on(table.matchingRunId),
+    uniqueIndex('matching_candidates_run_contractor_uidx').on(
+      table.matchingRunId,
+      table.contractorId,
+    ),
+  ],
+);
+
 export type MatchingContractorRow = typeof matchingContractors.$inferSelect;
 export type CollaborationProposalRow = typeof collaborationProposals.$inferSelect;
 export type MarketplaceOrderRow = typeof marketplaceOrders.$inferSelect;
 export type MarketplaceOrderBidRow = typeof marketplaceOrderBids.$inferSelect;
 export type OrderChatThreadRow = typeof orderChatThreads.$inferSelect;
 export type ExecutorProposalInboxRow = typeof executorProposalInbox.$inferSelect;
+export type MatchingRunRow = typeof matchingRuns.$inferSelect;
+export type MatchingCandidateRow = typeof matchingCandidates.$inferSelect;

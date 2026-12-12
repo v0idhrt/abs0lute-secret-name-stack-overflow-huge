@@ -12,6 +12,7 @@ import {
   PrometheusTargetsResponseSchema,
   SystemDiagnosticsSchema,
   SystemHealthSchema,
+  SystemTeapotResponseSchema,
 } from '@app/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -81,6 +82,7 @@ describe('system module', () => {
     expect(spec.paths['/api/v1/system/prometheus/query']).toBeDefined();
     expect(spec.paths['/api/v1/system/prometheus/query-range']).toBeDefined();
     expect(spec.paths['/api/v1/system/prometheus/targets']).toBeDefined();
+    expect(spec.paths['/api/v1/system/teapot']).toBeDefined();
   });
 
   it('returns uniform structured 404 error', async () => {
@@ -354,5 +356,63 @@ describe('system module', () => {
       headers: { 'x-diagnostics-token': 'secret-diag-token-2026' },
     });
     expect(allowedRes.status).toBe(200);
+  });
+
+  it('serves RFC 2324 teapot easter egg, hints on health, and records Prometheus discovery metrics', async () => {
+    const healthRes = await app.request('/api/v1/system/health');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get('x-easter-egg')).toBe('GET /api/v1/system/teapot');
+    expect(healthRes.headers.get('x-built-with')).toContain('Bun');
+
+    const coffeeRes = await app.request('/api/v1/system/teapot', {
+      headers: { 'user-agent': 'Codex-Audit-Agent/1.0' },
+    });
+    expect(coffeeRes.status).toBe(418);
+    expect(coffeeRes.headers.get('x-greeting')).toBe('Privet s Region 93!');
+    expect(coffeeRes.headers.get('x-teapot-status')).toBe('short-and-stout');
+    expect(coffeeRes.headers.get('x-next-clue')).toBe('/api/v1/system/teapot?drink=tea');
+
+    const coffeeBody = SystemTeapotResponseSchema.parse(await coffeeRes.json());
+    expect(coffeeBody.status).toBe(418);
+    expect(coffeeBody.served).toBe(false);
+    expect(coffeeBody.drinkRequested).toBe('coffee');
+    expect(coffeeBody.message).toContain('Регион 93');
+    expect(coffeeBody.note).toContain('Воронки Инноваций');
+    expect(coffeeBody.discoveriesTotal).toBe(1);
+    expect(coffeeBody.nextClue).toBe('/api/v1/system/teapot?drink=tea');
+
+    const teaRes = await app.request('/api/v1/system/teapot?drink=tea', {
+      headers: { 'user-agent': 'curl/8.7.1' },
+    });
+    expect(teaRes.status).toBe(200);
+    expect(teaRes.headers.get('x-greeting')).toBe('Privet s Region 93!');
+    expect(teaRes.headers.get('x-achievement-unlocked')).toBe('curious-reviewer');
+
+    const teaBody = SystemTeapotResponseSchema.parse(await teaRes.json());
+    expect(teaBody.status).toBe(200);
+    expect(teaBody.served).toBe(true);
+    expect(teaBody.message).toContain('Регион 93');
+    expect(teaBody.achievement).toContain('Curious Reviewer');
+    expect(teaBody.discoveriesTotal).toBe(2);
+
+    const invalidRes = await app.request('/api/v1/system/teapot?drink=soda');
+    expect(invalidRes.status).toBe(400);
+
+    const metricsRes = await app.request('/api/v1/system/metrics');
+    expect(metricsRes.status).toBe(200);
+    const metricsText = await metricsRes.text();
+    expect(metricsText).toContain(
+      'platform_easter_egg_discoveries_total{egg="teapot",stage="418_coffee",caller="codex"} 1',
+    );
+    expect(metricsText).toContain(
+      'platform_easter_egg_discoveries_total{egg="teapot",stage="200_tea",caller="curl"} 1',
+    );
+    expect(metricsText).toContain(
+      'platform_domain_events_total{module="system",action="teapot_brew",outcome="teapot_418"} 1',
+    );
+    expect(metricsText).toContain(
+      'platform_domain_events_total{module="system",action="teapot_brew",outcome="tea_served"} 1',
+    );
+    expect(metricsText).toContain('platform_hackathon_coffee_cups_remaining 0');
   });
 });

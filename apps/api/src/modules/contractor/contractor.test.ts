@@ -9,11 +9,13 @@ import {
   ContractorFullProfileSchema,
   ContractorPortfolioCaseSchema,
   ContractorSummarySchema,
+  type ContractorViolationRecord,
   CustomDictionaryProposalSchema,
   ExecutorPhoneVerifyResponseSchema,
   InnLookupResponseSchema,
   InspectConfidentialDocumentResponseSchema,
   ManagerVerificationQueueResponseSchema,
+  OwnReputationDetailResponseSchema,
   SendExecutorPhoneCodeResponseSchema,
 } from '@app/shared';
 import { OpenAPIHono } from '@hono/zod-openapi';
@@ -360,7 +362,7 @@ describe('contractor', () => {
     ]);
     expect(
       all.find((p) => p.id === 'contractor-young-specialist')?.professionalReputation,
-    ).toMatchObject({ verifiedCommercialCasesCount: 0, nonCommercialCasesCount: 2 });
+    ).toMatchObject({ verifiedCommercialCasesCount: 2, nonCommercialCasesCount: 2 });
     const maria = ContractorFullProfileSchema.parse(await request(await demo('executor'), '/me'));
     expect(maria.professionalReputation).toMatchObject({
       verifiedCommercialCasesCount: 2,
@@ -545,5 +547,390 @@ describe('contractor', () => {
     });
     expect(result.cases[0]?.resultDescription).toContain('Быстрее на 70%');
     expect(result.professionalReputation.verifiedCommercialCasesCount).toBe(1);
+  });
+
+  it('updates availability status and validates available_from_date', async () => {
+    const { token } = await register();
+    await request(token, '/me/availability', { status: 'available_from_date' }, 400, 'PATCH');
+    const fromDate = ContractorFullProfileSchema.parse(
+      await request(
+        token,
+        '/me/availability',
+        { status: 'available_from_date', availableFromDate: '2026-06-15' },
+        200,
+        'PATCH',
+      ),
+    );
+    expect(fromDate.availability).toEqual({
+      status: 'available_from_date',
+      availableFromDate: '2026-06-15',
+      updatedAt: expect.any(String),
+    });
+    const accepting = ContractorFullProfileSchema.parse(
+      await request(token, '/me/availability', { status: 'accepting_orders' }, 200, 'PATCH'),
+    );
+    expect(accepting.availability).toEqual({
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: expect.any(String),
+    });
+  });
+
+  it('returns own reputation Screen 06.05 with sources, X-of-Y fractions and evidence levels', async () => {
+    const { token } = await register();
+    const draft = ContractorFullProfileSchema.parse(await request(token, '/me'));
+    await request(
+      token,
+      '/me/basic',
+      {
+        displayName: 'Интегратор Никита',
+        organizationFormat: 'individual',
+        shortDescription: 'Интеграции CRM и учётных систем',
+        services: ['Интеграция информационных систем', 'Аналитика данных'],
+        solutionTypes: ['CRM-система'],
+        technologies: ['Python'],
+        industries: ['Логистика'],
+        city: 'Москва',
+        workFormat: 'remote',
+      },
+      200,
+      'PUT',
+    );
+    await recordSafeDealAcceptedOnContractor({
+      contractorId: draft.id,
+      safeDealId: 'rep-safe-1',
+      obligationUnitId: 'rep-unit-1',
+      eventKey: 'rep-accept-1',
+      projectTitle: 'Интеграция CRM и 1С',
+      clientName: null,
+      clientIndustry: 'Логистика',
+      businessProblem: 'Заказы вводились дважды',
+      solutionType: 'CRM-система',
+      approach: 'system_integration',
+      usedAi: false,
+      solutionDescription: 'Двусторонний обмен сделками и остатками',
+      servicesProvided: ['Интеграция информационных систем'],
+      technologies: ['Python'],
+      actualCostRub: 200000,
+      actualDurationDays: 20,
+      completedOnTime: true,
+      metricsEvaluationApplicable: true,
+      metricsEvaluationDue: true,
+    });
+    await recordSafeDealVerifiedMetricsOnContractor({
+      contractorId: draft.id,
+      safeDealId: 'rep-safe-1',
+      obligationUnitId: 'rep-unit-1',
+      eventKey: 'rep-metrics-1',
+      metricsStatus: 'checked_by_curator',
+      verifiedMetricsSummary: [
+        {
+          metricName: 'Время обработки заявки',
+          unit: 'мин',
+          beforeValueLabel: '20',
+          afterValueLabel: '5',
+          effectSummary: 'Быстрее на 75%',
+          targetAchieved: true,
+          effectState: 'positive',
+        },
+      ],
+      achievedKpi: true,
+      evaluationPeriodLabel: '30 дней',
+    });
+
+    const own = OwnReputationDetailResponseSchema.parse(await request(token, '/me/reputation'));
+    expect(own.snapshot.transactional.acceptedWorks.formatted).toBe('1 из 1');
+    expect(own.snapshot.transactional.metricsVerifiedWhenDue.formatted).toBe('1 из 1');
+    expect(own.sources.map((source) => source.sourceFlow)).toEqual(
+      expect.arrayContaining(['FLOW_01', 'FLOW_03_04', 'FLOW_05']),
+    );
+    expect(own.appealAndCorrectionPaths).toHaveLength(3);
+    expect(own.confirmedFacts[0]).toMatchObject({
+      caseTitle: 'Интеграция CRM и 1С',
+      completionStatus: 'completed',
+    });
+    const integration = own.snapshot.professional.confirmedCompetencies.find(
+      (item) => item.name === 'Интеграция информационных систем',
+    );
+    expect(integration?.evidenceLevel).toBe('result_verified');
+    // A verified safe-deal metric upgrades only competencies exercised in that case.
+    expect(own.snapshot.professional.declaredCompetencies.map((item) => item.name)).toContain(
+      'Аналитика данных',
+    );
+  });
+
+  it('verifies cases partially and keeps incomplete projects out of completed commercials', async () => {
+    const { token } = await register();
+    const draft = ContractorFullProfileSchema.parse(await request(token, '/me'));
+    const id = draft.id;
+    await request(
+      token,
+      '/me/legal',
+      { legalStatus: 'self_employed', inn: '500100732259' },
+      200,
+      'PUT',
+    );
+    await request(token, '/me/verification/submit', {});
+    const manager = await demo('manager');
+    await request(manager, `/manager/applications/${id}/decide`, {
+      decision: 'approved',
+      comment: 'Профиль проверен',
+    });
+
+    const openProject = {
+      ...project,
+      title: 'Открытый проект без NDA',
+      clientName: 'ООО Открытый',
+      businessProblem: 'Заявки терялись в почте',
+      solutionDescription: 'Открытая архитектура интеграции',
+      resultDescription: 'Результат подтверждён заказчиком',
+      costRub: 120000,
+      isNda: false,
+      publicDisclosureScope: {
+        hideClientName: false,
+        hideArchitectureDetails: false,
+        hideProjectCost: false,
+        allowedResultSummary: null,
+      },
+    };
+    const partial = ContractorPortfolioCaseSchema.parse(
+      await request(token, '/me/cases', project, 201),
+    );
+    const incomplete = ContractorPortfolioCaseSchema.parse(
+      await request(token, '/me/cases', openProject, 201),
+    );
+    for (const item of [partial, incomplete]) {
+      const path = `/me/cases/${item.id}/documents`;
+      await request(token, path, contract, 201);
+      await request(
+        token,
+        path,
+        { kind: 'execution_or_payment_proof', fileName: 'act.txt', contentBase64OrText: 'Акт' },
+        201,
+      );
+    }
+    const partialFacts = ['Подтверждено участие в интеграции 1С и CRM по акту этапа 1'];
+    expect(
+      await request(manager, `/manager/cases/${id}/${partial.id}/decide`, {
+        decision: 'partially_verified',
+        comment: 'Подтверждён только акт этапа 1',
+        verifiedFacts: partialFacts,
+      }),
+    ).toMatchObject({
+      verificationStatus: 'partially_verified',
+      completionStatus: 'completed',
+      verifiedFacts: partialFacts,
+    });
+    expect(
+      await request(manager, `/manager/cases/${id}/${incomplete.id}/decide`, {
+        decision: 'verified',
+        comment: 'Участие подтверждено, проект продолжается',
+        completionStatus: 'in_progress_confirmed_participation',
+      }),
+    ).toMatchObject({
+      verificationStatus: 'verified',
+      completionStatus: 'in_progress_confirmed_participation',
+    });
+
+    const summary = ContractorSummarySchema.parse(await findPublicContractorById(id));
+    const partialCase = summary.cases.find((item) => item.id === partial.id);
+    const incompleteCase = summary.cases.find((item) => item.id === incomplete.id);
+    expect(partialCase).toMatchObject({
+      verificationLevel: 'partially_verified',
+      completionStatus: 'completed',
+      verifiedFacts: partialFacts,
+    });
+    expect(partialCase?.personalContribution).toContain('Детали личного вклада скрыты');
+    expect(incompleteCase).toMatchObject({
+      verificationLevel: 'verified',
+      completionStatus: 'in_progress_confirmed_participation',
+    });
+    expect(summary.reputationSnapshot?.professional).toMatchObject({
+      verifiedCompletedCommercialCasesCount: 0,
+      partiallyVerifiedCasesCount: 1,
+      verifiedIncompleteCommercialCasesCount: 1,
+    });
+    expectRedacted(summary);
+  });
+
+  it('merges stage deals by obligationUnitId and deduplicates repeated event keys', async () => {
+    const { token } = await register();
+    const profile = ContractorFullProfileSchema.parse(await request(token, '/me'));
+    const contractorId = profile.id;
+    const base: Omit<RecordSafeDealAcceptedInput, 'safeDealId'> = {
+      contractorId,
+      projectTitle: 'Этапный проект',
+      clientName: null,
+      clientIndustry: 'Логистика',
+      businessProblem: 'Нужна интеграция этапами',
+      solutionType: 'CRM-система',
+      approach: 'system_integration',
+      usedAi: false,
+      solutionDescription: 'Интеграция по этапам',
+      servicesProvided: ['Интеграция информационных систем'],
+      technologies: ['Python'],
+      actualCostRub: 300000,
+      actualDurationDays: 20,
+      completedOnTime: true,
+    };
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'stage-1',
+      obligationUnitId: 'unit-a',
+      eventKey: 'accept-stage-1',
+    });
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'stage-2',
+      obligationUnitId: 'unit-a',
+      eventKey: 'accept-stage-2',
+    });
+    // Duplicate delivery of the same event never double-counts the obligation.
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'stage-2',
+      obligationUnitId: 'unit-a',
+      eventKey: 'accept-stage-2',
+    });
+    let stored = ContractorFullProfileSchema.parse(
+      await findContractorFullProfileById(contractorId),
+    );
+    expect(stored.reputationSnapshot?.transactional.completedSafeDealsCount).toBe(1);
+    expect(stored.transactionalReputation.totalSafeDealsCount).toBe(1);
+    expect(stored.obligations).toHaveLength(1);
+    expect(stored.obligations?.[0]?.dealIds).toEqual(['stage-1', 'stage-2']);
+
+    // Distinct canonical units on the same project are independent obligations.
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'independent-1',
+      obligationUnitId: 'unit-b',
+      eventKey: 'accept-b',
+    });
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'independent-2',
+      obligationUnitId: 'unit-c',
+      eventKey: 'accept-c',
+    });
+    stored = ContractorFullProfileSchema.parse(await findContractorFullProfileById(contractorId));
+    expect(stored.reputationSnapshot?.transactional.completedSafeDealsCount).toBe(3);
+    expect(stored.obligations).toHaveLength(3);
+  });
+
+  it('keeps customer, unknown and disputed delays neutral and revokes violations', async () => {
+    const { token } = await register();
+    const { id } = ContractorFullProfileSchema.parse(await request(token, '/me'));
+    const base: Omit<RecordSafeDealAcceptedInput, 'safeDealId'> = {
+      contractorId: id,
+      projectTitle: 'Сделка со сроком',
+      clientName: null,
+      clientIndustry: 'Логистика',
+      businessProblem: 'Сроки зависят от доступов',
+      solutionType: 'CRM-система',
+      approach: 'system_integration',
+      usedAi: false,
+      solutionDescription: 'Интеграция с доступами заказчика',
+      servicesProvided: ['Интеграция информационных систем'],
+      technologies: ['Python'],
+      actualCostRub: 100000,
+      actualDurationDays: 30,
+      completedOnTime: false,
+    };
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'late-customer',
+      obligationUnitId: 'late-customer',
+      eventKey: 'late-customer',
+      delayFaultParty: 'customer',
+    });
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'late-unknown',
+      obligationUnitId: 'late-unknown',
+      eventKey: 'late-unknown',
+      delayFaultParty: 'unknown',
+    });
+    await recordSafeDealAcceptedOnContractor({
+      ...base,
+      safeDealId: 'late-mutual',
+      obligationUnitId: 'late-mutual',
+      eventKey: 'late-mutual',
+      delayFaultParty: 'mutual',
+    });
+    let stored = ContractorFullProfileSchema.parse(await findContractorFullProfileById(id));
+    expect(stored.reputationSnapshot?.transactional.onTimeWithoutContractorFault).toMatchObject({
+      numerator: 2,
+      denominator: 2,
+    });
+    expect(stored.reputationSnapshot?.transactional.uncertainOrNotApplicableCount).toBe(1);
+    expect(stored.transactionalReputation.contractorFaultDelaysCount).toBe(0);
+
+    await recordSafeDealPenaltyOnContractor({
+      contractorId: id,
+      safeDealId: 'late-customer',
+      obligationUnitId: 'late-customer',
+      eventKey: 'dispute-open-1',
+      hasOpenDispute: true,
+    });
+    stored = ContractorFullProfileSchema.parse(await findContractorFullProfileById(id));
+    expect(stored.reputationSnapshot?.transactional.openDisputesCount).toBe(1);
+    expect(stored.transactionalReputation.contractorFaultDelaysCount).toBe(0);
+
+    const violation: ContractorViolationRecord = {
+      id: 'violation-test-1',
+      dealId: 'late-customer',
+      obligationUnitId: 'late-customer',
+      severity: 'ranking_warning',
+      publicSummary: 'Подтверждённая просрочка по этапу',
+      internalDetails: null,
+      blocksNewRecommendations: false,
+      blocksNewInvitations: false,
+      publiclyDisclosable: true,
+      decidedAt: new Date().toISOString(),
+      revokedAt: null,
+      version: 1,
+    };
+    await recordSafeDealPenaltyOnContractor({
+      contractorId: id,
+      safeDealId: 'late-customer',
+      obligationUnitId: 'late-customer',
+      eventKey: 'violation-1',
+      violationDecision: violation,
+    });
+    stored = ContractorFullProfileSchema.parse(await findContractorFullProfileById(id));
+    expect(stored.reputationSnapshot?.transactional.confirmedViolationsCount).toBe(1);
+    expect(stored.reputationSnapshot?.transactional.publicRiskWarnings).toHaveLength(1);
+
+    await recordSafeDealPenaltyOnContractor({
+      contractorId: id,
+      safeDealId: 'late-customer',
+      obligationUnitId: 'late-customer',
+      eventKey: 'violation-revoke-1',
+      revokeViolationId: violation.id,
+    });
+    stored = ContractorFullProfileSchema.parse(await findContractorFullProfileById(id));
+    expect(stored.reputationSnapshot?.transactional.confirmedViolationsCount).toBe(0);
+    expect(stored.reputationSnapshot?.transactional.publicRiskWarnings).toHaveLength(0);
+    expect(stored.violations?.find((item) => item.id === violation.id)?.severity).toBe('revoked');
+  });
+
+  it('marks synthetic demo profiles and demonstrates the strong newcomer scenario', async () => {
+    const all = await listPublicVerifiedContractors();
+    expect(all.every((item) => item.isDemoSyntheticData === true)).toBe(true);
+    const newcomer = all.find((item) => item.id === 'contractor-young-specialist');
+    expect(newcomer?.availability?.status).toBe('accepting_orders');
+    expect(newcomer?.reputationSnapshot?.transactional.hasPlatformSafeDealHistory).toBe(false);
+    expect(newcomer?.reputationSnapshot?.professional.partiallyVerifiedCasesCount).toBe(1);
+    expect(newcomer?.reputationSnapshot?.professional.verifiedIncompleteCommercialCasesCount).toBe(
+      1,
+    );
+    expect(
+      newcomer?.cases.some((item) => item.personalContribution?.includes('лично реализовал')),
+    ).toBe(true);
+    const delayed = all.find((item) => item.id === 'contractor-rank-c-delayed');
+    expect(delayed?.reputationSnapshot?.transactional.publicRiskWarnings).toHaveLength(1);
+    expect(delayed?.reputationSnapshot?.hiddenByConfidentialityResultsCount).toBe(1);
+    expect(delayed?.reputationSnapshot?.incompletePublicResultsNotice).toContain('NDA');
   });
 });

@@ -1,11 +1,15 @@
 import type { getDb } from '@api/core/db';
-import type {
-  CollaborationProposal,
-  CollaborationProposalTzSnapshot,
-  ContractorSummary,
-  MarketplaceOrder,
-  OrderChatMessage,
-  OrderChatThread,
+import {
+  type CollaborationProposal,
+  type CollaborationProposalTzSnapshot,
+  type ContractorCaseStudy,
+  type ContractorSummary,
+  computeFlow06ReputationSnapshot,
+  type MarketplaceOrder,
+  type ObligationOutcomeRecord,
+  type OrderChatMessage,
+  type OrderChatThread,
+  type VerifiedImplementationMetricPublic,
 } from '@app/shared';
 import {
   collaborationProposals,
@@ -40,7 +44,7 @@ export const DEMO_CONTRACTOR_OWNER_USER_IDS: Readonly<Record<string, string>> = 
  * Every contractor exposes concrete measurable case results so the customer can
  * compare approaches without relying on marketing claims.
  */
-export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
+const RAW_DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
   {
     id: 'contractor-erp-crm-integration',
     name: 'Интегратор ERP/CRM «Контур Роста»',
@@ -775,7 +779,645 @@ export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> = [
       },
     ],
   },
+  {
+    id: 'contractor-newcomer-ocr-module',
+    name: 'Андрей Соколов (модульный инженер OCR и 1С)',
+    headline: 'Модульная разработка OCR-конвейеров, сверки первички и интеграций с 1С и ЭДО',
+    organizationType: 'specialist',
+    organizationFormat: 'individual',
+    description:
+      'Ведущий инженер-разработчик: лично проектировал и внедрял модули распознавания сканов ТТН/УПД и двусторонней сверки с 1С:УТ и ЭДО в коммерческих логистических проектах. Новый исполнитель на платформе (0 безопасных сделок), подтверждённый внешний опыт.',
+    city: 'Москва',
+    workFormat: 'remote',
+    competencies: [
+      'OCR-распознавание первичных документов и ТТН',
+      'Модульная интеграция с 1С и ЭДО',
+      'Python, FastAPI и контур 152-ФЗ (on-premise)',
+      'Очередь ручной проверки спорных полей',
+    ],
+    services: [
+      'Разработка ИИ-решений',
+      'Интеграция информационных систем',
+      'Автоматизация бизнес-процессов',
+    ],
+    solutionTypes: [
+      'Приложение с использованием ИИ',
+      'Система автоматизации документооборота',
+      'Интеграция информационных систем',
+    ],
+    industries: ['Логистика и грузоперевозки', 'B2B-торговля'],
+    businessProcesses: [
+      'Документооборот и первичная бухгалтерия',
+      'Склад, операции и логистика',
+      'ИТ-интеграции и корпоративная отчётность',
+    ],
+    supportedApproaches: ['ai_solution', 'combined_solution', 'system_integration'],
+    systemsStack: ['OCR', 'PDF', '1С', 'ЭДО', 'Python', 'FastAPI', 'PostgreSQL', 'on-premise'],
+    verifiedResultsSummary: [
+      'Лично реализовал модуль OCR-извлечения ТТН и сверки с 1С с точностью 97,9% в закрытом контуре',
+      'Сократил ручной ввод транспортных накладных на 84% без передачи данных во внешние облака',
+    ],
+    reputationScore: 4.85,
+    completedPilotsCount: 0,
+    verificationStatus: 'verified_specialist',
+    professionalReputation: {
+      verifiedCommercialCasesCount: 1,
+      verifiedNdaCasesCount: 0,
+      nonCommercialCasesCount: 0,
+      verifiedAchievementsCount: 0,
+      score: 45,
+      summaryLabel: '1 подтверждённый внешний коммерческий кейс',
+    },
+    transactionalReputation: {
+      level: 'no_safe_deals',
+      totalSafeDealsCount: 0,
+      completedSafeDealsCount: 0,
+      completionRatePercent: null,
+      onTimeProjectsCount: 0,
+      onTimeRatePercent: null,
+      contractorFaultDelaysCount: 0,
+      justifiedClaimsCount: 0,
+      verifiedMetricsProjectsCount: 0,
+      achievedKpiProjectsCount: 0,
+      rankingModifier: 0,
+    },
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
+    minBudgetRub: 180_000,
+    typicalBudgetRangeLabel: '180 000 – 650 000 ₽',
+    typicalTimelineLabel: '3–5 недель',
+    isDemoSyntheticData: true,
+    cases: [
+      {
+        id: 'case-newcomer-ocr-module-1c',
+        title: 'Модуль OCR-разбора сканов ТТН и автосверки с 1С и ЭДО',
+        clientIndustry: 'Логистика и грузоперевозки',
+        problemSolved:
+          'Бухгалтерия и диспетчеры логистической компании вручную перебивали сканы ТТН и счетов в 1С, из-за чего задерживалось закрытие рейсов.',
+        solutionDelivered:
+          'Спроектировал и разработал модуль OCR-извлечения реквизитов из PDF/сканов в закрытом контуре, коннектор сверки с 1С и ЭДО и интерфейс валидации исключений.',
+        verifiedResultKpi: 'Точность извлечения 97,9%, ручной ввод ТТН и счетов сокращён на 84%',
+        approach: 'ai_solution',
+        usedAi: true,
+        systemsInvolved: ['OCR', 'PDF', '1С', 'ЭДО', 'Python', 'FastAPI'],
+        timelineLabel: '4 недели',
+        budgetLabel: '420 000 ₽',
+        projectKind: 'commercial',
+        origin: 'external',
+        isNda: false,
+        contractorRole: 'Ведущий разработчик OCR и интеграционного модуля',
+        personalContribution:
+          'Лично спроектировал и реализовал весь OCR-конвейер извлечения реквизитов ТТН/УПД, правила автоматической сверки с 1С и ЭДО и очередь исключений.',
+        businessProcesses: [
+          'Документооборот и первичная бухгалтерия',
+          'Склад, операции и логистика',
+        ],
+        servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        solutionTypes: ['Приложение с использованием ИИ', 'Система автоматизации документооборота'],
+        completionStatus: 'completed',
+        verificationLevel: 'verified',
+        verifiedFacts: [
+          'Подтверждён акт выполненных работ по внешнему коммерческому контракту',
+          'Подтверждён личный вклад: разработка OCR-модуля и коннектора 1С/ЭДО',
+        ],
+      },
+    ],
+  },
 ];
+
+interface SeedFlow06Meta {
+  organizationFormat: 'individual' | 'team' | 'company';
+  workFormat: 'remote' | 'onsite' | 'hybrid';
+  minBudgetRub: number | null;
+  solutionTypes: string[];
+  businessProcesses: string[];
+  availability: {
+    status: 'accepting_orders' | 'temporarily_busy' | 'available_from_date' | 'unspecified';
+    availableFromDate: string | null;
+    updatedAt: string;
+  };
+  caseMeta?: Record<
+    string,
+    {
+      contractorRole: string;
+      personalContribution: string;
+      businessProcesses: string[];
+      servicesProvided: string[];
+      solutionTypes: string[];
+      verifiedFacts?: string[];
+    }
+  >;
+  implementationResults?: VerifiedImplementationMetricPublic[];
+}
+
+const FLOW06_SEED_META: Record<string, SeedFlow06Meta> = {
+  'contractor-erp-crm-integration': {
+    organizationFormat: 'company',
+    workFormat: 'hybrid',
+    minBudgetRub: 280_000,
+    solutionTypes: [
+      'Интеграция информационных систем',
+      'CRM-система',
+      'ERP-система',
+      'Система автоматизации документооборота',
+    ],
+    businessProcesses: [
+      'Продажи и воронка лидов',
+      'Склад, операции и логистика',
+      'Документооборот и первичная бухгалтерия',
+      'ИТ-интеграции и корпоративная отчётность',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:00:00.000Z',
+    },
+    caseMeta: {
+      'case-erp-crm-order-sync': {
+        contractorRole: 'Интегратор полного цикла',
+        personalContribution:
+          'Проектирование схемы обмена, разработка API-коннекторов Битрикс24 ↔ 1С:УТ, журнал расхождений и запуск пилота.',
+        businessProcesses: ['Продажи и воронка лидов', 'ИТ-интеграции и корпоративная отчётность'],
+        servicesProvided: [
+          'Интеграция информационных систем',
+          'Настройка программного обеспечения',
+        ],
+        solutionTypes: ['Интеграция информационных систем', 'CRM-система'],
+      },
+      'case-warehouse-moiskлад': {
+        contractorRole: 'Интегратор учётного контура',
+        personalContribution:
+          'Событийная синхронизация остатков и резервов между складом, МойСклад и 1С:ERP.',
+        businessProcesses: [
+          'Склад, операции и логистика',
+          'ИТ-интеграции и корпоративная отчётность',
+        ],
+        servicesProvided: ['Интеграция информационных систем', 'Автоматизация бизнес-процессов'],
+        solutionTypes: ['Интеграция информационных систем', 'ERP-система'],
+      },
+      'case-edo-suppliers': {
+        contractorRole: 'Команда автоматизации ЭДО',
+        personalContribution:
+          'Маршрутизация входящих УПД по ЭДО, автоматическая сверка с заказами в 1С:Бухгалтерия.',
+        businessProcesses: ['Документооборот и первичная бухгалтерия'],
+        servicesProvided: ['Автоматизация бизнес-процессов', 'Интеграция информационных систем'],
+        solutionTypes: ['Система автоматизации документооборота'],
+      },
+    },
+    implementationResults: [
+      {
+        id: 'metric-seed-erp-1',
+        safeDealId: 'seed-deal-erp-1',
+        caseId: 'case-erp-crm-order-sync',
+        metricName: 'Доля заказов без ручного переноса',
+        unit: '%',
+        beforeValueLabel: '8%',
+        afterValueLabel: '92%',
+        actualChangeLabel: '+84 п.п.',
+        agreedTargetLabel: 'Не ниже 80%',
+        targetAchieved: true,
+        effectState: 'positive',
+        measurementPeriodLabel: '30 дней после внедрения',
+        verificationStatusLabel: 'Проверено куратором (FLOW 05)',
+        contextNote: 'Демонстрационный кейс безопасной сделки',
+        isPubliclyDisclosed: true,
+      },
+    ],
+  },
+  'contractor-applied-ai-lab': {
+    organizationFormat: 'company',
+    workFormat: 'remote',
+    minBudgetRub: 450_000,
+    solutionTypes: [
+      'Приложение с использованием ИИ',
+      'RAG-система',
+      'Система автоматизации документооборота',
+      'Система компьютерного зрения',
+    ],
+    businessProcesses: [
+      'Документооборот и первичная бухгалтерия',
+      'Клиентский сервис и поддержка',
+      'Обработка входящих заявок',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:15:00.000Z',
+    },
+    caseMeta: {
+      'case-ocr-invoices': {
+        contractorRole: 'Команда прикладного ИИ',
+        personalContribution:
+          'Разработка OCR-конвейера извлечения реквизитов из сканов, интеграция сверки с 1С:Бухгалтерия и развёртывание on-premise.',
+        businessProcesses: ['Документооборот и первичная бухгалтерия'],
+        servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        solutionTypes: ['Приложение с использованием ИИ', 'Система автоматизации документооборота'],
+      },
+      'case-rag-support': {
+        contractorRole: 'Команда прикладного ИИ',
+        personalContribution:
+          'Построение RAG-поиска по регламентам, цитирование источников и интеграция в Helpdesk.',
+        businessProcesses: ['Клиентский сервис и поддержка', 'HR, онбординг и база знаний'],
+        servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        solutionTypes: ['RAG-система', 'ИИ-ассистент'],
+      },
+      'case-ai-classification': {
+        contractorRole: 'ML-команда внедрения',
+        personalContribution:
+          'Обучение модели классификации обращений и встраивание в маршрутизацию CRM в закрытом контуре.',
+        businessProcesses: ['Обработка входящих заявок', 'Клиентский сервис и поддержка'],
+        servicesProvided: ['Разработка ИИ-решений', 'Автоматизация бизнес-процессов'],
+        solutionTypes: ['Приложение с использованием ИИ'],
+      },
+    },
+    implementationResults: [
+      {
+        id: 'metric-seed-ai-1',
+        safeDealId: 'seed-deal-ai-1',
+        caseId: 'case-ocr-invoices',
+        metricName: 'Точность извлечения реквизитов из сканов',
+        unit: '%',
+        beforeValueLabel: 'Ручной ввод (ошибки ~6%)',
+        afterValueLabel: '97,4%',
+        actualChangeLabel: 'Ручной ввод сокращён на 81%',
+        agreedTargetLabel: 'Не ниже 95%',
+        targetAchieved: true,
+        effectState: 'positive',
+        measurementPeriodLabel: '45 дней эксплуатации',
+        verificationStatusLabel: 'Проверено куратором (FLOW 05)',
+        contextNote: 'Демонстрационный кейс безопасной сделки',
+        isPubliclyDisclosed: true,
+      },
+    ],
+  },
+  'contractor-omnichannel-service': {
+    organizationFormat: 'company',
+    workFormat: 'remote',
+    minBudgetRub: 190_000,
+    solutionTypes: ['CRM-система', 'Чат-бот', 'ИИ-ассистент', 'Интеграция информационных систем'],
+    businessProcesses: [
+      'Клиентский сервис и поддержка',
+      'Обработка входящих заявок',
+      'Контроль качества и соблюдения SLA',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:20:00.000Z',
+    },
+    caseMeta: {
+      'case-telegram-crm': {
+        contractorRole: 'Команда омниканальной автоматизации',
+        personalContribution:
+          'Интеграция Telegram/WhatsApp с Helpdesk и amoCRM, настройка правил распределения и SLA.',
+        businessProcesses: ['Обработка входящих заявок', 'Клиентский сервис и поддержка'],
+        servicesProvided: [
+          'Интеграция информационных систем',
+          'Настройка программного обеспечения',
+        ],
+        solutionTypes: ['CRM-система', 'Чат-бот'],
+      },
+      'case-sla-edtech': {
+        contractorRole: 'Интегратор Helpdesk и SLA',
+        personalContribution:
+          'Настройка приоритетов, таймеров SLA, эскалаций и отчётности качества поддержки.',
+        businessProcesses: ['Клиентский сервис и поддержка', 'Контроль качества и соблюдения SLA'],
+        servicesProvided: ['Настройка программного обеспечения', 'Автоматизация бизнес-процессов'],
+        solutionTypes: ['CRM-система'],
+      },
+      'case-voice-analytics': {
+        contractorRole: 'Команда речевой аналитики',
+        personalContribution:
+          'Подключение IP-телефонии, расшифровка звонков и автоматический чек-лист контроля качества.',
+        businessProcesses: ['Контроль качества и соблюдения SLA', 'Клиентский сервис и поддержка'],
+        servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        solutionTypes: ['Приложение с использованием ИИ'],
+      },
+    },
+  },
+  'contractor-mentor-fast-pilot': {
+    organizationFormat: 'team',
+    workFormat: 'remote',
+    minBudgetRub: 90_000,
+    solutionTypes: ['RPA-решение', 'Интеграция информационных систем', 'CRM-система'],
+    businessProcesses: [
+      'Обработка входящих заявок',
+      'Закупки и управление запасами',
+      'Склад, операции и логистика',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:25:00.000Z',
+    },
+    caseMeta: {
+      'case-fast-lead-routing': {
+        contractorRole: 'Пилотная команда автоматизации',
+        personalContribution:
+          'Сборка сценария маршрутизации заявок Telegram → amoCRM на n8n с контролем времени первого ответа.',
+        businessProcesses: ['Обработка входящих заявок', 'Продажи и воронка лидов'],
+        servicesProvided: ['Автоматизация бизнес-процессов', 'Интеграция информационных систем'],
+        solutionTypes: ['RPA-решение', 'Интеграция информационных систем'],
+      },
+      'case-fast-stock-alerts': {
+        contractorRole: 'Команда быстрой автоматизации',
+        personalContribution:
+          'Настройка порогов остатков в 1С и автоматического формирования заявок поставщикам.',
+        businessProcesses: ['Закупки и управление запасами', 'Склад, операции и логистика'],
+        servicesProvided: ['Автоматизация бизнес-процессов'],
+        solutionTypes: ['RPA-решение'],
+      },
+      'case-fast-warehouse-sop': {
+        contractorRole: 'Команда операционного пилота',
+        personalContribution:
+          'Описание регламента приёмки склада, внедрение чек-листов и обучение двух смен.',
+        businessProcesses: ['Склад, операции и логистика', 'Контроль качества и соблюдения SLA'],
+        servicesProvided: ['Аудит и консалтинг', 'Автоматизация бизнес-процессов'],
+        solutionTypes: ['Внутренняя корпоративная система'],
+      },
+    },
+  },
+  'contractor-process-architect': {
+    organizationFormat: 'individual',
+    workFormat: 'hybrid',
+    minBudgetRub: 150_000,
+    solutionTypes: ['CRM-система', 'ERP-система', 'Внутренняя корпоративная система'],
+    businessProcesses: [
+      'Продажи и воронка лидов',
+      'Склад, операции и логистика',
+      'Контроль качества и соблюдения SLA',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:30:00.000Z',
+    },
+    caseMeta: {
+      'case-sales-process-redesign': {
+        contractorRole: 'Архитектор бизнес-процессов',
+        personalContribution:
+          'Лично провела аудит воронки, перестроила этапы и обязательные поля в Битрикс24 без замены ПО.',
+        businessProcesses: ['Продажи и воронка лидов'],
+        servicesProvided: ['Аудит и консалтинг', 'Настройка программного обеспечения'],
+        solutionTypes: ['CRM-система'],
+      },
+      'case-warehouse-sla': {
+        contractorRole: 'Независимый консультант по SLA',
+        personalContribution:
+          'Разработка SLA приёмки, чек-листов контроля качества и регулярного разбора отклонений.',
+        businessProcesses: ['Склад, операции и логистика', 'Контроль качества и соблюдения SLA'],
+        servicesProvided: ['Аудит и консалтинг'],
+        solutionTypes: ['Внутренняя корпоративная система'],
+      },
+      'case-production-planning': {
+        contractorRole: 'Процессный архитектор',
+        personalContribution:
+          'Регламентация планирования цехов и настройка шаблонов приоритизации в существующей ERP.',
+        businessProcesses: ['Склад, операции и логистика', 'Финансовый и управленческий учёт'],
+        servicesProvided: ['Аудит и консалтинг', 'Настройка программного обеспечения'],
+        solutionTypes: ['ERP-система'],
+      },
+    },
+  },
+  'contractor-b2b-portal-analytics': {
+    organizationFormat: 'company',
+    workFormat: 'hybrid',
+    minBudgetRub: 600_000,
+    solutionTypes: [
+      'Веб-приложение',
+      'BI-система',
+      'Аналитическая система',
+      'Внутренняя корпоративная система',
+    ],
+    businessProcesses: [
+      'Закупки и управление запасами',
+      'Финансовый и управленческий учёт',
+      'ИТ-интеграции и корпоративная отчётность',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:35:00.000Z',
+    },
+    caseMeta: {
+      'case-dealer-portal': {
+        contractorRole: 'Продуктовая команда разработки',
+        personalContribution:
+          'Разработка личного кабинета дилера на React/Node.js и двусторонняя интеграция с 1С:ERP.',
+        businessProcesses: ['Продажи и воронка лидов', 'ИТ-интеграции и корпоративная отчётность'],
+        servicesProvided: [
+          'Разработка программного обеспечения',
+          'Интеграция информационных систем',
+        ],
+        solutionTypes: ['Веб-приложение', 'Внутренняя корпоративная система'],
+      },
+      'case-procurement-dashboard': {
+        contractorRole: 'Команда BI и хранилищ данных',
+        personalContribution:
+          'Сборка витрин данных по закупкам и запасам из 1С и дашбордов исполнения бюджета.',
+        businessProcesses: [
+          'Закупки и управление запасами',
+          'Финансовый и управленческий учёт',
+          'ИТ-интеграции и корпоративная отчётность',
+        ],
+        servicesProvided: ['Аналитика данных', 'Разработка программного обеспечения'],
+        solutionTypes: ['BI-система', 'Аналитическая система'],
+      },
+      'case-agro-field-requests': {
+        contractorRole: 'Команда внедрения портала',
+        personalContribution:
+          'Внедрение кабинета заявок, маршрутов согласования и обмена с учётной системой 1С.',
+        businessProcesses: ['Обработка входящих заявок', 'Закупки и управление запасами'],
+        servicesProvided: ['Внедрение готовых продуктов', 'Интеграция информационных систем'],
+        solutionTypes: ['Веб-приложение', 'Внутренняя корпоративная система'],
+      },
+    },
+  },
+  [DEMO_CONTRACTOR_ID]: {
+    organizationFormat: 'individual',
+    workFormat: 'remote',
+    minBudgetRub: 120_000,
+    solutionTypes: [
+      'Приложение с использованием ИИ',
+      'RAG-система',
+      'Система автоматизации документооборота',
+    ],
+    businessProcesses: [
+      'Документооборот и первичная бухгалтерия',
+      'Склад, операции и логистика',
+      'Клиентский сервис и поддержка',
+    ],
+    availability: {
+      status: 'accepting_orders',
+      availableFromDate: null,
+      updatedAt: '2026-12-01T09:40:00.000Z',
+    },
+    caseMeta: {
+      'case-demo-ocr-ttn': {
+        contractorRole: 'ML/LLM-инженер',
+        personalContribution:
+          'Лично разработала OCR-пайплайн распознавания ТТН, модуль сверки с 1С и интерфейс разбора исключений.',
+        businessProcesses: [
+          'Документооборот и первичная бухгалтерия',
+          'Склад, операции и логистика',
+        ],
+        servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        solutionTypes: ['Приложение с использованием ИИ', 'Система автоматизации документооборота'],
+      },
+      'case-demo-rag-regulations': {
+        contractorRole: 'ML/LLM-инженер',
+        personalContribution:
+          'Собрала векторный индекс регламентов, механизм цитирования источников и интеграцию с Helpdesk.',
+        businessProcesses: ['Клиентский сервис и поддержка', 'HR, онбординг и база знаний'],
+        servicesProvided: ['Разработка ИИ-решений', 'Интеграция информационных систем'],
+        solutionTypes: ['RAG-система', 'ИИ-ассистент'],
+      },
+    },
+    implementationResults: [
+      {
+        id: 'metric-seed-maria-1',
+        safeDealId: 'seed-deal-maria-1',
+        caseId: 'case-demo-ocr-ttn',
+        metricName: 'Сокращение ручного ввода ТТН',
+        unit: '%',
+        beforeValueLabel: '100% ручной ввод',
+        afterValueLabel: '22% ручной проверки',
+        actualChangeLabel: 'Ручной ввод сокращён на 78%',
+        agreedTargetLabel: 'Сокращение от 70%',
+        targetAchieved: true,
+        effectState: 'positive',
+        measurementPeriodLabel: '30 дней эксплуатации',
+        verificationStatusLabel: 'Проверено куратором (FLOW 05)',
+        contextNote: 'Демонстрационный кейс безопасной сделки',
+        isPubliclyDisclosed: true,
+      },
+    ],
+  },
+};
+
+function buildSeedObligations(contractor: ContractorSummary): ObligationOutcomeRecord[] {
+  const tx = contractor.transactionalReputation;
+  if (!tx || tx.completedSafeDealsCount === 0) {
+    return [];
+  }
+  const obligations: ObligationOutcomeRecord[] = [];
+  for (let i = 0; i < tx.completedSafeDealsCount; i += 1) {
+    obligations.push({
+      obligationUnitId: `seed-ob-${contractor.id}-${i + 1}`,
+      dealIds: [`seed-deal-${contractor.id}-${i + 1}`],
+      isCompletedSafeDeal: true,
+      acceptanceApplicable: true,
+      workAccepted: true,
+      deadlineAssessmentApplicable: true,
+      onTimeByContractor: i < tx.onTimeProjectsCount,
+      delayFaultParty: i < tx.onTimeProjectsCount ? null : 'executor',
+      hasOpenDispute: false,
+      metricsEvaluationApplicable: i < tx.verifiedMetricsProjectsCount,
+      metricsEvaluationDue: i < tx.verifiedMetricsProjectsCount,
+      hasVerifiedMetrics: i < tx.verifiedMetricsProjectsCount,
+      updatedAt: '2026-11-30T12:00:00.000Z',
+    });
+  }
+  return obligations;
+}
+
+function enrichSeedContractor(raw: ContractorSummary): ContractorSummary {
+  const meta = FLOW06_SEED_META[raw.id];
+  const enrichedCases: ContractorCaseStudy[] = raw.cases.map((caseStudy) => {
+    const cm = meta?.caseMeta?.[caseStudy.id];
+    const resultsForCase = (meta?.implementationResults ?? []).filter(
+      (item) => item.caseId === caseStudy.id,
+    );
+    return {
+      ...caseStudy,
+      projectKind: caseStudy.projectKind ?? 'commercial',
+      origin: caseStudy.origin ?? 'external',
+      isNda: caseStudy.isNda ?? false,
+      contractorRole: caseStudy.contractorRole ?? cm?.contractorRole ?? 'Исполнитель проекта',
+      personalContribution:
+        caseStudy.personalContribution ?? cm?.personalContribution ?? caseStudy.solutionDelivered,
+      businessProcesses: caseStudy.businessProcesses ?? cm?.businessProcesses ?? [],
+      servicesProvided:
+        caseStudy.servicesProvided ?? cm?.servicesProvided ?? raw.services.slice(0, 2),
+      solutionTypes:
+        caseStudy.solutionTypes ?? cm?.solutionTypes ?? meta?.solutionTypes.slice(0, 2) ?? [],
+      completionStatus: caseStudy.completionStatus ?? 'completed',
+      verificationLevel: caseStudy.verificationLevel ?? 'verified',
+      verifiedFacts: caseStudy.verifiedFacts ??
+        cm?.verifiedFacts ?? [
+          `Подтверждён коммерческий проект: ${caseStudy.title}`,
+          `Подтверждённый результат: ${caseStudy.verifiedResultKpi}`,
+        ],
+      ...(resultsForCase.length > 0 ? { verifiedImplementationResults: resultsForCase } : {}),
+    };
+  });
+
+  const solutionTypes = raw.solutionTypes ?? meta?.solutionTypes ?? [];
+  const businessProcesses = raw.businessProcesses ?? meta?.businessProcesses ?? [];
+  const achievementsCount = raw.professionalReputation?.verifiedAchievementsCount ?? 0;
+  const achievements = Array.from({ length: achievementsCount }, (_, idx) => ({
+    id: `seed-ach-${raw.id}-${idx + 1}`,
+    verified: true,
+  }));
+
+  const snapshot = computeFlow06ReputationSnapshot({
+    contractorId: raw.id,
+    verificationStatusLabel: 'Профиль верифицирован менеджером',
+    profileServices: raw.services,
+    profileSolutionTypes: solutionTypes,
+    profileTechnologies: raw.systemsStack,
+    cases: enrichedCases.map((c) => ({
+      id: c.id,
+      projectKind: c.projectKind ?? 'commercial',
+      verificationStatus:
+        c.verificationLevel === 'partially_verified'
+          ? 'partially_verified'
+          : c.verificationLevel === 'declared'
+            ? 'unverified'
+            : 'verified',
+      completionStatus: c.completionStatus ?? 'completed',
+      verifiedFacts: c.verifiedFacts,
+      servicesProvided: c.servicesProvided ?? [],
+      solutionType: c.solutionTypes?.[0] ?? solutionTypes[0] ?? '',
+      technologies: c.systemsInvolved,
+      businessFunction: c.businessProcesses?.[0] ?? null,
+      hasVerifiedSafeDealResult: Boolean(c.hasVerifiedSafeDealMetrics),
+      safeDealId: c.origin === 'platform_safe_deal' ? `seed-deal-${c.id}` : null,
+    })),
+    achievements,
+    obligations: buildSeedObligations(raw),
+    violations: [],
+    implementationResults: meta?.implementationResults ?? [],
+    isDemoSyntheticData: true,
+    calculatedAt: '2026-12-01T12:00:00.000Z',
+  });
+
+  return {
+    ...raw,
+    organizationFormat: raw.organizationFormat ?? meta?.organizationFormat ?? 'company',
+    workFormat: raw.workFormat ?? meta?.workFormat ?? 'remote',
+    solutionTypes,
+    businessProcesses,
+    availability: raw.availability ??
+      meta?.availability ?? {
+        status: 'accepting_orders',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T09:00:00.000Z',
+      },
+    minBudgetRub: raw.minBudgetRub !== undefined ? raw.minBudgetRub : (meta?.minBudgetRub ?? null),
+    reputationSnapshot: snapshot,
+    confirmedCompetencies: snapshot.professional.confirmedCompetencies,
+    declaredCompetencies: snapshot.professional.declaredCompetencies,
+    isDemoSyntheticData: true,
+    cases: enrichedCases,
+  };
+}
+
+export const DEFAULT_CONTRACTORS: ReadonlyArray<ContractorSummary> =
+  RAW_DEFAULT_CONTRACTORS.map(enrichSeedContractor);
 
 export type SeedCollaborationProposal = CollaborationProposal & { createdByUserId: string };
 export type SeedOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };

@@ -33,6 +33,8 @@ let llmDurationSum = 0;
 let llmDurationCount = 0;
 
 const domainEventCounts = new Map<string, number>();
+const easterEggCounts = new Map<string, number>();
+let easterEggDiscoveriesTotal = 0;
 
 const recentErrors: DiagnosticErrorEvent[] = [];
 const slowRequests: SlowRequestEvent[] = [];
@@ -228,6 +230,65 @@ export function recordDomainEvent(module: string, action: string, outcome: strin
   domainEventCounts.set(key, (domainEventCounts.get(key) ?? 0) + 1);
 }
 
+export type EasterEggCaller = 'codex' | 'agent' | 'curl' | 'browser' | 'script' | 'unknown';
+
+export function classifyEasterEggCaller(userAgent: string | undefined): EasterEggCaller {
+  const ua = (userAgent ?? '').toLowerCase();
+  if (!ua) {
+    return 'unknown';
+  }
+  if (ua.includes('codex')) {
+    return 'codex';
+  }
+  if (
+    ua.includes('openai') ||
+    ua.includes('anthropic') ||
+    ua.includes('claude') ||
+    ua.includes('gemini') ||
+    ua.includes('agent') ||
+    ua.includes('bot')
+  ) {
+    return 'agent';
+  }
+  if (ua.includes('curl') || ua.includes('httpie') || ua.includes('wget')) {
+    return 'curl';
+  }
+  if (
+    ua.includes('mozilla') ||
+    ua.includes('chrome') ||
+    ua.includes('safari') ||
+    ua.includes('firefox')
+  ) {
+    return 'browser';
+  }
+  if (
+    ua.includes('node') ||
+    ua.includes('bun') ||
+    ua.includes('undici') ||
+    ua.includes('python') ||
+    ua.includes('httpx') ||
+    ua.includes('fetch')
+  ) {
+    return 'script';
+  }
+  return 'unknown';
+}
+
+export function recordEasterEggDiscovery(
+  egg: string,
+  stage: string,
+  caller: EasterEggCaller,
+): number {
+  const key = JSON.stringify([egg, stage, caller]);
+  easterEggCounts.set(key, (easterEggCounts.get(key) ?? 0) + 1);
+  easterEggDiscoveriesTotal += 1;
+  return easterEggDiscoveriesTotal;
+}
+
+export function getEasterEggDiscoveriesTotal(): number {
+  return easterEggDiscoveriesTotal;
+}
+
 export function estimateP95LatencyMs(): number {
   if (httpDurationCount === 0) {
     return 0;
@@ -318,6 +379,8 @@ export function resetMetricsForTests(): void {
   llmDurationCount = 0;
 
   domainEventCounts.clear();
+  easterEggCounts.clear();
+  easterEggDiscoveriesTotal = 0;
   recentErrors.length = 0;
   slowRequests.length = 0;
   recentLlmCalls.length = 0;
@@ -419,6 +482,23 @@ export function renderPrometheusMetrics(): string {
       `platform_domain_events_total{module="${escapeLabel(module)}",action="${escapeLabel(action)}",outcome="${escapeLabel(outcome)}"} ${count}`,
     );
   }
+
+  lines.push(
+    '# HELP platform_easter_egg_discoveries_total Curious humans and agents who found our hackathon easter eggs.',
+  );
+  lines.push('# TYPE platform_easter_egg_discoveries_total counter');
+  for (const [rawKey, count] of easterEggCounts.entries()) {
+    const [egg, stage, caller] = JSON.parse(rawKey) as [string, string, string];
+    lines.push(
+      `platform_easter_egg_discoveries_total{egg="${escapeLabel(egg)}",stage="${escapeLabel(stage)}",caller="${escapeLabel(caller)}"} ${count}`,
+    );
+  }
+
+  lines.push(
+    '# HELP platform_hackathon_coffee_cups_remaining Estimated coffee cups remaining before demo day (see /api/v1/system/teapot).',
+  );
+  lines.push('# TYPE platform_hackathon_coffee_cups_remaining gauge');
+  lines.push('platform_hackathon_coffee_cups_remaining 0');
 
   return `${lines.join('\n')}\n`;
 }
