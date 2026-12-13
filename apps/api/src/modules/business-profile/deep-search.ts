@@ -41,7 +41,9 @@ const WEBSITE_TIMEOUT_MS = 4_000;
 const CRAWL_TIMEOUT_MS = 9_000;
 const SEARCH_TIMEOUT_MS = 7_500;
 const SEARCH_PROVIDER_TIMEOUT_MS = 2_200;
-const MAX_HTML_BYTES = 1024 * 1024;
+// Heavy builder landing pages (Tilda Zero Block, Elementor) ship 1.2–2.0 MB of
+// HTML with the whole section layout in `<body>`; a 1 MB cap cut them mid-body.
+const MAX_HTML_BYTES = 2_200_000;
 const MAX_REDIRECTS = 5;
 const MAX_INTERNAL_LINKS = 2;
 const EXCLUDED_INTERNAL_PATH =
@@ -855,10 +857,11 @@ async function inlineSameSiteStylesheetImports(
 }
 
 /**
- * Fetches up to ten stylesheets (including `<link rel="preload" as="style">`)
+ * Fetches up to sixteen stylesheets (including `<link rel="preload" as="style">`)
  * through the same SSRF-safe path, inlines same-site `@import`s and rewrites
- * relative asset URLs against each CSS URL. Failures degrade gracefully: the
- * corresponding `<link>` tag stays absolute.
+ * relative asset URLs against each CSS URL. Duplicate absolute `<link>` URLs are
+ * collapsed before fetching, so a Tilda fallback copy never burns a slot.
+ * Failures degrade gracefully: the corresponding `<link>` tag stays absolute.
  */
 async function fetchInlinedStylesheets(
   html: string,

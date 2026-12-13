@@ -14,7 +14,7 @@ import {
   readingStep,
   stepDirector,
 } from './camera-director';
-import { CAMERA, createCamera, project, rigTransform, stepCamera, unproject } from './camera-rig';
+import { CAMERA, createCamera, rigTransform, stepCamera, unproject } from './camera-rig';
 import {
   type Box,
   type CanvasTokenBox,
@@ -28,12 +28,15 @@ import {
   findLinkTarget,
   localBox,
   matchEvidenceRanges,
+  mirrorScaleFor,
   prepareMirrorSrcDoc,
   readAnchorHref,
   readClickedFragment,
+  rectToBox,
   type ScannedDocument,
   scanFallbackArticle,
   scanIframeDocument,
+  VIRTUAL_DESKTOP_WIDTH,
 } from './dom-scanner';
 import type { DossierFact, SiteDossierPin } from './site-dossier';
 import {
@@ -498,6 +501,8 @@ export function useCrawlerTour({
     let width = 0;
     let height = 0;
     let dpr = 1;
+    /** Stage pixels per iframe pixel: real sites lay out at 1280px and shrink to the stage. */
+    let mirrorScale = 1;
     let context: CanvasRenderingContext2D | null = null;
     let overlayContext: CanvasRenderingContext2D | null = null;
     const cam = sim.cam;
@@ -530,14 +535,20 @@ export function useCrawlerTour({
     let wasSettled: boolean | undefined;
     let measuredEvidence: readonly CrawlEvidenceItem[] | undefined;
 
+    // Scroll is stored in stage pixels; the mirror window scrolls in its own (unscaled) pixels.
     function readScroll() {
-      return useIframe ? (win?.scrollY ?? cam.scroll) : (scroller?.scrollTop ?? 0);
+      return useIframe
+        ? win
+          ? win.scrollY * mirrorScale
+          : cam.scroll
+        : (scroller?.scrollTop ?? 0);
     }
 
     function writeScroll(y: number) {
       if (useIframe) {
-        if (win && (Math.abs(win.scrollY - y) > 0.25 || win.scrollX !== 0))
-          win.scrollTo?.({ top: y, left: 0, behavior: 'instant' });
+        const top = y / mirrorScale;
+        if (win && (Math.abs(win.scrollY - top) > 0.25 || win.scrollX !== 0))
+          win.scrollTo?.({ top, left: 0, behavior: 'instant' });
       } else if (scroller) {
         scroller.scrollTop = y;
       }
@@ -546,9 +557,21 @@ export function useCrawlerTour({
     function contentOffset() {
       const rect = scroller?.getBoundingClientRect();
       return {
-        x: useIframe ? (win?.scrollX ?? 0) : -(rect?.left ?? 0),
+        x: useIframe ? (win?.scrollX ?? 0) * mirrorScale : -(rect?.left ?? 0),
         y: readScroll() * (useIframe ? 1 : cam.zoom) - (useIframe ? 0 : (rect?.top ?? 0)),
       };
+    }
+
+    /** Lays the mirror out at a virtual desktop width, then scales it back onto the stage. */
+    function applyMirrorScale() {
+      if (!iframe) return;
+      const scaled = mirrorScale < 1;
+      iframe.style.width = scaled ? `${VIRTUAL_DESKTOP_WIDTH}px` : '';
+      iframe.style.height = scaled ? `${100 / mirrorScale}%` : '';
+      iframe.style.transformOrigin = scaled ? '0 0' : '';
+      iframe.style.transform = scaled ? `scale(${mirrorScale})` : '';
+      if (scaled) iframe.dataset.mirrorScale = mirrorScale.toFixed(4);
+      else delete iframe.dataset.mirrorScale;
     }
 
     function updateHud(value: string) {
@@ -573,7 +596,7 @@ export function useCrawlerTour({
       const offset = contentOffset();
       const matches =
         doc?.body && iframeReady && page.protocol !== 'brief'
-          ? matchEvidenceRanges(doc, items)
+          ? matchEvidenceRanges(doc, items, { scale: mirrorScale })
           : content && page.protocol !== 'brief'
             ? matchEvidenceRanges(content.ownerDocument, items, {
                 root: content,
@@ -607,9 +630,11 @@ export function useCrawlerTour({
       height = stage?.clientHeight || scroller?.clientHeight || 360;
       dpr = Math.min((window.devicePixelRatio || 1) * CAMERA.overscan, 2.75);
       const pageEvidence = measuredEvidence ?? [];
+      mirrorScale = mirrorScaleFor(width, useIframe ? current.page.renderMode : undefined);
+      applyMirrorScale();
       scannedRef.current =
         doc?.body && iframeReady
-          ? scanIframeDocument(doc, current.page, pageEvidence, darkHabitat)
+          ? scanIframeDocument(doc, current.page, pageEvidence, darkHabitat, mirrorScale)
           : scroller && content
             ? scanFallbackArticle(scroller, content, pageEvidence, cam.zoom)
             : emptyScan;
@@ -721,16 +746,19 @@ export function useCrawlerTour({
       if (clicked) setNotice(undefined);
       const root = useIframe ? doc?.body : (content ?? undefined);
       const offset = contentOffset();
-      const link = findLinkTarget(root, current.page.url, next.url, offset, clicked);
-      const menu = root?.querySelector('nav, header, [role="navigation"]')?.getBoundingClientRect();
+      const link = findLinkTarget(root, current.page.url, next.url, offset, clicked, mirrorScale);
+      const menuRect = root
+        ?.querySelector('nav, header, [role="navigation"]')
+        ?.getBoundingClientRect();
+      const menu = menuRect ? rectToBox(menuRect, mirrorScale) : undefined;
       const fallback = { x: width * 0.5 - 30, y: readScroll() + 28, width: 60, height: 16 };
       const rawRect =
         link?.box ??
         (menu?.width && menu.height
           ? {
               ...fallback,
-              y: menu.top + offset.y + Math.min(menu.height, 24),
-              x: menu.left + offset.x + menu.width * 0.5 - 30,
+              y: menu.y + offset.y + Math.min(menu.height, 24),
+              x: menu.x + offset.x + menu.width * 0.5 - 30,
             }
           : fallback);
       const rect = useIframe || rawRect === fallback ? rawRect : localBox(rawRect, cam.zoom);
@@ -918,7 +946,7 @@ export function useCrawlerTour({
           ? { x: event.clientX as number, y: (event as MouseEvent).clientY }
           : { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
       const offset = contentOffset();
-      const token = readClickedFragment(element, point, offset);
+      const token = readClickedFragment(element, point, offset, mirrorScale);
       if (!token) return;
       if (!useIframe) {
         token.box = localBox(token.box, cam.zoom);
@@ -977,7 +1005,12 @@ export function useCrawlerTour({
     }
 
     function pointerPoint(point: Vec2) {
-      if (useIframe) return { x: point.x + (win?.scrollX ?? 0), y: point.y + readScroll() };
+      // Pointer coordinates arrive in iframe pixels; spider space is the scaled stage.
+      if (useIframe)
+        return {
+          x: point.x * mirrorScale + (win?.scrollX ?? 0) * mirrorScale,
+          y: point.y * mirrorScale + readScroll(),
+        };
       const rect = stage?.getBoundingClientRect();
       const local = unproject(
         { x: point.x - (rect?.left ?? 0), y: point.y - (rect?.top ?? 0) },
@@ -1206,20 +1239,9 @@ export function useCrawlerTour({
         sim.loupeId = token.id;
         setLoupe(token);
       }
-      const scroll = actualScroll;
       const progress = clamp(visit.lockTime / visit.readDuration, 0, 1);
-      const spiderY = (focused()?.spider.body.y ?? 0) - scroll;
-      let top = token.lineBox.y + token.lineBox.height - scroll + 14;
-      if (Math.abs(top + 20 - spiderY) < 58) {
-        top = spiderY + 58 <= height - 46 ? spiderY + 58 : token.lineBox.y - scroll - 54;
-      }
-      top = project({ x: 0, y: top }, cam, width, height).y;
       if (band.dataset.dark !== String(!scannedRef.current.isLightSurface))
         band.dataset.dark = String(!scannedRef.current.isLightSurface);
-      band.style.setProperty(
-        '--loupe-y',
-        `${Math.round(clamp(top, 8, Math.max(8, height - 46)))}px`,
-      );
       const lens = lensMoveRef.current;
       if (lens && loupeMeasure?.token !== token) {
         const mark = lens.querySelector('mark');
@@ -1228,7 +1250,10 @@ export function useCrawlerTour({
         }
       }
       if (lens && loupeMeasure) {
-        const x = width * 0.38 - (loupeMeasure.left + loupeMeasure.width * (0.2 + 0.65 * progress));
+        // The capsule is parked bottom-left: keep the read token centered inside `.lensClip`.
+        const clipWidth = lens.parentElement?.clientWidth || band.clientWidth * 0.55;
+        const x =
+          clipWidth * 0.46 - (loupeMeasure.left + loupeMeasure.width * (0.2 + 0.65 * progress));
         lens.style.transform = `translate3d(${x.toFixed(1)}px, 0, 0)`;
       }
       if (loupeProgressRef.current) {

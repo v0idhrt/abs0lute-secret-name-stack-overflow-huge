@@ -106,8 +106,10 @@ describe('WebCrawlerStage v3', () => {
         original ?? 'width=device-width, initial-scale=1',
       );
       expect(doc.head.querySelector('[data-crawler-host]')?.textContent).toContain(
-        'img,svg,video{max-width:100%}',
+        'img:not(.t396 *):not([class*="tn-"]),video{max-width:100%}',
       );
+      // Decorative SVG and Tilda Zero Block art keep their authored width at 1280px.
+      expect(doc.head.querySelector('[data-crawler-host]')?.textContent).not.toContain('svg{');
     },
   );
 
@@ -545,6 +547,7 @@ describe('route and fact collection', () => {
     motion.until(() => row()?.dataset.state === 'found');
     const readout = container.querySelector('[data-tone="ok"][class*="loupeMeta"]');
     expect(readout).toHaveTextContent('✓ Добавлено: Услуги');
+    expect(container.querySelector('[class*="loupeCursor"]')).toBeNull();
     expect(Number(readout?.textContent?.match(/(\d+)%/)?.[1])).toBeGreaterThanOrEqual(52);
     expect(row()).toHaveTextContent('Ответственное хранение');
     update([scanning, pageEvent, factEvent, done], true);
@@ -720,6 +723,35 @@ describe('Spider v3.5', () => {
     expect(rig?.style.transform).toBe('');
     expect(screen.queryByRole('radiogroup', { name: 'Камера' })).toBeNull();
     expect(frames.callbacks.size).toBe(0);
+  });
+  it('renders real sites at a virtual 1280px desktop width scaled onto the stage, without duplicate badges', () => {
+    motion(true);
+    const { container, rerender } = render(<WebCrawlerStage events={[mainPageEvent, done]} />);
+    // No layout in tests: the stage falls back to 640px, i.e. half of the virtual desktop.
+    const frame = mirrorFrame();
+    expect(frame.style.width).toBe('1280px');
+    expect(frame.style.height).toBe('200%');
+    expect(frame.style.transformOrigin).toBe('0 0');
+    expect(frame.style.transform).toBe('scale(0.5)');
+    expect(frame).toHaveAttribute('data-mirror-scale', '0.5000');
+    // The camera bar alone names the spider in frame; the loupe has no cursor bar.
+    expect(container.querySelector('[class*="cameraCaption"]')).toBeNull();
+    expect(container.querySelector('[class*="loupeCursor"]')).toBeNull();
+    rerender(
+      <WebCrawlerStage
+        events={[{ type: 'page', page: { ...home, renderMode: 'synthesized_dom' } }, done]}
+      />,
+    );
+    expect(mirrorFrame().style.width).toBe('');
+    expect(mirrorFrame().style.transform).toBe('');
+    expect(mirrorFrame()).not.toHaveAttribute('data-mirror-scale');
+  });
+  it('keeps phones at a 1:1 mirror instead of squeezing a desktop layout into them', () => {
+    motionFrames();
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(390);
+    render(<WebCrawlerStage events={[mainPageEvent, done]} />);
+    expect(mirrorFrame().style.transform).toBe('');
+    expect(mirrorFrame()).not.toHaveAttribute('data-mirror-scale');
   });
   it('finishes traversal before profile verification and distinguishes measured site text from open sources', () => {
     const frames = motionFrames();

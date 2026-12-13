@@ -305,6 +305,30 @@ function measureLabel(ctx: CanvasRenderingContext2D, text: string, limit = Infin
   return label;
 }
 
+const CHIP = {
+  font: {
+    full: '600 9.5px "Onest Variable", "Golos Text", system-ui, sans-serif',
+    compact: '600 9px system-ui',
+  },
+  padX: { full: 5, compact: 3 },
+  height: { full: 15, compact: 13 },
+  limit: { full: 150, compact: 112 },
+} as const;
+
+function chipSize(ctx: CanvasRenderingContext2D, text: string, compact: boolean) {
+  ctx.font = compact ? CHIP.font.compact : CHIP.font.full;
+  const { text: label, width } = measureLabel(
+    ctx,
+    text,
+    compact ? CHIP.limit.compact : CHIP.limit.full,
+  );
+  return {
+    label,
+    width: Math.ceil(width) + (compact ? CHIP.padX.compact : CHIP.padX.full) * 2,
+    height: compact ? CHIP.height.compact : CHIP.height.full,
+  };
+}
+
 function drawChamferedChip(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -318,13 +342,9 @@ function drawChamferedChip(
   compact = false,
 ): void {
   ctx.save();
-  ctx.font = compact
-    ? '600 9px system-ui'
-    : '600 9.5px "Onest Variable", "Golos Text", system-ui, sans-serif';
-  const { text: label, width } = measureLabel(ctx, text, compact ? 112 : 150);
-  const padX = compact ? 3 : 5;
-  const h = compact ? 13 : 15;
-  const w = Math.ceil(width) + padX * 2;
+  const { label, width: labelWidth, height: h } = chipSize(ctx, text, compact);
+  const padX = compact ? CHIP.padX.compact : CHIP.padX.full;
+  const w = labelWidth;
   const drawX = alignRightOfBox ? x - w - 3 : x;
   const drawY = y;
   const cutX = compact ? 2 : 3;
@@ -424,6 +444,9 @@ function drawMiniLogoFoot(
   ctx.restore();
 }
 
+/** A label never sits closer than this to a spider's body: its legs and callsign stay readable. */
+const LABEL_CLEARANCE = { x: 140, y: 56 };
+
 function drawTokenBox(
   ctx: CanvasRenderingContext2D,
   token: CanvasTokenBox,
@@ -432,11 +455,19 @@ function drawTokenBox(
   isActive: boolean,
   muted: boolean,
   compact: boolean,
+  /** Spider bodies (world px) that field labels must not be printed over. */
+  avoid: readonly Vec2[] = [],
 ): void {
   const padX = 3;
   const padY = 2;
   const cx = token.box.x + token.box.width * 0.5;
   const cy = token.box.y + token.box.height * 0.5;
+  const overlapsSpider = (x: number, y: number, w: number, h: number) =>
+    avoid.some(
+      (body) =>
+        Math.abs(body.x - (x + w * 0.5)) < LABEL_CLEARANCE.x &&
+        Math.abs(body.y - (y + h * 0.5)) < LABEL_CLEARANCE.y,
+    );
   const lockScale =
     isActive && token.locked && token.lockAge !== undefined
       ? 1 + 0.45 * (1 - easeOutCubic(token.lockAge / 0.18))
@@ -517,24 +548,31 @@ function drawTokenBox(
           : theme.word.chipFg;
     const chipBorder = isLink ? theme.link.chipBorder : isUser ? theme.ceph : undefined;
     ctx.globalAlpha = isActive ? 0.98 : 0.88;
-    if (!isUser && token.mode !== 'hop' && x1 > 168) {
+    // Left of the box, under it, above it, right of it, then pushed a spider-height away:
+    // the first spot clear of every spider wins; a label that fits nowhere is dropped.
+    const size = chipSize(ctx, token.tagLabel, compact);
+    const inside = y1 + Math.max(0, (h - size.height) * 0.5);
+    const left = x1 - 1;
+    const below = y1 + h + 3;
+    const above = y1 - size.height - 3;
+    const clear = LABEL_CLEARANCE.y;
+    const spots = [
+      !isUser && token.mode !== 'hop' && x1 > 168 ? { x: x1 - size.width - 3, y: inside } : null,
+      { x: left, y: below },
+      { x: left, y: above },
+      { x: x1 + w + 3, y: inside },
+      { x: left, y: above - clear },
+      { x: left, y: below + clear },
+    ];
+    const spot = spots.find(
+      (candidate) =>
+        candidate !== null && !overlapsSpider(candidate.x, candidate.y, size.width, size.height),
+    );
+    if (spot) {
       drawChamferedChip(
         ctx,
-        x1,
-        y1 + Math.max(0, (h - 15) * 0.5),
-        token.tagLabel,
-        chipBg,
-        chipFg,
-        chipBorder,
-        true,
-        accent,
-        compact,
-      );
-    } else {
-      drawChamferedChip(
-        ctx,
-        x1 - 1,
-        y1 + h + 3,
+        spot.x,
+        spot.y,
         token.tagLabel,
         chipBg,
         chipFg,
@@ -546,15 +584,20 @@ function drawTokenBox(
     }
   }
 
-  // Tabular micro-telemetry top-right of active box
+  // Tabular micro-telemetry top-right of active box. While the spider's own callsign already
+  // says "читаю…", repeating it on the frame is visual noise; on phones the callsign is short.
   if (isActive && token.telemetry) {
     ctx.font = '500 9.5px "Onest Variable", system-ui, sans-serif';
     const tw = measureLabel(ctx, token.telemetry).width;
     const tx = x1 + w - tw;
     const ty = y1 - 4;
-    ctx.fillStyle = token.harvested ? theme.footOk : theme.metaInk;
-    ctx.globalAlpha = 0.85;
-    ctx.fillText(token.telemetry, tx, ty);
+    const repeatsCallsign =
+      !compact && token.locked && !token.harvested && token.telemetry === 'читаю…';
+    if (!repeatsCallsign && !overlapsSpider(tx, ty - 10, tw, 12)) {
+      ctx.fillStyle = token.harvested ? theme.footOk : theme.metaInk;
+      ctx.globalAlpha = 0.85;
+      ctx.fillText(token.telemetry, tx, ty);
+    }
   }
   if (token.pressAge !== undefined) {
     ctx.strokeStyle = theme.link.tl;
@@ -618,7 +661,12 @@ export function drawScene(
     ctx.restore();
   }
 
-  // 3. Inline DOM word/link PoDelu bracket boxes & chamfered badges
+  // 3. Inline DOM word/link PoDelu bracket boxes & chamfered badges.
+  // Only the focused spider earns text: callsign labels of the squad are drawn once, in
+  // drawSpider, and floating field/token labels around the other spiders merged into noise.
+  const bodies = agents.map((a) => a.spider.body);
+  const quiet = (token: CanvasTokenBox): CanvasTokenBox =>
+    token.owner && token.owner !== focus ? { ...token, tagLabel: undefined } : token;
   if (scene.harvestedTokens) {
     for (const token of scene.harvestedTokens) {
       if (agents.some((a) => a.activeToken?.id === token.id)) continue;
@@ -627,12 +675,13 @@ export function drawScene(
       }
       drawTokenBox(
         ctx,
-        { ...token, harvested: true },
+        quiet({ ...token, harvested: true }),
         theme,
         dpr,
         false,
         false,
         width < COMPACT_WIDTH,
+        bodies,
       );
     }
   }
@@ -643,16 +692,19 @@ export function drawScene(
       token &&
       token.box.y + token.box.height >= scroll - 32 &&
       token.box.y <= scroll + height + 32
-    )
+    ) {
+      const focused = agent.id === focus;
       drawTokenBox(
         ctx,
-        token,
+        focused ? token : { ...token, tagLabel: undefined },
         theme,
         dpr,
-        agent.id === focus,
-        agent.id !== focus,
+        focused,
+        !focused,
         width < COMPACT_WIDTH,
+        bodies,
       );
+    }
   }
   const main = agents.find((a) => a.id === focus);
   for (const agent of agents) if (agent !== main) drawSpider(ctx, agent, scene, false);
@@ -1078,37 +1130,23 @@ export function drawOverlay(
     }
     if (reticleAt === undefined) continue;
     const ms = now - reticleAt;
-    if (ms < 0 || ms > 900) continue;
+    // Only the 240ms aiming reticle: the callsign chip lives in drawSpider (drawn once).
+    if (ms < 0 || ms > 240) continue;
     ctx.save();
-    if (ms < 240) {
-      const r = 36 - 12 * easeOutCubic(ms / 240);
-      ctx.globalAlpha = 0.9 * Math.min(ms / 60, (240 - ms) / 180);
-      ctx.lineWidth = 1.5;
-      for (const dx of [-1, 1])
-        for (const dy of [-1, 1]) {
-          const x = p.x + r * dx,
-            y = p.y + r * dy;
-          ctx.strokeStyle = dx === dy ? theme.ceph : theme.footPlantBR;
-          ctx.beginPath();
-          ctx.moveTo(x - 9 * dx, y);
-          ctx.lineTo(x, y);
-          ctx.lineTo(x, y - 9 * dy);
-          ctx.stroke();
-        }
-    }
-    ctx.globalAlpha = Math.min(1, ms / 60, (900 - ms) / 200);
-    drawChamferedChip(
-      ctx,
-      clamp(p.x - 52, 4, width - 160),
-      p.y + 36,
-      `${a.id} · ${a.role}`,
-      skin.plateBg,
-      skin.plateFg,
-      skin.plateBorder,
-      false,
-      undefined,
-      width < COMPACT_WIDTH,
-    );
+    const r = 36 - 12 * easeOutCubic(ms / 240);
+    ctx.globalAlpha = 0.9 * Math.min(ms / 60, (240 - ms) / 180);
+    ctx.lineWidth = 1.5;
+    for (const dx of [-1, 1])
+      for (const dy of [-1, 1]) {
+        const x = p.x + r * dx,
+          y = p.y + r * dy;
+        ctx.strokeStyle = dx === dy ? theme.ceph : theme.footPlantBR;
+        ctx.beginPath();
+        ctx.moveTo(x - 9 * dx, y);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x, y - 9 * dy);
+        ctx.stroke();
+      }
     ctx.restore();
   }
 }

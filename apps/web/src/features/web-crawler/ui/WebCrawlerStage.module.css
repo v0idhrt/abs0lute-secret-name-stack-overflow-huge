@@ -20,12 +20,9 @@
   position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  aspect-ratio: 16 / 10;
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: 330px;
-  max-height: 430px;
   overflow: hidden;
   color: var(--crawler-ink);
   background: var(--crawler-subtle);
@@ -391,6 +388,8 @@
 
 .viewport {
   position: relative;
+  /* A taller stage shows more of the scaled 1280px desktop mirror (phones stay compact). */
+  height: clamp(390px, 48vh, 470px);
   overflow: hidden;
   isolation: isolate;
   background: var(--crawler-doc);
@@ -577,10 +576,14 @@
   text-decoration-color: var(--crawler-chassis);
 }
 
-/* Signature PoDelu 2.3x horizontal magnified text-slice loupe band (chamfered 1:2 top-left) */
+/*
+ * PoDelu glass loupe: a compact magnified text-slice capsule parked bottom-left. It shares the
+ * bottom edge with the HUD on the right and leaves the rest of the site fully visible.
+ * No vertical cursor bar: it used to cut phone numbers in half.
+ */
 .loupe {
-  --loupe-surface: rgba(255, 255, 255, 0.94);
-  --loupe-border: #dddde3;
+  --loupe-surface: rgba(255, 255, 255, 0.78);
+  --loupe-border: rgba(221, 221, 227, 0.92);
   --loupe-accent: #624dcc;
   --loupe-ink: #18171c;
   --loupe-muted: rgba(87, 85, 94, 0.72);
@@ -589,34 +592,47 @@
   --loupe-link-bg: rgba(40, 88, 165, 0.08);
   --loupe-link-ink: #2858a5;
   --loupe-track: #efecfa;
-  /*
-   * Lanes keep the band clear of the camera bar + caption above and the HUD (and the
-   * fallback note) below, whatever `--loupe-y` the follow camera projects.
-   */
-  --loupe-ceiling: 60px;
-  --loupe-floor: calc(100% - 78px);
   position: absolute;
-  top: clamp(var(--loupe-ceiling), var(--loupe-y, 60px), var(--loupe-floor));
+  top: auto;
+  bottom: 8px;
   left: 10px;
-  right: 10px;
-  height: 40px;
+  right: auto;
   z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(58%, 360px);
+  min-width: 190px;
+  height: 30px;
+  padding: 0 8px 0 11px;
+  overflow: hidden;
   pointer-events: none;
   background: var(--loupe-surface);
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
   border: 1px solid var(--loupe-border);
-  border-top: 1.5px solid var(--loupe-accent);
-  border-radius: 0 12px 12px 12px;
-  clip-path: polygon(7px 0, 100% 0, 100% 100%, 0 100%, 0 14px);
-  filter: drop-shadow(0 10px 28px rgba(23, 19, 39, 0.14));
-  overflow: hidden;
-  contain: layout paint;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(23, 19, 39, 0.1);
   opacity: 0;
   transition: opacity 140ms ease;
 }
+.lensClip {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    #000 8px,
+    #000 calc(100% - 12px),
+    transparent 100%
+  );
+}
 .loupe[data-dark="true"] {
-  --loupe-surface: rgba(24, 23, 28, 0.94);
-  --loupe-border: rgba(185, 170, 255, 0.22);
+  --loupe-surface: rgba(24, 23, 28, 0.82);
+  --loupe-border: rgba(185, 170, 255, 0.26);
   --loupe-accent: #b9aaff;
   --loupe-ink: #fcfcfc;
   --loupe-muted: rgba(195, 191, 206, 0.72);
@@ -625,28 +641,28 @@
   --loupe-link-bg: rgba(158, 194, 255, 0.12);
   --loupe-link-ink: #9ec2ff;
   --loupe-track: rgba(185, 170, 255, 0.16);
-  filter: drop-shadow(0 12px 32px rgba(0, 0, 0, 0.42));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
 }
 .loupe[data-visible="true"] {
   opacity: 1;
 }
 
 .lensMove {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
+  position: relative;
+  z-index: 1;
   display: flex;
+  flex: none;
   align-items: center;
+  height: 100%;
   will-change: transform;
 }
 
 .lens {
   white-space: nowrap;
-  font: 500 23px / 1 var(--pd-font, "Onest Variable", "Golos Text", sans-serif);
+  font: 500 15px / 1 var(--pd-font, "Onest Variable", "Golos Text", sans-serif);
   font-feature-settings: "tnum";
   color: var(--loupe-ink);
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
 }
 
 .loupeContext {
@@ -654,31 +670,20 @@
 }
 
 .loupeToken {
-  margin: 0 3px;
-  padding: 1px 6px;
-  border-radius: 5px;
+  margin: 0 2px;
+  padding: 0 4px;
+  border-radius: 4px;
   background: var(--loupe-mark-bg);
   color: var(--loupe-mark-ink);
-  box-shadow: inset 0 -2px 0 var(--loupe-accent);
+  box-shadow: inset 0 -1.5px 0 var(--loupe-accent);
 }
 .loupeToken[data-link="true"] {
   background: var(--loupe-link-bg);
   color: var(--loupe-link-ink);
-  box-shadow: inset 0 -2px 0 var(--loupe-link-ink);
+  box-shadow: inset 0 -1.5px 0 var(--loupe-link-ink);
 }
 .loupeArrow {
   font-size: 0.72em;
-  opacity: 0.85;
-}
-
-.loupeCursor {
-  position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: 38%;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--loupe-accent);
   opacity: 0.85;
 }
 
@@ -687,6 +692,7 @@
   left: 0;
   right: 0;
   bottom: 0;
+  z-index: 2;
   height: 2px;
   background: var(--loupe-accent);
   transform-origin: 0 50%;
@@ -694,19 +700,18 @@
 }
 
 .loupeMeta {
-  position: absolute;
-  right: 8px;
-  top: 4px;
+  position: relative;
+  z-index: 2;
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 6px;
-  max-width: 46%;
-  padding: 2px 6px 2px 7px;
-  border-radius: 0 4px 4px 4px;
-  clip-path: polygon(3px 0, 100% 0, 100% 100%, 0 100%, 0 6px); /* срез 1:2, как у шасси */
+  gap: 5px;
+  max-width: 52%;
+  padding: 2px 7px;
+  border-radius: 999px;
   background: var(--loupe-mark-bg);
   color: var(--loupe-mark-ink);
-  font: 600 10px / 1.15 var(--pd-font, sans-serif);
+  font: 600 9.5px / 1.15 var(--pd-font, sans-serif);
   letter-spacing: 0;
   white-space: nowrap;
 }
@@ -795,10 +800,10 @@
 .hud {
   position: absolute;
   right: 10px;
-  bottom: 10px;
+  bottom: 8px;
   z-index: 5;
   display: block;
-  max-width: calc(100% - 20px);
+  max-width: 38%;
   padding: 4px 10px 4px 9px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -841,7 +846,7 @@
 
 .note {
   position: absolute;
-  bottom: 39px;
+  bottom: 46px;
   left: 10px;
   z-index: 5;
   max-width: calc(100% - 20px);
@@ -877,9 +882,8 @@
   }
 }
 @media (max-width: 800px) {
-  .stage {
-    min-height: 280px;
-    aspect-ratio: 4 / 3;
+  .viewport {
+    height: clamp(300px, 44vh, 400px);
   }
   .docInfobox {
     float: none;
@@ -913,12 +917,10 @@
 
 @media (max-width: 640px) {
   .stage {
-    min-height: 0;
-    aspect-ratio: auto;
     grid-template-rows: auto auto;
   }
   .viewport {
-    height: clamp(220px, 35dvh, 285px);
+    height: clamp(220px, 35dvh, 250px);
   }
   .toolbar {
     flex-wrap: wrap;
@@ -1022,6 +1024,7 @@
 .cameraRig {
   position: absolute;
   inset: 0;
+  overflow: hidden; /* the virtual 1280px mirror is scaled back to exactly this box */
   transform-origin: 50% 50%; /* clamp в п. 1.4 выведен именно для центра */
   transform: translate3d(0, 0, 0) scale(1);
   backface-visibility: hidden;
@@ -1115,18 +1118,6 @@
   outline: 2px solid var(--crawler-focus);
   outline-offset: 1px;
 }
-.cameraCaption {
-  background: rgba(255, 255, 255, 0.88);
-  padding: 3px 6px;
-  border-radius: 4px;
-  position: absolute;
-  top: 38px;
-  left: 12px;
-  z-index: 5;
-  color: var(--crawler-meta);
-  font: 500 10.5px / 1 var(--pd-font, sans-serif);
-  pointer-events: none;
-}
 @keyframes cam-tick {
   0% {
     transform: scale(1);
@@ -1139,7 +1130,6 @@
   }
 }
 @container (max-width: 480px) {
-  .cameraCaption,
   .cameraSuffix {
     display: none;
   }
@@ -1153,20 +1143,22 @@
     height: 30px;
     padding: 0 6px;
   }
+  /* The capsule sits one row above the HUD so the two never overlap on 320–390px screens. */
   .loupe {
-    --loupe-ceiling: 48px;
-    --loupe-floor: calc(100% - 68px);
-    left: 6px;
-    right: 6px;
-    height: 32px;
+    bottom: 36px;
+    left: 8px;
+    width: min(78%, 290px);
+    min-width: 150px;
+    max-width: calc(100% - 16px);
+    height: 26px;
+    padding: 0 6px 0 9px;
   }
   .lens {
-    font-size: 17px;
+    font-size: 13px;
   }
   .loupeMeta {
-    top: 7px;
-    right: 4px;
     gap: 3px;
+    font-size: 9px;
   }
   .hud {
     right: 8px;
@@ -1174,18 +1166,15 @@
     max-width: calc(100% - 16px);
     font-size: 10.5px;
   }
+  .note {
+    bottom: 70px;
+  }
 }
-/* Keep the loupe above the fallback note (bottom: 39px, up to 2 lines at 320px) on all stages. */
-.viewport:has(> .note) .loupe {
-  --loupe-floor: calc(100% - 114px);
-}
-.stage[data-reduced-motion="true"] .cameraBar,
-.stage[data-reduced-motion="true"] .cameraCaption {
+.stage[data-reduced-motion="true"] .cameraBar {
   display: none;
 }
 
-.cameraBar[data-dark],
-.cameraBar[data-dark] + .cameraCaption {
+.cameraBar[data-dark] {
   background: rgba(18, 18, 21, 0.86);
   color: #fcfcfc;
 }

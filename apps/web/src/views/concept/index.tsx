@@ -68,7 +68,7 @@ function RelatedCases({ problem }: { problem: string }) {
     })),
     ...Object.entries(caseExamples).map(([id, item]) => ({
       ...item,
-      cover: `/cases/${id}.webp`,
+      cover: `/cases/${id}.webp?v=pd3`,
       score: item.keywords.filter((re) => re.test(problem)).length * 2,
       source: isDemoUi ? 'Демокейс' : 'Пример кейса',
     })),

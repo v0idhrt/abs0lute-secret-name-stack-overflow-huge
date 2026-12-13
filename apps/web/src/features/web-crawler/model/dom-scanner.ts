@@ -153,8 +153,13 @@ html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; }
 a, h1, h2, h3, h4, p, li, td, span { cursor: crosshair; }
 `;
 
+/*
+ * Responsive media is capped to the mirror width, but decorative `<svg>` and Tilda Zero Block
+ * art (`.t396`, `.tn-atom`) keep their authored size: at the virtual 1280px desktop layout a
+ * `max-width:100%` rule flattened wide vector shapes into ellipses.
+ */
 const INSPECTION_CSS = `
-img,svg,video{max-width:100%}
+img:not(.t396 *):not([class*="tn-"]),video{max-width:100%}
 html,body{scroll-behavior:auto!important;overflow-x:hidden!important;overscroll-behavior:none!important}
 .crawl-debug-target{outline:1px solid red!important}
 p:hover, li:hover, h1:hover, h2:hover, h3:hover, h4:hover, td:hover {
@@ -238,6 +243,32 @@ function detectLightSurface(
   return lum > 0.4;
 }
 
+/** Layout width (CSS px) of a live-site mirror before it is scaled down to the stage. */
+export const VIRTUAL_DESKTOP_WIDTH = 1280;
+/** Narrower stages are phones: the mirror keeps its own 1:1 responsive layout. */
+export const MIRROR_SCALE_MIN_STAGE_WIDTH = 520;
+
+/**
+ * Real sites render at a virtual desktop width of 1280px and are scaled to the stage.
+ * Every `DomToken` keeps stage ("world") pixels, so a measured iframe rect is multiplied by
+ * this scale on the way in and a stage scroll is divided by it on the way out.
+ */
+export function mirrorScaleFor(stageWidth: number, renderMode?: CrawlPreviewPage['renderMode']) {
+  if (renderMode !== 'live_dom') return 1;
+  if (stageWidth < MIRROR_SCALE_MIN_STAGE_WIDTH || stageWidth >= VIRTUAL_DESKTOP_WIDTH) return 1;
+  return stageWidth / VIRTUAL_DESKTOP_WIDTH;
+}
+
+/** Converts a rect measured in iframe CSS px into a stage-space box. */
+export function rectToBox(rect: DOMRect, scale: number, offsetX = 0, offsetY = 0): Box {
+  return {
+    x: rect.left * scale + offsetX,
+    y: rect.top * scale + offsetY,
+    width: rect.width * scale,
+    height: rect.height * scale,
+  };
+}
+
 function measureTextRange(
   doc: Document,
   node: Text,
@@ -245,6 +276,7 @@ function measureTextRange(
   endOffset: number,
   offsetX: number,
   offsetY: number,
+  scale = 1,
 ): Box | null {
   try {
     if (typeof doc.createRange !== 'function') return null;
@@ -256,12 +288,7 @@ function measureTextRange(
       (rects && rects.length > 0 ? rects[0] : null) ??
       (typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null);
     if (rect && rect.width >= 3 && rect.height >= 4) {
-      return {
-        x: rect.left + offsetX,
-        y: rect.top + offsetY,
-        width: rect.width,
-        height: rect.height,
-      };
+      return rectToBox(rect, scale, offsetX, offsetY);
     }
   } catch {
     // Fallback to element box below
@@ -269,15 +296,10 @@ function measureTextRange(
   return null;
 }
 
-function measureElementBox(el: Element, offsetX: number, offsetY: number): Box | null {
+function measureElementBox(el: Element, offsetX: number, offsetY: number, scale = 1): Box | null {
   const rect = el.getBoundingClientRect();
   if (!rect || rect.width < 3 || rect.height < 4) return null;
-  return {
-    x: rect.left + offsetX,
-    y: rect.top + offsetY,
-    width: rect.width,
-    height: rect.height,
-  };
+  return rectToBox(rect, scale, offsetX, offsetY);
 }
 
 export function findLinkTarget(
@@ -286,6 +308,7 @@ export function findLinkTarget(
   destination: string,
   offset: { x: number; y: number },
   clicked?: Element,
+  scale = 1,
 ) {
   const key = resolveLink(destination, '');
   if (!key || !content) return undefined;
@@ -296,7 +319,7 @@ export function findLinkTarget(
       const href = readAnchorHref(element);
       const resolved = href && !href.startsWith('#') && resolveLink(href, pageUrl);
       if (!resolved || linkKey(resolved) !== expected) return [];
-      const box = measureElementBox(element, offset.x, offset.y);
+      const box = measureElementBox(element, offset.x, offset.y, scale);
       return box ? [{ box, element }] : [];
     })
     .sort((a, b) => a.box.y - b.box.y)[0];
@@ -306,6 +329,7 @@ export function readClickedFragment(
   element: Element,
   point: { x: number; y: number },
   offset: { x: number; y: number },
+  scale = 1,
 ) {
   const doc = element.ownerDocument;
   const whole = element.textContent ?? '';
@@ -378,18 +402,18 @@ export function readClickedFragment(
       const x = Math.min(...rects.map((rect) => rect.left));
       const y = Math.min(...rects.map((rect) => rect.top));
       box = {
-        x: x + offset.x,
-        y: y + offset.y,
-        width: Math.max(...rects.map((rect) => rect.right)) - x,
-        height: Math.max(...rects.map((rect) => rect.bottom)) - y,
+        x: x * scale + offset.x,
+        y: y * scale + offset.y,
+        width: (Math.max(...rects.map((rect) => rect.right)) - x) * scale,
+        height: (Math.max(...rects.map((rect) => rect.bottom)) - y) * scale,
       };
     }
   }
-  box ??= measureElementBox(element, offset.x, offset.y) ?? {
-    x: point.x + offset.x,
-    y: point.y + offset.y,
-    width: 4,
-    height: 4,
+  box ??= measureElementBox(element, offset.x, offset.y, scale) ?? {
+    x: point.x * scale + offset.x,
+    y: point.y * scale + offset.y,
+    width: 4 * scale,
+    height: 4 * scale,
   };
   const href = readAnchorHref(element);
   const kind = href ? 'link' : 'word';
@@ -478,10 +502,22 @@ export function matchEvidenceRanges(
     strict = true,
     root = doc.body,
     zoom = 1,
-    offsetX = doc.defaultView?.scrollX ?? 0,
-    offsetY = doc.defaultView?.scrollY ?? 0,
+    /** Mirror scale of a live `<iframe>`: 1 for in-page (fallback) documents. */
+    scale = 1,
+    offsetX,
+    offsetY,
+  }: {
+    strict?: boolean;
+    root?: HTMLElement;
+    zoom?: number;
+    scale?: number;
+    offsetX?: number;
+    offsetY?: number;
   } = {},
 ) {
+  // The origin is the mirror's scroll position, converted to stage pixels.
+  offsetX ??= (doc.defaultView?.scrollX ?? 0) * scale;
+  offsetY ??= (doc.defaultView?.scrollY ?? 0) * scale;
   const debug = new URLSearchParams(window.location.search).get('crawlerDebug') === '1';
   const byEvidenceId = new Map<string, DomToken>();
   if (!root) return byEvidenceId;
@@ -508,11 +544,11 @@ export function matchEvidenceRanges(
 
       const parent = textNode.parentElement;
       const wordBox =
-        measureTextRange(doc, textNode, idx, idx + matchLen, offsetX, offsetY) ??
-        (!strict && parent ? measureElementBox(parent, offsetX, offsetY) : null);
+        measureTextRange(doc, textNode, idx, idx + matchLen, offsetX, offsetY, scale) ??
+        (!strict && parent ? measureElementBox(parent, offsetX, offsetY, scale) : null);
       if (!wordBox) continue;
 
-      const parentBox = parent ? measureElementBox(parent, offsetX, offsetY) : null;
+      const parentBox = parent ? measureElementBox(parent, offsetX, offsetY, scale) : null;
       const lineBox: Box = {
         x: parentBox ? Math.min(parentBox.x, wordBox.x) : wordBox.x,
         y: wordBox.y,
@@ -558,13 +594,16 @@ export function scanIframeDocument(
   page: CrawlPreviewPage,
   evidence: readonly CrawlEvidenceItem[],
   darkHabitat: boolean,
+  /** Stage pixels per iframe CSS pixel when the mirror is scaled to a virtual desktop width. */
+  scale = 1,
 ): ScannedDocument {
   const win = doc.defaultView;
-  const offsetX = win?.scrollX ?? 0;
-  const offsetY = win?.scrollY ?? 0;
+  const offsetX = (win?.scrollX ?? 0) * scale;
+  const offsetY = (win?.scrollY ?? 0) * scale;
   const body = doc.body;
   const isLightSurface = detectLightSurface(doc, darkHabitat, page.renderMode);
-  const docHeight = Math.max(body?.scrollHeight ?? 0, doc.documentElement?.scrollHeight ?? 0, 420);
+  const docHeight =
+    Math.max(body?.scrollHeight ?? 0, doc.documentElement?.scrollHeight ?? 0, 420) * scale;
 
   const tokens: DomToken[] = [];
   const byBlockId = new Map<string, DomToken>();
@@ -582,7 +621,7 @@ export function scanIframeDocument(
     tokens.push(token);
   };
 
-  for (const [id, token] of matchEvidenceRanges(doc, evidence, { strict: false })) {
+  for (const [id, token] of matchEvidenceRanges(doc, evidence, { strict: false, scale })) {
     pushToken(token);
     byEvidenceId.set(id, token);
     if (token.blockId) byBlockId.set(token.blockId, token);
@@ -599,7 +638,7 @@ export function scanIframeDocument(
     const rawText = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (rawText.length < 2) continue;
 
-    const elBox = measureElementBox(el, offsetX, offsetY);
+    const elBox = measureElementBox(el, offsetX, offsetY, scale);
     if (!elBox || elBox.y > docHeight + 80) continue;
 
     if (tag === 'a') {
@@ -617,6 +656,7 @@ export function scanIframeDocument(
               Math.min(firstText.data.length, 48),
               offsetX,
               offsetY,
+              scale,
             )
           : null) ?? elBox;
       const parentText = (el.parentElement?.textContent ?? rawText).replace(/\s+/g, ' ').trim();
@@ -657,6 +697,7 @@ export function scanIframeDocument(
               Math.min(firstText.data.length, 42),
               offsetX,
               offsetY,
+              scale,
             )
           : null) ?? elBox;
       pushToken({
@@ -692,6 +733,7 @@ export function scanIframeDocument(
         start + match[0].length,
         offsetX,
         offsetY,
+        scale,
       );
       if (!wordBox) continue;
       const groups = match.groups ?? {};
@@ -732,7 +774,8 @@ export function scanIframeDocument(
       const start = wordMatch?.index ?? 0;
       const word = wordMatch?.[0] ?? rawText.slice(0, 24);
       const wordBox =
-        measureTextRange(doc, firstText, start, start + word.length, offsetX, offsetY) ?? elBox;
+        measureTextRange(doc, firstText, start, start + word.length, offsetX, offsetY, scale) ??
+        elBox;
       const ctx = splitContext(firstText.data, start, start + word.length);
       pushToken({
         id: `word-${tokens.length}`,

@@ -347,9 +347,7 @@ function CameraBar({ tour }: { tour: ReturnType<typeof useCrawlerTour> }) {
           </button>
         ))}
       </div>
-      <span className={styles.cameraCaption} aria-hidden="true">
-        {focus} · {roleOf(focus, size)}
-      </span>
+      {/* No caption under the bar: the active radio already names the spider in frame. */}
       <span className={styles.srOnly} aria-live="polite">
         {announcement}
       </span>
@@ -653,24 +651,25 @@ export function WebCrawlerStage({
           data-hop={Boolean(tour.hop)}
           aria-hidden="true"
         >
-          <div ref={tour.lensMoveRef} className={styles.lensMove}>
-            <div className={styles.lens}>
-              {tour.loupe && (
-                <>
-                  <span className={styles.loupeContext}>{tour.loupe.beforeText}</span>
-                  <mark
-                    className={styles.loupeToken}
-                    data-link={tour.loupe.kind === 'link' || undefined}
-                  >
-                    {tour.loupe.text}
-                    {tour.loupe.kind === 'link' && <span className={styles.loupeArrow}> ↗</span>}
-                  </mark>
-                  <span className={styles.loupeContext}>{tour.loupe.afterText}</span>
-                </>
-              )}
+          <div className={styles.lensClip}>
+            <div ref={tour.lensMoveRef} className={styles.lensMove}>
+              <div className={styles.lens}>
+                {tour.loupe && (
+                  <>
+                    <span className={styles.loupeContext}>{tour.loupe.beforeText}</span>
+                    <mark
+                      className={styles.loupeToken}
+                      data-link={tour.loupe.kind === 'link' || undefined}
+                    >
+                      {tour.loupe.text}
+                      {tour.loupe.kind === 'link' && <span className={styles.loupeArrow}> ↗</span>}
+                    </mark>
+                    <span className={styles.loupeContext}>{tour.loupe.afterText}</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
-          <div className={styles.loupeCursor} />
           <div ref={tour.loupeProgressRef} className={styles.loupeProgress} />
           <span ref={tour.loupeMetaRef} className={styles.loupeMeta}>
             <span />

@@ -676,10 +676,14 @@ export function enrichSpaCrawlPreview(
   };
 }
 
-/** Maximum size of one sanitized DOM mirror document (contract allows 900 000). */
-export const MAX_MIRROR_HTML_CHARS = 850_000;
-const MAX_MIRROR_CSS_CHARS = 380_000;
-const MAX_MIRROR_STYLESHEETS = 10;
+/** Maximum size of one sanitized DOM mirror document (contract allows 1 600 000). */
+export const MAX_MIRROR_HTML_CHARS = 1_500_000;
+// External `<link rel="stylesheet">` CSS and author `<style>` CSS have separate
+// budgets: inlining a framework theme must never evict Tilda Zero Block section
+// positioning (`#rec… .tn-elem{top:…;left:…}`), which would stack the page at 0,0.
+const MAX_MIRROR_EXTERNAL_CSS_CHARS = 600_000;
+const MAX_MIRROR_INLINE_CSS_CHARS = 750_000;
+const MAX_MIRROR_STYLESHEETS = 16;
 const MIN_LIVE_DOM_TEXT_CHARS = 60;
 // Styled landing pages often keep their first screen in client-rendered slots,
 // so a live DOM with inlined CSS is worth showing even with very little text.
@@ -690,7 +694,8 @@ const LAZY_SRC_ATTRIBUTES = ['data-src', 'data-lazy-src', 'data-original'] as co
 const MAX_INLINE_DATA_IMAGE_CHARS = 250;
 
 const MIRROR_HELPER_CSS =
-  'a{cursor:pointer}[data-aos],.wow,.js-animate{opacity:1!important;visibility:visible!important}';
+  'a{cursor:pointer}[data-aos],.wow,.js-animate,.t-animate,.t396__artboard.rendering .tn-elem,[data-animate-style],.elementor-invisible{opacity:1!important;visibility:visible!important}' +
+  '#allrecords .t396__artboard[data-artboard-pos="fixed"],#allrecords [style*="position:fixed"],#allrecords [style*="position: fixed"]{position:relative!important;top:auto!important}';
 
 // Elements whose content is either executable, framed, or replaced wholesale.
 const MIRROR_BLOCKED_TAGS = new Set(
@@ -802,7 +807,7 @@ function isMirrorStylesheetLink(attributes: Map<string, string>): boolean {
   return as === 'style' || as === 'stylesheet';
 }
 
-/** Absolute, SSRF-safe stylesheet URLs in document order (max 10, deduplicated). */
+/** Absolute, SSRF-safe stylesheet URLs in document order (max 16, deduplicated). */
 export function extractStylesheetHrefs(rawHtml: string, pageUrl: string | URL): string[] {
   const baseHref = typeof pageUrl === 'string' ? pageUrl : pageUrl.href;
   const hrefs: string[] = [];
@@ -1045,6 +1050,9 @@ function resolveMirrorSrcset(rawValue: string, baseHref: string): string | null 
  * `src` holds a tiny transparent placeholder, so promote the real URL before
  * the generic `data-*` budget drop removes it.
  */
+const LOW_RES_LAZY_PLACEHOLDER_URL =
+  /(?:\/\/thb\.tildacdn\.(?:com|info|pro)\/|\/-\/(?:resize\/\d{1,2}x|empty)\/)/i;
+
 function promoteLazyImageAttributes(
   tag: string,
   attributes: Map<string, string>,
@@ -1053,7 +1061,9 @@ function promoteLazyImageAttributes(
   if (tag !== 'img' && tag !== 'source') return attributes;
   const src = attributes.get('src');
   const needsPromotion =
-    !src || (src.startsWith('data:image/') && src.length < MAX_INLINE_DATA_IMAGE_CHARS);
+    !src ||
+    (src.startsWith('data:image/') && src.length < MAX_INLINE_DATA_IMAGE_CHARS) ||
+    LOW_RES_LAZY_PLACEHOLDER_URL.test(src);
   if (!needsPromotion) return attributes;
 
   const promoted = new Map(attributes);
@@ -1076,6 +1086,40 @@ function promoteLazyImageAttributes(
   return promoted;
 }
 
+// Tilda Zero Block (and other lazy-loading builders) keep the real background
+// asset in a `data-*` attribute on a non-<img> element. With scripts stripped the
+// URL is never applied, so the block renders as an empty rectangle until it is
+// promoted into an inline `background-image`.
+const LAZY_BACKGROUND_ATTRIBUTES = [
+  'data-original',
+  'data-bg',
+  'data-background',
+  'data-content-cover-bg',
+] as const;
+
+function escapeCssUrlValue(value: string): string {
+  // Keep the url("…") token intact: quotes, backslashes, control chars and `)`
+  // would let a crafted data-* value break out of the CSS declaration.
+  return value.replace(/["'\\\p{Cc})]/gu, '').trim();
+}
+
+function promoteLazyBackgroundAttribute(
+  tag: string,
+  attributes: Map<string, string>,
+  baseHref: string,
+): string | null {
+  if (tag === 'img' || tag === 'source' || tag === 'video') return null;
+  for (const name of LAZY_BACKGROUND_ATTRIBUTES) {
+    const candidate = attributes.get(name);
+    if (!candidate) continue;
+    const resolved = resolveMirrorUrl(candidate, baseHref, false);
+    if (!resolved || !/^https?:\/\//i.test(resolved)) continue;
+    const safe = escapeCssUrlValue(resolved);
+    if (safe) return safe;
+  }
+  return null;
+}
+
 function sanitizeMirrorAttributes(
   tag: string,
   rawAttributes: Map<string, string>,
@@ -1084,6 +1128,8 @@ function sanitizeMirrorAttributes(
   const parts: string[] = [];
   const isAnchor = tag === 'a';
   const attributes = promoteLazyImageAttributes(tag, rawAttributes, baseHref);
+  const backgroundImage = promoteLazyBackgroundAttribute(tag, attributes, baseHref);
+  let styleWritten = false;
   for (const [name, rawValue] of attributes) {
     const lower = name.toLowerCase();
     if (lower.startsWith('on')) continue;
@@ -1108,10 +1154,25 @@ function sanitizeMirrorAttributes(
     }
     if (lower === 'style') {
       const rewritten = rewriteCssUrls(rawValue, baseHref).trim();
-      if (rewritten) parts.push(`style="${escapeHtmlAttribute(rewritten)}"`);
+      let style = rewritten;
+      if (backgroundImage) {
+        if (!/background-image\s*:/i.test(rewritten)) {
+          style = `${rewritten}${rewritten && !rewritten.endsWith(';') ? ';' : ''}background-image:url("${backgroundImage}")`;
+        } else if (LOW_RES_LAZY_PLACEHOLDER_URL.test(rewritten)) {
+          style = rewritten.replace(
+            /background-image\s*:\s*url\([^)]*\)/gi,
+            `background-image:url("${backgroundImage}")`,
+          );
+        }
+      }
+      if (style) parts.push(`style="${escapeHtmlAttribute(style)}"`);
+      styleWritten = true;
       continue;
     }
     parts.push(`${lower}="${escapeHtmlAttribute(rawValue)}"`);
+  }
+  if (backgroundImage && !styleWritten) {
+    parts.push(`style="${escapeHtmlAttribute(`background-image:url("${backgroundImage}")`)}"`);
   }
   if (isAnchor && parts.some((part) => part.startsWith('href="http'))) {
     if (!parts.some((part) => part.startsWith('rel='))) {
@@ -1377,7 +1438,12 @@ export function buildSanitizedDomMirror(
       if (css?.trim()) inlinedCssByHref.set(href, css);
     });
   }
-  let cssBudget = MAX_MIRROR_CSS_CHARS;
+  let externalCssBudget = MAX_MIRROR_EXTERNAL_CSS_CHARS;
+  let inlineCssBudget = MAX_MIRROR_INLINE_CSS_CHARS;
+  // Tilda emits the same stylesheet twice (async `media="print"` copy plus a
+  // no-op fallback), so dedupe by resolved absolute URL to keep slots and
+  // requests for the real stylesheets and web fonts.
+  const emittedStylesheetHrefs = new Set<string>();
 
   for (let match = tokens.exec(rawHtml); match; match = tokens.exec(rawHtml)) {
     const token = match[0];
@@ -1418,19 +1484,27 @@ export function buildSanitizedDomMirror(
     }
 
     if (tag === 'link') {
-      const media = attributes.get('media');
-      const mediaAttribute = media ? ` media="${escapeHtmlAttribute(media)}"` : '';
       if (isMirrorStylesheetLink(attributes)) {
         const href = attributes.get('href');
         const resolved = href ? resolveMirrorUrl(href, baseHref, true) : null;
         if (!resolved || !/^https?:\/\//i.test(resolved)) continue;
+        if (emittedStylesheetHrefs.has(resolved)) continue;
+        emittedStylesheetHrefs.add(resolved);
+        // `<link media="print" onload="this.media='all'">` is an async CSS
+        // loader: with scripts stripped `print` would disable the whole sheet.
+        const media = attributes.get('media');
+        const asyncPrint = media?.trim().toLowerCase() === 'print' && attributes.has('onload');
+        const mediaValue = asyncPrint ? undefined : media;
+        const mediaAttribute = mediaValue ? ` media="${escapeHtmlAttribute(mediaValue)}"` : '';
         const css = inlinedCssByHref.get(resolved);
-        if (css && cssBudget > 0) {
-          const block = sanitizeMirrorCssBlock(css, cssBudget);
-          cssBudget -= block.length;
+        if (css && externalCssBudget > 0) {
+          const block = sanitizeMirrorCssBlock(css, externalCssBudget);
+          externalCssBudget -= block.length;
           output.push(`<style data-mirrored-css${mediaAttribute}>${block}</style>`);
           continue;
         }
+        // Web fonts (Google Fonts `css2?family=Onest…`) and sheets beyond the
+        // inline budget must stay as real links so `srcDoc` still loads them.
         output.push(
           `<link rel="stylesheet" href="${escapeHtmlAttribute(resolved)}"${mediaAttribute}>`,
         );
@@ -1453,9 +1527,9 @@ export function buildSanitizedDomMirror(
 
     if (tag === 'style') {
       const rawCss = readMirrorRawContent(rawHtml, tag, tokens);
-      if (rawCss === null || cssBudget <= 0) continue;
-      const block = sanitizeMirrorCssBlock(rewriteCssUrls(rawCss, baseHref), cssBudget);
-      cssBudget -= block.length;
+      if (rawCss === null || inlineCssBudget <= 0) continue;
+      const block = sanitizeMirrorCssBlock(rewriteCssUrls(rawCss, baseHref), inlineCssBudget);
+      inlineCssBudget -= block.length;
       output.push(`<style${sanitizeMirrorAttributes(tag, attributes, baseHref)}>${block}</style>`);
       continue;
     }

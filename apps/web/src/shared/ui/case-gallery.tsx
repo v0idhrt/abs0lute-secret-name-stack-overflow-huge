@@ -16,6 +16,8 @@ function isDirectImageUrl(value: string): boolean {
   );
 }
 
+export const EXAMPLE_COVER_VERSION = 'pd3';
+
 function Photo({ photo, alt }: { photo: string | Blob; alt: string }) {
   const [url, setUrl] = useState('');
   const [missing, setMissing] = useState(false);
@@ -48,7 +50,10 @@ function Photo({ photo, alt }: { photo: string | Blob; alt: string }) {
     };
   }, [photo, example, directUrl]);
 
-  if (example) return <Image unoptimized fill src={`/cases/${photo}.webp`} alt={alt} />;
+  if (example)
+    return (
+      <Image unoptimized fill src={`/cases/${photo}.webp?v=${EXAMPLE_COVER_VERSION}`} alt={alt} />
+    );
   if (missing) return <small>Снимок недоступен</small>;
   if (directUrl)
     return <Image unoptimized fill src={photo} alt={alt} onError={() => setMissing(true)} />;

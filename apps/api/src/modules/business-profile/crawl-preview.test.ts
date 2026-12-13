@@ -383,6 +383,87 @@ describe('sanitized DOM mirror', () => {
     );
   });
 
+  it('keeps author <style> section CSS when inlined external CSS exceeds the old shared budget', () => {
+    // Tilda Zero Block keeps every block position in a section `<style>` tag, so
+    // a big framework theme must not consume the budget those tags depend on.
+    const externalCss = `.t-body{color:#111}${'a'.repeat(410_000)}`;
+    const sectionStyles = Array.from(
+      { length: 9 },
+      (_, index) =>
+        `<style>#rec${100 + index} .tn-elem[data-elem-id="${index}"]{top:${index * 40}px;left:${index * 10}px}</style>`,
+    ).join('');
+    const html = `<!doctype html><html><head><title>Икариум</title>
+      <link rel="stylesheet" href="/tilda-blocks.css"></head><body>
+      <div class="t396__artboard">${sectionStyles}
+      <div class="tn-elem">Мы становимся наставниками для бизнеса и запускаем пилоты.</div>
+      </div></body></html>`;
+
+    const { sanitizedHtml, renderMode } = buildSanitizedDomMirror(html, 'https://iqarium.ru/vrn', [
+      externalCss,
+    ]);
+
+    expect(renderMode).toBe('live_dom');
+    expect(sanitizedHtml).toContain('<style data-mirrored-css>');
+    expect(sanitizedHtml.length).toBeGreaterThan(400_000);
+    expect(sanitizedHtml).toContain('#rec100 .tn-elem[data-elem-id="0"]{top:0px;left:0px}');
+    expect(sanitizedHtml).toContain('#rec108 .tn-elem[data-elem-id="8"]{top:320px;left:80px}');
+    expect(sanitizedHtml).not.toContain('mirrored-dom-truncated');
+  });
+
+  it('normalizes async print stylesheets, dedupes duplicate links and keeps web font links', () => {
+    const html = `<!doctype html><html><head><title>Икариум</title>
+      <link rel="stylesheet" href="/tilda-blocks.css" media="print" onload="this.media='all'">
+      <link rel="stylesheet" href="/tilda-blocks.css">
+      <link rel="stylesheet" href="/late.css" media="print" onload="this.media='all'">
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;700&display=swap">
+      </head><body><h1>Икариум</h1>
+      <p>Агентство стратегических инициатив и наставничества для бизнеса.</p></body></html>`;
+
+    const { sanitizedHtml } = buildSanitizedDomMirror(html, 'https://iqarium.ru/vrn', [
+      '.t396__artboard{position:relative}',
+      undefined,
+      undefined,
+    ]);
+
+    expect(sanitizedHtml).not.toContain('media="print"');
+    expect(sanitizedHtml).not.toContain('onload');
+    expect(sanitizedHtml.match(/<style data-mirrored-css>/g)).toHaveLength(1);
+    expect(sanitizedHtml).toContain('<link rel="stylesheet" href="https://iqarium.ru/late.css">');
+    expect(sanitizedHtml).toContain(
+      '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;700&amp;display=swap">',
+    );
+    // The duplicate fallback <link> for the inlined sheet is dropped entirely.
+    expect(sanitizedHtml).not.toContain('tilda-blocks.css');
+  });
+
+  it('promotes lazy Tilda background URLs into background-image for non-image blocks', () => {
+    const html = `<!doctype html><html><head><title>Фон</title></head><body>
+      <h1>Икариум Воронеж</h1>
+      <p>Пространство развития, обучение наставников и запуск образовательных программ.</p>
+      <div class="tn-atom t-bgimg" data-original="https://static.tildacdn.com/tild/bg-cover.jpg" style="width:100%;height:600px"></div>
+      <div class="t-bgimg" data-bg="https://static.tildacdn.com/tild/second.webp"></div>
+      <div class="tn-atom" data-background="https://static.tildacdn.com/tild/third.jpg" style="background-image:url(/img/existing.png)"></div>
+      <div class="tn-atom" data-bg="javascript:alert(1)"></div>
+      <img data-original="https://static.tildacdn.com/tild/photo.jpg">
+      </body></html>`;
+
+    const { sanitizedHtml } = buildSanitizedDomMirror(html, 'https://iqarium.ru/vrn');
+
+    expect(sanitizedHtml).toContain(
+      'style="width:100%;height:600px;background-image:url(&quot;https://static.tildacdn.com/tild/bg-cover.jpg&quot;)"',
+    );
+    expect(sanitizedHtml).toContain(
+      'style="background-image:url(&quot;https://static.tildacdn.com/tild/second.webp&quot;)"',
+    );
+    // An author background-image always wins over the lazy data attribute.
+    expect(sanitizedHtml).toContain(
+      'style="background-image:url(https://iqarium.ru/img/existing.png)"',
+    );
+    expect(sanitizedHtml).not.toMatch(/style="[^"]*javascript:/i);
+    // <img> keeps the existing src promotion and gets no CSS background.
+    expect(sanitizedHtml).toContain('<img src="https://static.tildacdn.com/tild/photo.jpg"');
+  });
+
   it('synthesizes an inspectable semantic DOM from metadata for empty CSR pages', () => {
     const spa = `<!doctype html><html><head>
       <title>Север — склад и доставка</title>
