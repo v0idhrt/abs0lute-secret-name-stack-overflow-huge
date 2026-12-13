@@ -1,5 +1,6 @@
-import type { CrawlEvidenceItem, CrawlFieldKey, CrawlPreviewPage } from '@app/shared';
+import type { CrawlEvidenceItem, CrawlPreviewPage } from '@app/shared';
 import type { Box } from './crawler-canvas';
+import { isExternalLink, linkKey, resolveLink } from './site-route';
 
 export type InlineTokenKind = 'text' | 'inn' | 'tech' | 'number' | 'contact' | 'url' | 'evidence';
 
@@ -7,7 +8,6 @@ export interface InlineSegment {
   text: string;
   kind: InlineTokenKind;
   offset: number;
-  tagLabel?: string;
 }
 
 export interface DomToken {
@@ -15,14 +15,15 @@ export interface DomToken {
   blockId?: string;
   evidenceIds: string[];
   kind: 'evidence' | 'link' | 'heading' | 'inn' | 'tech' | 'number' | 'contact' | 'word';
-  tagLabel: string;
+  region?: 'nav' | 'footer';
+  primary?: boolean;
+  element?: Element;
   text: string;
   href?: string;
   box: Box;
   lineBox: Box;
   beforeText: string;
   afterText: string;
-  lineNumber: number;
   accent: 'coral' | 'violet' | 'cyan';
 }
 
@@ -35,14 +36,17 @@ export interface ScannedDocument {
   isLightSurface: boolean;
 }
 
-export const FIELD_CHIP_LABELS: Record<CrawlFieldKey, string> = {
-  company: 'КОМП',
-  industry: 'ОТРАСЛЬ',
-  services: 'УСЛУГИ',
-  software: 'СТЕК',
-  scale: 'МАСШТ',
-  contacts: 'ТЕЛ',
-};
+export const ANCHOR_SELECTOR = 'a[href], [data-crawl-href]';
+
+export function readAnchorHref(element: Element) {
+  return (element.getAttribute('data-crawl-href') ?? element.getAttribute('href'))?.trim();
+}
+
+function regionFor(element: Element): DomToken['region'] {
+  if (element.closest('footer')) return 'footer';
+  if (element.closest('nav, header, [role="navigation"]')) return 'nav';
+  return undefined;
+}
 
 const INLINE_PATTERN =
   /(?<inn>\b\d{10}(?:\d{2})?\b)|(?<contact>[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|(?:\+7|8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2})|(?<url>https?:\/\/[^\s<>()]+)|(?<tech>(?<![\p{L}\d])(?:1[СC](?::[\p{L}\d.-]+)?|Битрикс\s?24|Bitrix\s?24|amoCRM|МойСклад|SAP|Salesforce|PostgreSQL|Kubernetes|Docker|Python|React|TypeScript|Nginx|Telegram|WhatsApp)(?![\p{L}\d]))|(?<number>\b\d[\d\s.,–-]{0,10}\+?\s?(?:заяв\S*|клиент\S*|сотрудн\S*|employees?|%|₽|руб\.?|лет|год\S*|мес\.?|ч\b))/giu;
@@ -62,15 +66,15 @@ export function tokenizeInlineText(text: string): InlineSegment[] {
     }
     const groups = match.groups ?? {};
     if (groups.inn) {
-      segments.push({ text: matched, kind: 'inn', offset: start, tagLabel: 'ИНН' });
+      segments.push({ text: matched, kind: 'inn', offset: start });
     } else if (groups.contact) {
-      segments.push({ text: matched, kind: 'contact', offset: start, tagLabel: 'ТЕЛ' });
+      segments.push({ text: matched, kind: 'contact', offset: start });
     } else if (groups.url) {
-      segments.push({ text: matched, kind: 'url', offset: start, tagLabel: 'LINK' });
+      segments.push({ text: matched, kind: 'url', offset: start });
     } else if (groups.tech) {
-      segments.push({ text: matched, kind: 'tech', offset: start, tagLabel: 'СТЕК' });
+      segments.push({ text: matched, kind: 'tech', offset: start });
     } else {
-      segments.push({ text: matched, kind: 'number', offset: start, tagLabel: 'NUM' });
+      segments.push({ text: matched, kind: 'number', offset: start });
     }
     cursor = start + matched.length;
   }
@@ -120,7 +124,6 @@ a {
   color: #4a36ac !important;
   text-decoration: underline 1px rgba(98, 77, 204, 0.35) !important;
   text-underline-offset: 2px !important;
-  cursor: crosshair !important;
 }
 a::after { content: " ↗"; font-size: 0.78em; opacity: 0.75; }
 blockquote {
@@ -150,6 +153,25 @@ html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; }
 a, h1, h2, h3, h4, p, li, td, span { cursor: crosshair; }
 `;
 
+const INSPECTION_CSS = `
+img,svg,video{max-width:100%}
+html,body{scroll-behavior:auto!important;overflow-x:hidden!important;overscroll-behavior:none!important}
+.crawl-debug-target{outline:1px solid red!important}
+p:hover, li:hover, h1:hover, h2:hover, h3:hover, h4:hover, td:hover {
+  outline: 1px dashed rgba(98, 77, 204, 0.45); outline-offset: 2px; border-radius: 2px;
+}
+a[data-crawl-href] { cursor: pointer !important; }
+a[data-podelu-external] { cursor: help !important; }
+.crawl-spider-link-arm {
+  outline: 2px solid #2858a5 !important; outline-offset: 2px;
+  border-radius: 4px; background: rgba(40, 88, 165, 0.10) !important;
+}
+.crawl-spider-pinned {
+  outline: 1px solid #624dcc !important; outline-offset: 2px;
+  border-radius: 2px; background: rgba(98, 77, 204, 0.10) !important;
+}
+`;
+
 const LIVE_MIRROR_DARK_FILTER_CSS = `
 html {
   filter: invert(0.92) hue-rotate(180deg) contrast(1.04) !important;
@@ -165,18 +187,31 @@ export function prepareMirrorSrcDoc(page: CrawlPreviewPage, darkHabitat: boolean
   if (!raw) return '';
 
   const isSynthesized = page.renderMode === 'synthesized_dom' || page.renderMode === 'brief_dom';
-  const injectedCss = isSynthesized
-    ? PODELU_EDITORIAL_CSS
-    : `${LIVE_MIRROR_HOST_CSS}${darkHabitat ? LIVE_MIRROR_DARK_FILTER_CSS : ''}`;
+  const injectedCss =
+    isSynthesized && !raw.includes('data-mirror-fallback-preview')
+      ? PODELU_EDITORIAL_CSS
+      : `${LIVE_MIRROR_HOST_CSS}${darkHabitat ? LIVE_MIRROR_DARK_FILTER_CSS : ''}`;
 
-  const styleTag = `<style data-crawler-host>${injectedCss}</style>`;
-  if (/<\/head>/i.test(raw)) {
-    return raw.replace(/<\/head>/i, `${styleTag}</head>`);
+  const doc = new DOMParser().parseFromString(raw, 'text/html');
+  if (![...doc.querySelectorAll('meta')].some((meta) => meta.name.toLowerCase() === 'viewport')) {
+    const viewport = doc.createElement('meta');
+    viewport.name = 'viewport';
+    viewport.content = 'width=device-width, initial-scale=1';
+    doc.head.append(viewport);
   }
-  if (/<body\b/i.test(raw)) {
-    return raw.replace(/<body\b/i, `${styleTag}<body`);
+  for (const anchor of doc.querySelectorAll('a[href]')) {
+    const href = anchor.getAttribute('href') ?? '';
+    anchor.setAttribute('data-crawl-href', href);
+    if (isExternalLink(href, page.url)) anchor.setAttribute('data-podelu-external', '');
+    anchor.removeAttribute('href');
+    anchor.setAttribute('role', 'link');
+    anchor.setAttribute('tabindex', '0');
   }
-  return `${styleTag}${raw}`;
+  const style = doc.createElement('style');
+  style.setAttribute('data-crawler-host', '');
+  style.textContent = injectedCss + INSPECTION_CSS;
+  doc.head.append(style);
+  return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 
 function detectLightSurface(
@@ -245,6 +280,134 @@ function measureElementBox(el: Element, offsetX: number, offsetY: number): Box |
   };
 }
 
+export function findLinkTarget(
+  content: Element | undefined,
+  pageUrl: string,
+  destination: string,
+  offset: { x: number; y: number },
+  clicked?: Element,
+) {
+  const key = resolveLink(destination, '');
+  if (!key || !content) return undefined;
+  const anchors = clicked ? [clicked] : Array.from(content.querySelectorAll(ANCHOR_SELECTOR));
+  const expected = linkKey(key);
+  return anchors
+    .flatMap((element) => {
+      const href = readAnchorHref(element);
+      const resolved = href && !href.startsWith('#') && resolveLink(href, pageUrl);
+      if (!resolved || linkKey(resolved) !== expected) return [];
+      const box = measureElementBox(element, offset.x, offset.y);
+      return box ? [{ box, element }] : [];
+    })
+    .sort((a, b) => a.box.y - b.box.y)[0];
+}
+
+export function readClickedFragment(
+  element: Element,
+  point: { x: number; y: number },
+  offset: { x: number; y: number },
+) {
+  const doc = element.ownerDocument;
+  const whole = element.textContent ?? '';
+  const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
+  const caret = doc.caretPositionFromPoint?.(point.x, point.y);
+  const caretRange = caret ? undefined : doc.caretRangeFromPoint?.(point.x, point.y);
+  const node = caret?.offsetNode ?? caretRange?.startContainer;
+  const nodeOffset = caret?.offset ?? caretRange?.startOffset ?? 0;
+  let index = 0;
+  if (node && element.contains(node)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const walker = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let part = walker.nextNode(); part; part = walker.nextNode()) {
+        if (part === node) {
+          index += nodeOffset;
+          break;
+        }
+        index += part.textContent?.length ?? 0;
+      }
+    } else {
+      const prefix = doc.createRange();
+      prefix.selectNodeContents(element);
+      prefix.setEnd(node, nodeOffset);
+      index = prefix.toString().length;
+    }
+  }
+  // Only punctuation at a sentence boundary splits a fragment, so e-mail addresses
+  // and decimal numbers stay intact.
+  const boundaries = [...whole.matchAll(/[.!?]+(?=\s|$)/gu)].map(
+    (match) => match.index + match[0].length,
+  );
+  let start = boundaries.findLast((end) => end <= index) ?? 0;
+  let end = boundaries.find((end) => end > index) ?? whole.length;
+  if (end - start > 140) {
+    start = Math.max(start, index - 65);
+    end = Math.min(end, start + 140);
+    if (start > 0 && /\S/u.test(whole[start - 1] ?? '')) {
+      const space = whole.indexOf(' ', start);
+      if (space >= start && space < index) start = space + 1;
+    }
+    if (end < whole.length && /\S/u.test(whole[end] ?? '')) {
+      const space = whole.lastIndexOf(' ', end);
+      if (space > Math.max(index, start + 12)) end = space;
+    }
+  }
+  const sentence = clean(whole.slice(start, end));
+  const text = sentence.length >= 12 ? sentence : clean(whole).slice(0, 140);
+  if (!text) return undefined;
+
+  let box: Box | undefined;
+  if (node && element.contains(node) && sentence === text) {
+    const range = doc.createRange();
+    const walker = doc.createTreeWalker(element, 4 /* NodeFilter.SHOW_TEXT */);
+    let length = 0;
+    let hasStart = false;
+    for (let part = walker.nextNode(); part; part = walker.nextNode()) {
+      const limit = length + (part.textContent?.length ?? 0);
+      if (!hasStart && limit >= start) {
+        range.setStart(part, start - length);
+        hasStart = true;
+      }
+      if (hasStart && limit >= end) {
+        range.setEnd(part, end - length);
+        break;
+      }
+      length = limit;
+    }
+    const rects = Array.from(range.getClientRects?.() ?? []).filter((rect) => rect.width > 0);
+    if (rects.length) {
+      const x = Math.min(...rects.map((rect) => rect.left));
+      const y = Math.min(...rects.map((rect) => rect.top));
+      box = {
+        x: x + offset.x,
+        y: y + offset.y,
+        width: Math.max(...rects.map((rect) => rect.right)) - x,
+        height: Math.max(...rects.map((rect) => rect.bottom)) - y,
+      };
+    }
+  }
+  box ??= measureElementBox(element, offset.x, offset.y) ?? {
+    x: point.x + offset.x,
+    y: point.y + offset.y,
+    width: 4,
+    height: 4,
+  };
+  const href = readAnchorHref(element);
+  const kind = href ? 'link' : 'word';
+  return {
+    id: `fragment:${text}`,
+    kind,
+    href,
+    text,
+    element,
+    evidenceIds: [],
+    box,
+    lineBox: box,
+    beforeText: '',
+    afterText: '',
+    accent: 'coral',
+  } satisfies DomToken;
+}
+
 function splitContext(
   fullText: string,
   start: number,
@@ -303,6 +466,89 @@ function buildBaselines(tokens: readonly DomToken[]): number[] {
   return unique;
 }
 
+export function localBox(box: Box, zoom: number) {
+  return { x: box.x / zoom, y: box.y / zoom, width: box.width / zoom, height: box.height / zoom };
+}
+
+// Profile verification never accepts a prefix, an element rectangle or a substitute heading.
+export function matchEvidenceRanges(
+  doc: Document,
+  evidence: readonly CrawlEvidenceItem[],
+  {
+    strict = true,
+    root = doc.body,
+    zoom = 1,
+    offsetX = doc.defaultView?.scrollX ?? 0,
+    offsetY = doc.defaultView?.scrollY ?? 0,
+  } = {},
+) {
+  const debug = new URLSearchParams(window.location.search).get('crawlerDebug') === '1';
+  const byEvidenceId = new Map<string, DomToken>();
+  if (!root) return byEvidenceId;
+  const textNodes = collectTextNodes(root);
+
+  // 1. Match each CrawlEvidenceItem to an exact inline Range inside the live DOM
+  for (const fact of evidence) {
+    const needle = fact.value.trim();
+    if (!needle) continue;
+    const lowerNeedle = needle.toLowerCase();
+    const shortNeedle = lowerNeedle.length > 36 ? lowerNeedle.slice(0, 36).trim() : lowerNeedle;
+    let matchedToken: DomToken | undefined;
+
+    for (const textNode of textNodes) {
+      const content = textNode.data;
+      const lower = content.toLowerCase();
+      let idx = lower.indexOf(lowerNeedle);
+      let matchLen = needle.length;
+      if (!strict && idx < 0 && shortNeedle.length >= 4) {
+        idx = lower.indexOf(shortNeedle);
+        matchLen = shortNeedle.length;
+      }
+      if (idx < 0) continue;
+
+      const parent = textNode.parentElement;
+      const wordBox =
+        measureTextRange(doc, textNode, idx, idx + matchLen, offsetX, offsetY) ??
+        (!strict && parent ? measureElementBox(parent, offsetX, offsetY) : null);
+      if (!wordBox) continue;
+
+      const parentBox = parent ? measureElementBox(parent, offsetX, offsetY) : null;
+      const lineBox: Box = {
+        x: parentBox ? Math.min(parentBox.x, wordBox.x) : wordBox.x,
+        y: wordBox.y,
+        width: parentBox ? Math.max(parentBox.width, wordBox.width) : wordBox.width,
+        height: wordBox.height,
+      };
+      const ctx = splitContext(content, idx, idx + matchLen);
+      matchedToken = {
+        id: `ev-${fact.id}`,
+        blockId: fact.blockId,
+        evidenceIds: [fact.id],
+        kind: 'evidence',
+        element: parent ?? undefined,
+        region: parent ? regionFor(parent) : undefined,
+        primary: Boolean(parent?.closest('h1')),
+
+        text: content.slice(idx, idx + matchLen).trim() || needle,
+        box: localBox(wordBox, zoom),
+        lineBox: localBox(lineBox, zoom),
+        beforeText: ctx.before,
+        afterText: ctx.after,
+
+        accent: 'coral',
+      };
+      break;
+    }
+
+    if (matchedToken) {
+      if (debug) matchedToken.element?.classList.add('crawl-debug-target');
+      byEvidenceId.set(fact.id, matchedToken);
+    }
+  }
+
+  return byEvidenceId;
+}
+
 /**
  * Measures inline word-level, number/INN/software-level, and link-level DOM tokens
  * inside an `<iframe sandbox="allow-same-origin" srcDoc>` document via `Range.getClientRects()`.
@@ -324,7 +570,6 @@ export function scanIframeDocument(
   const byBlockId = new Map<string, DomToken>();
   const byEvidenceId = new Map<string, DomToken>();
   const seenKeys = new Set<string>();
-  let lineCounter = 1;
 
   if (!body) {
     return { tokens, byBlockId, byEvidenceId, baselines: [], docHeight, isLightSurface };
@@ -337,68 +582,15 @@ export function scanIframeDocument(
     tokens.push(token);
   };
 
-  const textNodes = collectTextNodes(body);
-
-  // 1. Match each CrawlEvidenceItem to an exact inline Range inside the live DOM
-  for (const fact of evidence) {
-    const needle = fact.value.trim();
-    if (!needle) continue;
-    const lowerNeedle = needle.toLowerCase();
-    const shortNeedle = lowerNeedle.length > 36 ? lowerNeedle.slice(0, 36).trim() : lowerNeedle;
-    let matchedToken: DomToken | undefined;
-
-    for (const textNode of textNodes) {
-      const content = textNode.data;
-      const lower = content.toLowerCase();
-      let idx = lower.indexOf(lowerNeedle);
-      let matchLen = needle.length;
-      if (idx < 0 && shortNeedle.length >= 4) {
-        idx = lower.indexOf(shortNeedle);
-        matchLen = shortNeedle.length;
-      }
-      if (idx < 0) continue;
-
-      const parent = textNode.parentElement;
-      const wordBox =
-        measureTextRange(doc, textNode, idx, idx + matchLen, offsetX, offsetY) ??
-        (parent ? measureElementBox(parent, offsetX, offsetY) : null);
-      if (!wordBox) continue;
-
-      const parentBox = parent ? measureElementBox(parent, offsetX, offsetY) : null;
-      const lineBox: Box = {
-        x: parentBox ? Math.min(parentBox.x, wordBox.x) : wordBox.x,
-        y: wordBox.y,
-        width: parentBox ? Math.max(parentBox.width, wordBox.width) : wordBox.width,
-        height: wordBox.height,
-      };
-      const ctx = splitContext(content, idx, idx + matchLen);
-      matchedToken = {
-        id: `ev-${fact.id}`,
-        blockId: fact.blockId,
-        evidenceIds: [fact.id],
-        kind: 'evidence',
-        tagLabel: FIELD_CHIP_LABELS[fact.fieldKey] ?? fact.label.toUpperCase().slice(0, 8),
-        text: content.slice(idx, idx + matchLen).trim() || needle,
-        box: wordBox,
-        lineBox,
-        beforeText: ctx.before,
-        afterText: ctx.after,
-        lineNumber: lineCounter++,
-        accent: 'coral',
-      };
-      break;
-    }
-
-    if (matchedToken) {
-      pushToken(matchedToken);
-      byEvidenceId.set(fact.id, matchedToken);
-      byBlockId.set(fact.blockId, matchedToken);
-    }
+  for (const [id, token] of matchEvidenceRanges(doc, evidence, { strict: false })) {
+    pushToken(token);
+    byEvidenceId.set(id, token);
+    if (token.blockId) byBlockId.set(token.blockId, token);
   }
 
   // 2. Scan real DOM elements: links, headings, paragraphs, list items, table cells
   const elements = Array.from(
-    body.querySelectorAll('a[href], h1, h2, h3, h4, li, p, td, th'),
+    body.querySelectorAll('a[href], a[data-crawl-href], h1, h2, h3, h4, li, p, td, th'),
   ).slice(0, 180);
 
   for (const el of elements) {
@@ -411,18 +603,10 @@ export function scanIframeDocument(
     if (!elBox || elBox.y > docHeight + 80) continue;
 
     if (tag === 'a') {
-      const rawHref = el.getAttribute('href')?.trim();
-      let resolvedHref: string | undefined;
-      if (rawHref && !rawHref.startsWith('#') && !/^javascript:/i.test(rawHref)) {
-        try {
-          const parsed = new URL(rawHref, page.url || undefined);
-          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-            resolvedHref = parsed.href;
-          }
-        } catch {
-          // Ignore invalid href
-        }
-      }
+      const rawHref = readAnchorHref(el);
+      const resolvedHref = rawHref?.startsWith('#')
+        ? rawHref
+        : rawHref && resolveLink(rawHref, page.url)?.href;
       const firstText = findFirstTextNode(el);
       const wordBox =
         (firstText
@@ -443,7 +627,8 @@ export function scanIframeDocument(
         id: `link-${tokens.length}`,
         evidenceIds: [],
         kind: 'link',
-        tagLabel: 'LINK',
+        region: regionFor(el),
+        element: el,
         text: rawText.slice(0, 64),
         href: resolvedHref,
         box: wordBox,
@@ -455,7 +640,7 @@ export function scanIframeDocument(
         },
         beforeText: ctx.before,
         afterText: ctx.after,
-        lineNumber: lineCounter++,
+
         accent: 'violet',
       });
       continue;
@@ -478,13 +663,15 @@ export function scanIframeDocument(
         id: `hdg-${tokens.length}`,
         evidenceIds: [],
         kind: 'heading',
-        tagLabel: tag.toUpperCase(),
+        region: regionFor(el),
+        primary: tag === 'h1',
+        element: el,
         text: rawText.slice(0, 72),
         box: wordBox,
         lineBox: elBox,
         beforeText: '',
         afterText: '',
-        lineNumber: lineCounter++,
+
         accent: 'cyan',
       });
       continue;
@@ -515,14 +702,13 @@ export function scanIframeDocument(
           : groups.tech
             ? 'tech'
             : 'number';
-      const tagLabel =
-        kind === 'inn' ? 'ИНН' : kind === 'contact' ? 'ТЕЛ' : kind === 'tech' ? 'СТЕК' : 'NUM';
       const ctx = splitContext(firstText.data, start, start + match[0].length);
       pushToken({
         id: `tok-${tokens.length}`,
         evidenceIds: [],
         kind,
-        tagLabel,
+        region: regionFor(el),
+        element: el,
         text: matched.slice(0, 48),
         box: wordBox,
         lineBox: {
@@ -533,7 +719,7 @@ export function scanIframeDocument(
         },
         beforeText: ctx.before,
         afterText: ctx.after,
-        lineNumber: lineCounter++,
+
         accent: kind === 'inn' || kind === 'tech' ? 'coral' : 'cyan',
       });
       foundPattern = true;
@@ -552,7 +738,8 @@ export function scanIframeDocument(
         id: `word-${tokens.length}`,
         evidenceIds: [],
         kind: 'word',
-        tagLabel: 'TXT',
+        region: regionFor(el),
+        element: el,
         text: word.slice(0, 40),
         box: wordBox,
         lineBox: {
@@ -563,7 +750,7 @@ export function scanIframeDocument(
         },
         beforeText: ctx.before,
         afterText: ctx.after,
-        lineNumber: lineCounter++,
+
         accent: 'cyan',
       });
     }
@@ -597,14 +784,14 @@ export function scanFallbackArticle(
   scroller: HTMLElement,
   content: HTMLElement,
   evidence: readonly CrawlEvidenceItem[],
+  zoom = 1,
 ): ScannedDocument {
   const view = scroller.getBoundingClientRect();
   const offsetX = -view.left;
-  const offsetY = -view.top + scroller.scrollTop;
+  const offsetY = -view.top + scroller.scrollTop * zoom;
   const tokens: DomToken[] = [];
   const byBlockId = new Map<string, DomToken>();
   const byEvidenceId = new Map<string, DomToken>();
-  let lineCounter = 1;
 
   const evidenceByBlock = new Map<string, CrawlEvidenceItem[]>();
   for (const fact of evidence) {
@@ -627,23 +814,6 @@ export function scanFallbackArticle(
     const targetBox = inlineBox ?? blockBox;
 
     const primaryFact = facts[0];
-    const tagLabel = primaryFact
-      ? (FIELD_CHIP_LABELS[primaryFact.fieldKey] ?? primaryFact.label.toUpperCase().slice(0, 8))
-      : inlineTarget?.dataset.tagLabel ||
-        (blockKind === 'hero'
-          ? 'H1'
-          : blockKind === 'heading'
-            ? 'H2'
-            : blockKind === 'nav' || blockKind === 'link'
-              ? 'LINK'
-              : blockKind === 'service'
-                ? 'УСЛУГИ'
-                : blockKind === 'stack'
-                  ? 'СТЕК'
-                  : blockKind === 'contact'
-                    ? 'ТЕЛ'
-                    : 'TXT');
-
     const tokenText = (inlineTarget?.textContent ?? fullText).trim();
     const idx = fullText.indexOf(tokenText);
     const ctx =
@@ -660,14 +830,16 @@ export function scanFallbackArticle(
           : blockKind === 'hero' || blockKind === 'heading'
             ? 'heading'
             : 'word',
-      tagLabel,
+      region: regionFor(blockEl),
+      primary: blockKind === 'hero',
+      element: blockEl,
       text: tokenText.slice(0, 72),
       href: blockEl.dataset.crawlHref,
-      box: targetBox,
-      lineBox: blockBox,
+      box: localBox(targetBox, zoom),
+      lineBox: localBox(blockBox, zoom),
       beforeText: ctx.before,
       afterText: ctx.after,
-      lineNumber: lineCounter++,
+
       accent: primaryFact
         ? 'coral'
         : blockKind === 'nav' || blockKind === 'link'

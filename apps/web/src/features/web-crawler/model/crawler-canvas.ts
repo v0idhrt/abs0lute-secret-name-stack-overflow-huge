@@ -1,4 +1,6 @@
+import { type Frame, project } from './camera-rig';
 import { CRAWLER_CFG, clamp, type Spider, spiderPose, type Vec2 } from './spider';
+import { AGENT_SKINS, type AgentId, COMPACT_WIDTH } from './squad';
 
 export interface Box {
   x: number;
@@ -21,6 +23,12 @@ export interface CanvasTokenBox {
   beamTarget?: Vec2;
   /** Accent variant for non-harvested chips (e.g. LINK, H1) */
   accent?: 'coral' | 'violet' | 'cyan';
+  mode?: 'read' | 'hop' | 'user' | 'pinned';
+  dashed?: boolean;
+  pressAge?: number;
+  pressAlpha?: number;
+  owner?: AgentId;
+  entity?: boolean;
 }
 
 export interface CrawlerScene {
@@ -36,6 +44,8 @@ export interface CrawlerScene {
   harvestedTokens?: readonly CanvasTokenBox[];
   /** Optional idle pointer look target in document coordinates */
   idleLookAt?: Vec2;
+  pressDepth?: number;
+  clickPulse?: { point: Vec2; age: number };
 }
 
 export interface CrawlerPalette {
@@ -264,6 +274,37 @@ function snapPx(value: number, dpr: number): number {
 /**
  * Draws a PoDelu chamfered tag chip with a 1:2 top-left cut (3×6px) and subtle 2px rounding.
  */
+type CanvasLabel = { text: string; width: number };
+const labelCaches = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasLabel>>();
+
+function measureLabel(ctx: CanvasRenderingContext2D, text: string, limit = Infinity): CanvasLabel {
+  let cache = labelCaches.get(ctx);
+  if (!cache) {
+    cache = new Map();
+    labelCaches.set(ctx, cache);
+  }
+  const key = `${ctx.font}|${limit}|${text}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+
+  let width = ctx.measureText(text).width;
+  if (width > limit) {
+    let lo = 0;
+    let hi = text.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ctx.measureText(`${text.slice(0, mid)}…`).width <= limit) lo = mid;
+      else hi = mid;
+    }
+    text = `${text.slice(0, lo)}…`;
+    width = ctx.measureText(text).width;
+  }
+  const label = { text, width };
+  if (cache.size >= 256) cache.clear();
+  cache.set(key, label);
+  return label;
+}
+
 function drawChamferedChip(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -273,17 +314,21 @@ function drawChamferedChip(
   ink: string,
   borderColor?: string,
   alignRightOfBox = false,
+  accent?: string,
+  compact = false,
 ): void {
   ctx.save();
-  ctx.font = '600 8.5px "Onest Variable", "Golos Text", system-ui, sans-serif';
-  const metrics = ctx.measureText(text);
-  const padX = 4.5;
-  const h = 13;
-  const w = Math.ceil(metrics.width) + padX * 2;
+  ctx.font = compact
+    ? '600 9px system-ui'
+    : '600 9.5px "Onest Variable", "Golos Text", system-ui, sans-serif';
+  const { text: label, width } = measureLabel(ctx, text, compact ? 112 : 150);
+  const padX = compact ? 3 : 5;
+  const h = compact ? 13 : 15;
+  const w = Math.ceil(width) + padX * 2;
   const drawX = alignRightOfBox ? x - w - 3 : x;
   const drawY = y;
-  const cutX = 3;
-  const cutY = 6;
+  const cutX = compact ? 2 : 3;
+  const cutY = cutX * 2;
   const r = 2;
 
   ctx.beginPath();
@@ -305,9 +350,13 @@ function drawChamferedChip(
     ctx.stroke();
   }
 
+  if (accent) {
+    ctx.fillStyle = accent;
+    ctx.fillRect(drawX, drawY + cutY, 2, h - cutY - 1);
+  }
   ctx.fillStyle = ink;
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, drawX + padX + 0.5, drawY + h * 0.53);
+  ctx.fillText(label, drawX + padX + 0.5, drawY + h * 0.53);
   ctx.restore();
 }
 
@@ -381,6 +430,8 @@ function drawTokenBox(
   theme: PoDeluThemePalette,
   dpr: number,
   isActive: boolean,
+  muted: boolean,
+  compact: boolean,
 ): void {
   const padX = 3;
   const padY = 2;
@@ -398,95 +449,158 @@ function drawTokenBox(
   const w = Math.max(4, Math.round(halfW * 2));
   const h = Math.max(4, Math.round(halfH * 2));
 
-  const isLink = token.accent === 'violet' && !token.harvested;
-  const isEntity = token.accent === 'cyan' && !token.harvested;
+  const isLink = token.mode === 'hop' || (token.accent === 'violet' && !token.harvested);
+  const isUser = token.mode === 'user' || token.mode === 'pinned';
+  const isEntity = token.entity || isUser || (token.accent === 'cyan' && !token.harvested);
   const boxStyle = isLink ? theme.link : theme.word;
 
   ctx.save();
   // Soft PoDelu tint wash
-  ctx.globalAlpha = isActive ? 1 : 0.72;
-  ctx.fillStyle = boxStyle.fill;
-  ctx.fillRect(x1, y1, w, h);
+  if (!muted) {
+    const pinned = token.mode === 'pinned';
+    ctx.globalAlpha = token.pressAlpha ?? (pinned ? 0.1 : isActive ? 1 : 0.72);
+    ctx.fillStyle =
+      token.pressAlpha !== undefined ? theme.link.tl : pinned ? theme.ceph : boxStyle.fill;
+    ctx.fillRect(x1, y1, w, h);
 
-  // 1px hairline perimeter
-  ctx.strokeStyle = boxStyle.hair;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x1, y1, w, h);
-
+    // 1px hairline perimeter
+    ctx.globalAlpha = isActive ? 1 : 0.72;
+    ctx.strokeStyle = boxStyle.hair;
+    ctx.lineWidth = 1;
+    if (token.dashed) ctx.setLineDash([3, 3]);
+    ctx.strokeRect(x1, y1, w, h);
+    ctx.setLineDash([]);
+  }
   // Opposing PoDelu L-corner brackets: top-left in brand/info, bottom-right in ink
   const arm = Math.min(5, w * 0.32, h * 0.38);
   ctx.lineWidth = isActive ? 1.5 : 1.2;
-  ctx.globalAlpha = isActive ? 0.98 : 0.78;
+  ctx.globalAlpha = muted ? 0.6 : isActive ? 0.98 : 0.78;
 
-  ctx.beginPath();
-  ctx.moveTo(x1, y1 + arm);
-  ctx.lineTo(x1, y1);
-  ctx.lineTo(x1 + arm, y1);
-  ctx.strokeStyle = boxStyle.tl;
-  ctx.stroke();
+  if (!token.dashed) {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1 + arm);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x1 + arm, y1);
+    ctx.strokeStyle = boxStyle.tl;
+    ctx.stroke();
 
-  ctx.beginPath();
-  ctx.moveTo(x1 + w - arm, y1 + h);
-  ctx.lineTo(x1 + w, y1 + h);
-  ctx.lineTo(x1 + w, y1 + h - arm);
-  ctx.strokeStyle = boxStyle.br;
-  ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x1 + w - arm, y1 + h);
+    ctx.lineTo(x1 + w, y1 + h);
+    ctx.lineTo(x1 + w, y1 + h - arm);
+    ctx.strokeStyle = boxStyle.br;
+    ctx.stroke();
+  }
 
   // Chamfered PoDelu tag badge
   if (token.tagLabel && (token.harvested || isActive)) {
-    const chipBg = isLink ? theme.link.chipBg : isEntity ? theme.entity.chipBg : theme.word.chipBg;
-    const chipFg = isLink ? theme.link.chipFg : isEntity ? theme.entity.chipFg : theme.word.chipFg;
-    const chipBorder = isLink ? theme.link.chipBorder : undefined;
+    const accent =
+      token.owner && token.harvested
+        ? AGENT_SKINS[token.owner][theme === PODELU_LIGHT ? 'light' : 'dark'].ring
+        : undefined;
+    const pressed = isLink && token.pressAge !== undefined;
+    const chipBg = pressed
+      ? theme.link.tl
+      : isLink
+        ? theme.link.chipBg
+        : isEntity
+          ? theme.entity.chipBg
+          : theme.word.chipBg;
+    const chipFg = pressed
+      ? theme === PODELU_LIGHT
+        ? '#ffffff'
+        : '#121215'
+      : isLink
+        ? theme.link.chipFg
+        : isEntity
+          ? theme.entity.chipFg
+          : theme.word.chipFg;
+    const chipBorder = isLink ? theme.link.chipBorder : isUser ? theme.ceph : undefined;
     ctx.globalAlpha = isActive ? 0.98 : 0.88;
-    if (x1 > 56) {
+    if (!isUser && token.mode !== 'hop' && x1 > 168) {
       drawChamferedChip(
         ctx,
         x1,
-        y1 + Math.max(0, (h - 13) * 0.5),
+        y1 + Math.max(0, (h - 15) * 0.5),
         token.tagLabel,
         chipBg,
         chipFg,
         chipBorder,
         true,
+        accent,
+        compact,
       );
     } else {
       drawChamferedChip(
         ctx,
         x1 - 1,
-        Math.max(2, y1 - 14),
+        y1 + h + 3,
         token.tagLabel,
         chipBg,
         chipFg,
         chipBorder,
         false,
+        accent,
+        compact,
       );
     }
   }
 
   // Tabular micro-telemetry top-right of active box
   if (isActive && token.telemetry) {
-    ctx.font = '500 8.5px "Onest Variable", ui-monospace, SFMono-Regular, monospace';
-    const tw = ctx.measureText(token.telemetry).width;
+    ctx.font = '500 9.5px "Onest Variable", system-ui, sans-serif';
+    const tw = measureLabel(ctx, token.telemetry).width;
     const tx = x1 + w - tw;
     const ty = y1 - 4;
-    ctx.fillStyle = theme.metaInk;
+    ctx.fillStyle = token.harvested ? theme.footOk : theme.metaInk;
     ctx.globalAlpha = 0.85;
     ctx.fillText(token.telemetry, tx, ty);
+  }
+  if (token.pressAge !== undefined) {
+    ctx.strokeStyle = theme.link.tl;
+    ctx.lineWidth = 1;
+    for (const delay of [0, 0.09]) {
+      const progress = (token.pressAge - delay) / 0.42;
+      if (progress < 0 || progress > 1) continue;
+      ctx.globalAlpha = 1 - progress;
+      drawRoundedRadarSquare(ctx, cx, cy, 4 + 18 * easeOutCubic(progress), 0);
+    }
   }
   ctx.restore();
 }
 
+export interface DrawAgent {
+  id: AgentId;
+  spider: Spider;
+  role: string;
+  activeToken?: CanvasTokenBox;
+  pressDepth?: number;
+  thread?: number;
+  holding?: boolean;
+  regroup?: boolean;
+  final?: boolean;
+}
 export function drawCrawler(
   ctx: CanvasRenderingContext2D,
   spider: Spider,
   _palette: CrawlerPalette,
   scene: CrawlerScene,
-): void {
+) {
+  drawScene(
+    ctx,
+    [{ id: '01', role: '', spider, activeToken: scene.activeToken, pressDepth: scene.pressDepth }],
+    scene,
+    '01',
+  );
+}
+export function drawScene(
+  ctx: CanvasRenderingContext2D,
+  agents: DrawAgent[],
+  scene: CrawlerScene,
+  focus: AgentId,
+) {
   const { width, height, scroll, dpr, lightSurface = true } = scene;
   const theme = lightSurface ? PODELU_LIGHT : PODELU_DARK;
-  const s = spider.scale;
-  const pose = spiderPose(spider);
-
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.save();
@@ -494,28 +608,105 @@ export function drawCrawler(
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'butt';
 
+  if (scene.clickPulse) {
+    const { point, age } = scene.clickPulse;
+    ctx.save();
+    ctx.strokeStyle = theme.ceph;
+    ctx.globalAlpha = 1 - clamp(age / 0.3, 0, 1);
+    ctx.lineWidth = 1;
+    drawRoundedRadarSquare(ctx, point.x, point.y, 6 + age * 40, 0);
+    ctx.restore();
+  }
+
+  // 3. Inline DOM word/link PoDelu bracket boxes & chamfered badges
+  if (scene.harvestedTokens) {
+    for (const token of scene.harvestedTokens) {
+      if (agents.some((a) => a.activeToken?.id === token.id)) continue;
+      if (token.box.y + token.box.height < scroll - 24 || token.box.y > scroll + height + 24) {
+        continue;
+      }
+      drawTokenBox(
+        ctx,
+        { ...token, harvested: true },
+        theme,
+        dpr,
+        false,
+        false,
+        width < COMPACT_WIDTH,
+      );
+    }
+  }
+
+  for (const agent of agents) {
+    const token = agent.activeToken;
+    if (
+      token &&
+      token.box.y + token.box.height >= scroll - 32 &&
+      token.box.y <= scroll + height + 32
+    )
+      drawTokenBox(
+        ctx,
+        token,
+        theme,
+        dpr,
+        agent.id === focus,
+        agent.id !== focus,
+        width < COMPACT_WIDTH,
+      );
+  }
+  const main = agents.find((a) => a.id === focus);
+  for (const agent of agents) if (agent !== main) drawSpider(ctx, agent, scene, false);
+  if (main) drawSpider(ctx, main, scene, true);
+  ctx.restore();
+}
+
+function drawSpider(
+  ctx: CanvasRenderingContext2D,
+  agent: DrawAgent,
+  world: CrawlerScene,
+  focused: boolean,
+) {
+  const { spider, id, activeToken, pressDepth } = agent;
+  const screenY = spider.body.y - world.scroll;
+  if (!agent.thread && (screenY < -85 || screenY > world.height + 85)) return;
+  const { height, scroll, lightSurface = true } = world;
+  const scene = { activeToken, pressDepth, idleLookAt: focused ? world.idleLookAt : undefined };
+  const skin = AGENT_SKINS[id][lightSurface ? 'light' : 'dark'];
+  const theme = {
+    ...(lightSurface ? PODELU_LIGHT : PODELU_DARK),
+    ...skin,
+    j2Ring: skin.ring,
+    j3: skin.ring,
+    footPlantTL: skin.ring,
+  };
+  const s = spider.scale;
+  const pose = spiderPose(spider);
+  const opacity = focused ? 1 : agent.regroup ? 0.5 : 0.72;
+  ctx.save();
+  if (agent.thread) {
+    ctx.save();
+    ctx.strokeStyle = skin.ring;
+    ctx.globalAlpha = agent.thread;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    ctx.moveTo(spider.body.x, scroll);
+    ctx.lineTo(spider.body.x, spider.body.y);
+    ctx.stroke();
+    ctx.restore();
+  }
   // 1. Trail micro-squares along sweeping tarsus tips (alternating brand / ink)
   if (spider.trails.length > 0) {
     ctx.save();
-    ctx.font = '500 7.5px "Onest Variable", ui-monospace, SFMono-Regular, monospace';
     for (let idx = 0; idx < spider.trails.length; idx++) {
       const crumb = spider.trails[idx];
       if (!crumb) continue;
       if (crumb.y < scroll - 20 || crumb.y > scroll + height + 20) continue;
-      const alpha = clamp(1 - crumb.age / crumb.duration, 0, 1);
-      ctx.globalAlpha = alpha;
+      const alpha = clamp(1 - crumb.age / (crumb.duration * (focused ? 1 : 0.5)), 0, 1);
+      ctx.globalAlpha = alpha * (focused ? 1 : 0.6);
       ctx.fillStyle = idx % 2 === 0 ? theme.trailA : theme.trailB;
       const sz = 1.6 * Math.max(0.85, s);
       ctx.fillRect(crumb.x - sz * 0.5, crumb.y - sz * 0.5, sz, sz);
-      if (crumb.showCoords) {
-        ctx.globalAlpha = alpha * 0.42;
-        ctx.fillStyle = theme.metaInk;
-        ctx.fillText(
-          `x${Math.round(crumb.x)} y${Math.round(crumb.y)}`,
-          crumb.x + 3.5,
-          crumb.y - 1.5,
-        );
-      }
     }
     ctx.restore();
   }
@@ -523,30 +714,18 @@ export function drawCrawler(
   // 2. Touchdown radar squares (30% rounded corners, rotated along spider heading)
   ctx.save();
   for (const ring of spider.rings) {
+    if (!focused && !ring.onToken && !agent.thread) continue;
     if (ring.y < scroll - 30 || ring.y > scroll + height + 30) continue;
     const progress = clamp(ring.age / ring.duration, 0, 1);
     const halfSide = (4 + 13 * easeOutCubic(progress)) * s;
-    ctx.globalAlpha = 1 - progress;
+    ctx.globalAlpha = (1 - progress) * (focused ? 1 : 0.5);
     ctx.strokeStyle = ring.onToken ? theme.radarOk : theme.radar;
     ctx.lineWidth = 1;
     drawRoundedRadarSquare(ctx, ring.x, ring.y, halfSide, spider.heading);
   }
   ctx.restore();
 
-  // 3. Inline DOM word/link PoDelu bracket boxes & chamfered badges
-  if (scene.harvestedTokens) {
-    for (const token of scene.harvestedTokens) {
-      if (token.id === scene.activeToken?.id) continue;
-      if (token.box.y + token.box.height < scroll - 24 || token.box.y > scroll + height + 24) {
-        continue;
-      }
-      drawTokenBox(ctx, { ...token, harvested: true }, theme, dpr, false);
-    }
-  }
-  if (scene.activeToken) {
-    drawTokenBox(ctx, scene.activeToken, theme, dpr, true);
-  }
-
+  ctx.globalAlpha = opacity;
   // 4. 8 Compact 4-segment legs (coxa -> femur -> tibia -> tarsus)
   ctx.save();
   ctx.lineCap = 'round';
@@ -561,10 +740,12 @@ export function drawCrawler(
       ctx.lineTo(b.x, b.y);
     }
     // Subtle surface halo guarantees crisp contrast over photos & banners
+    ctx.globalAlpha = focused ? 1 : 0.5;
     ctx.strokeStyle = theme.underHalo;
     ctx.lineWidth = baseW + 1.5;
     ctx.stroke();
 
+    ctx.globalAlpha = opacity;
     ctx.strokeStyle = theme.legs[seg] ?? theme.ceph;
     ctx.lineWidth = baseW;
     ctx.stroke();
@@ -586,7 +767,7 @@ export function drawCrawler(
 
   // 5a. Rear Abdomen: Open-front U-bracket with 1:2 chamfer on rear-right corner
   ctx.save();
-  ctx.translate(spider.abdCenter.x, spider.abdCenter.y);
+  ctx.translate(spider.abdCenter.x, spider.abdCenter.y + (scene.pressDepth ?? 0));
   ctx.rotate(spider.abdHeadingNod);
 
   const xBack = -abdW * 0.5;
@@ -613,12 +794,12 @@ export function drawCrawler(
   ctx.moveTo(abdW * 0.16, yAbdL + 1.5 * s);
   ctx.lineTo(abdW * 0.16, yAbdR - 1.5 * s);
   ctx.strokeStyle = theme.abd;
-  ctx.globalAlpha = 0.24;
+  ctx.globalAlpha = opacity * 0.24;
   ctx.lineWidth = 0.75;
   ctx.stroke();
 
   // Halo + U-bracket stroke (open at xFront)
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = opacity;
   ctx.beginPath();
   ctx.moveTo(xFront, yAbdL);
   ctx.lineTo(xBack, yAbdL);
@@ -635,7 +816,7 @@ export function drawCrawler(
 
   // 5b. Front Cephalothorax: Open-rear П-bracket interlocking 3px inside Abdomen, 1:2 chamfer on front-left
   ctx.save();
-  ctx.translate(spider.body.x, spider.body.y);
+  ctx.translate(spider.body.x, spider.body.y + (scene.pressDepth ?? 0));
   ctx.rotate(spider.heading);
 
   const xRear = -cephW * 0.5;
@@ -679,44 +860,36 @@ export function drawCrawler(
   ctx.restore();
 
   // 6. Oriented Square Joints (J1 solid, J2 hollow instrument frame, J3 solid) & Mini-Logo Feet
-  const j1Size = 2.7 * Math.max(0.85, s);
-  const j2Size = 3.2 * Math.max(0.85, s);
-  const j3Size = 2.2 * Math.max(0.85, s);
-
+  // Batch the eight oriented squares of each segment into a single canvas path.
   ctx.save();
+  for (const segment of [1, 2, 3] as const) {
+    const half = (segment === 1 ? 1.35 : segment === 2 ? 1.6 : 1.1) * Math.max(0.85, s);
+    ctx.beginPath();
+    for (const leg of pose) {
+      const point = leg.joints[segment];
+      const next = leg.joints[segment + 1];
+      if (!next) continue;
+      const dx = next.x - point.x,
+        dy = next.y - point.y;
+      const ratio = half / Math.max(0.001, Math.hypot(dx, dy));
+      const u = (dx - dy) * ratio,
+        v = (dy + dx) * ratio;
+      ctx.moveTo(point.x + u, point.y + v);
+      ctx.lineTo(point.x - v, point.y + u);
+      ctx.lineTo(point.x - u, point.y - v);
+      ctx.lineTo(point.x + v, point.y - u);
+      ctx.closePath();
+    }
+    ctx.fillStyle = segment === 1 ? theme.j1 : segment === 2 ? theme.j2Fill : theme.j3;
+    ctx.fill();
+    if (segment === 2) {
+      ctx.strokeStyle = theme.j2Ring;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+  }
   for (const leg of pose) {
-    const [, v1, v2, v3, v4] = leg.joints;
-
-    // J1 oriented along femur
-    const ang1 = Math.atan2(v2.y - v1.y, v2.x - v1.x);
-    ctx.save();
-    ctx.translate(v1.x, v1.y);
-    ctx.rotate(ang1);
-    ctx.fillStyle = theme.j1;
-    ctx.fillRect(-j1Size * 0.5, -j1Size * 0.5, j1Size, j1Size);
-    ctx.restore();
-
-    // J2 hollow instrument frame oriented along tibia
-    const ang2 = Math.atan2(v3.y - v2.y, v3.x - v2.x);
-    ctx.save();
-    ctx.translate(v2.x, v2.y);
-    ctx.rotate(ang2);
-    ctx.fillStyle = theme.j2Fill;
-    ctx.fillRect(-j2Size * 0.5, -j2Size * 0.5, j2Size, j2Size);
-    ctx.strokeStyle = theme.j2Ring;
-    ctx.lineWidth = 1.1;
-    ctx.strokeRect(-j2Size * 0.5, -j2Size * 0.5, j2Size, j2Size);
-    ctx.restore();
-
-    // J3 oriented along tarsus
-    const ang3 = Math.atan2(v4.y - v3.y, v4.x - v3.x);
-    ctx.save();
-    ctx.translate(v3.x, v3.y);
-    ctx.rotate(ang3);
-    ctx.fillStyle = theme.j3;
-    ctx.fillRect(-j3Size * 0.5, -j3Size * 0.5, j3Size, j3Size);
-    ctx.restore();
-
+    const v4 = leg.joints[4];
     // Foot (v4): mini-PoDelu opposing L-brackets when planted on token, crisp square otherwise
     if (leg.planted && leg.onToken) {
       drawMiniLogoFoot(
@@ -760,7 +933,7 @@ export function drawCrawler(
     const dy = beamPoint.y - spider.eye.y;
     const dist = Math.hypot(dx, dy);
 
-    if (dist > 2) {
+    if (focused && dist > 2) {
       // Tapered 6px translucent lavender optical fan
       const nx = (-dy / dist) * 3.2 * s;
       const ny = (dx / dist) * 3.2 * s;
@@ -780,10 +953,10 @@ export function drawCrawler(
     ctx.beginPath();
     ctx.moveTo(spider.eye.x, spider.eye.y);
     ctx.lineTo(beamPoint.x, beamPoint.y);
-    if (!locked) {
+    if (!locked || !focused) {
       ctx.setLineDash([2.5, 3]);
       ctx.lineDashOffset = -spider.elapsed * 38;
-      ctx.globalAlpha = scene.activeToken ? 0.72 : 0.35;
+      ctx.globalAlpha = focused && scene.activeToken ? 0.72 : 0.35;
     } else {
       ctx.setLineDash([]);
       ctx.globalAlpha = 0.92;
@@ -792,7 +965,7 @@ export function drawCrawler(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    if (locked) {
+    if (locked && focused) {
       ctx.setLineDash([]);
       const tipSz = 2.4;
       ctx.fillStyle = theme.ceph;
@@ -800,9 +973,10 @@ export function drawCrawler(
     }
   }
 
+  ctx.globalAlpha = opacity;
   // Square sensor eye rotated with cephalothorax + 1px glint
   ctx.save();
-  ctx.translate(spider.eye.x, spider.eye.y);
+  ctx.translate(spider.eye.x, spider.eye.y + (scene.pressDepth ?? 0));
   ctx.rotate(spider.heading);
   const eyeSz = 3.2 * s;
   const glintSz = 1.1 * s;
@@ -813,5 +987,128 @@ export function drawCrawler(
   ctx.restore();
 
   ctx.restore();
+  if (agent.role) {
+    const action =
+      activeToken?.mode === 'hop'
+        ? 'переход'
+        : activeToken?.locked
+          ? 'читаю…'
+          : activeToken
+            ? 'иду к цели'
+            : 'осмотр';
+    const phone = world.width < COMPACT_WIDTH;
+    const label = agent.final
+      ? id + ' ✓'
+      : focused
+        ? id + ' · ' + agent.role + (phone ? '' : ' · ' + action)
+        : id;
+    const compact = phone || (!focused && !agent.final);
+    const x = spider.body.x + 14 * s,
+      y = spider.body.y - 22 * s;
+    const box = activeToken?.box;
+    const flip = box && y + 16 >= box.y - 18 && y <= box.y + box.height + 20;
+    const w = agent.final ? 38 : !focused ? 18 : phone ? 118 : 162;
+    ctx.globalAlpha = agent.holding
+      ? 0.81 + 0.09 * Math.sin((spider.elapsed * Math.PI * 2) / 0.9)
+      : opacity;
+    drawChamferedChip(
+      ctx,
+      clamp(flip ? spider.body.x - w : x, 4, world.width - w - 4),
+      flip ? spider.body.y + 20 : y,
+      label,
+      skin.plateBg,
+      skin.plateFg,
+      skin.plateBorder,
+      false,
+      undefined,
+      compact,
+    );
+  }
   ctx.restore();
+}
+export function drawOverlay(
+  ctx: CanvasRenderingContext2D,
+  agents: DrawAgent[],
+  scene: CrawlerScene,
+  cam: Frame,
+  focus: AgentId,
+  now: number,
+  reticleAt?: number,
+) {
+  const { width, height, scroll, dpr, lightSurface = true } = scene;
+  const theme = lightSurface ? PODELU_LIGHT : PODELU_DARK;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const radarX: { top?: number; bottom?: number } = {};
+  for (const a of agents) {
+    const skin = AGENT_SKINS[a.id][lightSurface ? 'light' : 'dark'];
+    const body = a.spider.body;
+    const p = project({ x: body.x, y: body.y - scroll }, cam, width, height);
+    if (a.id !== focus) {
+      if (p.y >= 0 && p.y <= height) continue;
+      const sign = p.y < 0 ? -1 : 1;
+      // Leave room for the camera controls above and the HUD below.
+      const edge = sign < 0 ? 'top' : 'bottom';
+      const min = sign < 0 ? Math.min(width / 2, 206) : 18;
+      const max = sign < 0 ? width - 18 : Math.max(width / 2, width - 225);
+      let x = clamp(p.x, min, max);
+      const neighbor = radarX[edge];
+      if (neighbor !== undefined && Math.abs(neighbor - x) < 35) {
+        x = neighbor + 35 <= max ? neighbor + 35 : neighbor - 35;
+      }
+      radarX[edge] = x;
+      const y = sign < 0 ? 7 : height - 7;
+      ctx.save();
+      ctx.globalAlpha = a.activeToken?.locked ? 0.9 - 0.1 * Math.cos((now * Math.PI) / 800) : 0.8;
+      ctx.fillStyle = lightSurface ? 'rgba(255,255,255,.85)' : 'rgba(18,18,21,.85)';
+      ctx.fillRect(x - 16, y - 8 * sign - 7, 32, 14);
+      ctx.strokeStyle = skin.ring;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x - 5, y);
+      ctx.lineTo(x, y + 4 * sign);
+      ctx.lineTo(x + 5, y);
+      ctx.stroke();
+      ctx.fillStyle = skin.ring;
+      ctx.font = '600 8.5px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(a.id + (sign < 0 ? ' ↑' : ' ↓'), x, y - 8 * sign + 3);
+      ctx.restore();
+      continue;
+    }
+    if (reticleAt === undefined) continue;
+    const ms = now - reticleAt;
+    if (ms < 0 || ms > 900) continue;
+    ctx.save();
+    if (ms < 240) {
+      const r = 36 - 12 * easeOutCubic(ms / 240);
+      ctx.globalAlpha = 0.9 * Math.min(ms / 60, (240 - ms) / 180);
+      ctx.lineWidth = 1.5;
+      for (const dx of [-1, 1])
+        for (const dy of [-1, 1]) {
+          const x = p.x + r * dx,
+            y = p.y + r * dy;
+          ctx.strokeStyle = dx === dy ? theme.ceph : theme.footPlantBR;
+          ctx.beginPath();
+          ctx.moveTo(x - 9 * dx, y);
+          ctx.lineTo(x, y);
+          ctx.lineTo(x, y - 9 * dy);
+          ctx.stroke();
+        }
+    }
+    ctx.globalAlpha = Math.min(1, ms / 60, (900 - ms) / 200);
+    drawChamferedChip(
+      ctx,
+      clamp(p.x - 52, 4, width - 160),
+      p.y + 36,
+      a.id + ' · ' + a.role,
+      skin.plateBg,
+      skin.plateFg,
+      skin.plateBorder,
+      false,
+      undefined,
+      width < COMPACT_WIDTH,
+    );
+    ctx.restore();
+  }
 }

@@ -236,3 +236,16 @@
     flex-basis: 100%;
   }
 }
+
+@media (max-width: 600px) {
+  .tabs {
+    gap: 4px 14px;
+    justify-content: space-between;
+  }
+  .tabs a {
+    font-size: 14px;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
+}

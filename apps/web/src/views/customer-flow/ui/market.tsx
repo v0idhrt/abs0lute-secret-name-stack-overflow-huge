@@ -51,6 +51,7 @@ export function Catalog<T extends Candidate>({
   }, [hasSidebar]);
   const [filters, set] = useState(emptyFilters);
   const [expanded, toggle] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const results = teams.filter((team) => matches(team, filters));
   const controls = {
     industry: 'Отрасль',
@@ -109,6 +110,15 @@ export function Catalog<T extends Candidate>({
       </div>
       {sidebar && (
         <>
+          <button
+            type="button"
+            className={e.mobileToggle}
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen(!filtersOpen)}
+          >
+            Фильтры
+            <ChevronDown size={18} />
+          </button>
           {selectField('industry', 'Все отрасли')}
           {selectField('technology', 'Все технологии')}
           <button
@@ -123,7 +133,7 @@ export function Catalog<T extends Candidate>({
         </>
       )}
       {expanded && (
-        <div className={s.filters}>
+        <div data-extra className={s.filters}>
           {!sidebar && selectField('industry')}
           {selectField('kind')}
           {selectField('skill')}
@@ -177,7 +187,9 @@ export function Catalog<T extends Candidate>({
   return (
     <div className={e.layout}>
       <aside ref={panel}>
-        <div className={e.filters}>{fields}</div>
+        <div data-open={filtersOpen} className={e.filters}>
+          {fields}
+        </div>
         {sidebar}
       </aside>
       <div className={e.results}>

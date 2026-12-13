@@ -435,3 +435,65 @@
     max-height: none;
   }
 }
+
+.conversations {
+  display: none;
+}
+@media (max-width: 960px) {
+  .inbox .conversations {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 15px;
+    color: #503ab7;
+    font-size: 15px;
+    font-weight: 550;
+    background: #faf9ff;
+    border: 0;
+    border-bottom: 1px solid var(--pd-line);
+    min-height: 46px;
+  }
+  .inbox[data-contacts="false"] .contacts,
+  .inbox[data-contacts="true"] .thread {
+    display: none;
+  }
+  .contacts .people {
+    display: grid;
+    overflow: auto;
+    max-height: calc(100dvh - 272px);
+  }
+  .people .person {
+    min-width: 0;
+    max-width: none;
+  }
+  .thread {
+    height: max(400px, calc(100dvh - 188px));
+    overflow: auto;
+    gap: 8px;
+    --inset: 12px;
+  }
+  .thread > div:last-child {
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .thread [role="log"] {
+    min-height: 110px;
+  }
+  .thread [role="log"] > div {
+    max-width: 93%;
+    padding: 9px 12px;
+  }
+  .thread .head {
+    gap: 8px;
+  }
+  .thread .head h2 {
+    font-size: 16px;
+  }
+  .thread .action {
+    padding: 10px;
+    font-size: 14px;
+  }
+  .thread .head .choose select {
+    min-height: 44px;
+  }
+}

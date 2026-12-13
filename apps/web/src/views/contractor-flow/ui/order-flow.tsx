@@ -72,6 +72,7 @@ function MarketFilters({
   values: Filters;
   change: (next: Filters) => void;
 }) {
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const bind = (name: string) => ({
     name,
     value: values[name] ?? '',
@@ -91,8 +92,10 @@ function MarketFilters({
     </label>
   );
   const count = ['solution', 'service', 'budget', 'weeks'].filter((key) => values[key]).length;
+  const extra = count + Number(Boolean(values.industry)) + Number(Boolean(values.technology));
   return (
     <form
+      data-open={filtersOpen}
       className={ui.filters}
       aria-label="Фильтры заказов"
       onSubmit={(event) => event.preventDefault()}
@@ -106,6 +109,15 @@ function MarketFilters({
           {...bind('query')}
         />
       </label>
+      <button
+        type="button"
+        className={ui.mobileToggle}
+        aria-expanded={filtersOpen}
+        onClick={() => setFiltersOpen(!filtersOpen)}
+      >
+        Фильтры{extra > 0 ? ` · ${extra}` : ''}
+        <ChevronDown size={18} />
+      </button>
       {select('industry', 'Отрасль', industries, 'Все отрасли')}
       {select('technology', 'Технология', providerCatalog.technologies, 'Все технологии')}
       <details>
@@ -384,14 +396,21 @@ export function OrderFlow({ screen }: { screen: string }) {
   }
   const tabs = (
     <nav className={ui.tabs} aria-label="Источники заказов">
-      <Action to="provider-market">Открытая биржа</Action>
+      <Action to="provider-market">
+        <span className={ui.longTab}>Открытая биржа</span>
+        <span className={ui.shortTab}>Биржа</span>
+      </Action>
       <Action to="provider-invites">
-        Предложения сотрудничества
+        <span className={ui.longTab}>Предложения сотрудничества</span>
+        <span className={ui.shortTab}>Приглашения</span>
         {invites.filter((item) => item.status === 'Новое').length
           ? ' · ' + invites.filter((item) => item.status === 'Новое').length
           : ''}
       </Action>
-      <Action to="provider-replies">Мои отклики</Action>
+      <Action to="provider-replies">
+        <span className={ui.longTab}>Мои отклики</span>
+        <span className={ui.shortTab}>Отклики</span>
+      </Action>
     </nav>
   );
   const frame = (title: string, body: React.ReactNode) => <Frame title={title}>{body}</Frame>;
@@ -868,7 +887,10 @@ export function OrderFlow({ screen }: { screen: string }) {
           ) : canBid && canDiscuss ? (
             <div className={ui.actions}>
               {response && response.status !== 'Отозван' ? (
-                <Action to="provider-replies">Мои отклики</Action>
+                <Action to="provider-replies">
+                  <span className={ui.longTab}>Мои отклики</span>
+                  <span className={ui.shortTab}>Отклики</span>
+                </Action>
               ) : (
                 <Action primary to="provider-response">
                   {invite ? 'Предложить свои условия' : 'Откликнуться'}

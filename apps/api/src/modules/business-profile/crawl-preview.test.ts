@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { createApp } from '@api/app';
 import { config } from '@api/core/config';
 import { llmGateway } from '@api/core/llm';
@@ -14,8 +16,11 @@ import { resetBusinessProfileRepository } from './business-profile.repository';
 import {
   buildBriefFallbackPreview,
   buildSanitizedDomMirror,
+  buildWebsiteFallbackPreview,
   extractCrawlPreview,
+  extractSpaScriptHrefs,
   extractStylesheetHrefs,
+  extractTextsFromSpaJsBundle,
 } from './crawl-preview';
 import {
   assertCrawlMirrorQuota,
@@ -23,6 +28,7 @@ import {
   buildCrawlMirrorPage,
   CRAWL_MIRROR_MAX_PER_HOUR,
   type FetchLike,
+  fetchPinnedWebsite,
   resetCrawlMirrorQuotaForTests,
   resetDeepSearchQuotaForTests,
   runAgenticCompanyDeepSearch,
@@ -147,6 +153,37 @@ describe('crawl preview extraction', () => {
       'Три этапа проверки',
     ]);
   });
+
+  it('renders the entered website itself (never the brief) when the host is closed', () => {
+    const website = new URL('https://brand.example/about');
+    const page = buildWebsiteFallbackPreview(website, {
+      descriptionHint: 'Производим офисную мебель под заказ для компаний',
+      snippets: ['Brand — производитель офисной мебели для бизнеса'],
+      searchResults: [
+        { title: 'Brand — услуги', url: 'https://brand.example/services', snippet: 'Услуги' },
+      ],
+      brief: {
+        problem: 'Долго согласуем поставки',
+        businessHint: 'Три филиала в Москве',
+        document: { filename: 'Логистика.pdf', excerpt: 'Проверять остатки каждый час' },
+      },
+    });
+    expect(CrawlPreviewPageSchema.parse(page)).toMatchObject({
+      url: 'https://brand.example/about',
+      path: '/about',
+      host: 'brand.example',
+      protocol: 'https',
+      status: 'fallback',
+      renderMode: 'synthesized_dom',
+    });
+    expect(page.title).toBe('brand.example');
+    expect(page.title).not.toBe('Ваш запрос');
+    expect(page.blocks.map(({ text }) => text)).not.toContain('Ваш запрос');
+    expect(page.sanitizedHtml).toContain('brand.example');
+    expect(page.sanitizedHtml).toContain('Сведения о бизнесе');
+    expect(page.sanitizedHtml).toContain('Проверять остатки каждый час');
+    expect(page.sanitizedHtml).not.toContain('Ваш запрос');
+  });
 });
 
 const API = '/api/v1/business-profile/me/enrich/stream';
@@ -253,6 +290,85 @@ describe('sanitized DOM mirror', () => {
     expect(CrawlPreviewPageSchema.parse(page).sanitizedHtml).toBe(page.sanitizedHtml);
   });
 
+  it('inlines charset-qualified, preloaded and same-origin imported CSS but strips cross-origin imports', async () => {
+    const pageUrl = new URL('https://styled.example/');
+    const html = `<!doctype html><html><head><title>Стилизованный сайт</title>
+      <link rel="stylesheet" href="/base.css">
+      <link rel="preload" as="style" href="/theme.css">
+      <link rel="preload" as="style" href="/base.css">
+      </head><body><div class="hero"><h1>Стилизованный сайт</h1>
+      <p>Проектируем и собираем офисную мебель под заказ для компаний.</p></div></body></html>`;
+    const requested: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      const href = String(url);
+      requested.push(href);
+      if (href === 'https://styled.example/base.css') {
+        return new Response(
+          '@import url("https://attacker.example/evil.css");@import "fragments/typography.css";.hero{background:url(../img/hero.png)}',
+          { headers: { 'content-type': 'text/css; charset=utf-8' } },
+        );
+      }
+      if (href === 'https://styled.example/fragments/typography.css') {
+        return new Response('h1{font-family:Georgia,serif;background:url(/fonts/serif.woff2)}', {
+          headers: { 'content-type': 'text/css;charset=UTF-8' },
+        });
+      }
+      if (href === 'https://styled.example/theme.css') {
+        return new Response('.card{border-color:#0ea5e9}', {
+          headers: { 'content-type': 'text/css' },
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const { page } = await buildCrawlMirrorPage(
+      { url: pageUrl, html },
+      fetchImpl,
+      AbortSignal.timeout(5_000),
+    );
+
+    expect(requested).not.toContain('https://attacker.example/evil.css');
+    expect(requested).toEqual(
+      expect.arrayContaining([
+        'https://styled.example/base.css',
+        'https://styled.example/theme.css',
+        'https://styled.example/fragments/typography.css',
+      ]),
+    );
+    expect(page.renderMode).toBe('live_dom');
+    expect(page.sanitizedHtml).toContain('<style data-mirrored-css>');
+    expect(page.sanitizedHtml).toContain('font-family:Georgia');
+    expect(page.sanitizedHtml).toContain('url(https://styled.example/fonts/serif.woff2)');
+    expect(page.sanitizedHtml).toContain('.card{border-color:#0ea5e9}');
+    expect(page.sanitizedHtml).toContain('url(https://styled.example/img/hero.png)');
+    expect(page.sanitizedHtml).not.toContain('@import');
+    expect(page.sanitizedHtml).not.toContain('attacker.example');
+  });
+
+  it('keeps the body and live DOM when inlined CSS is far bigger than the old HTML budget', async () => {
+    const pageUrl = new URL('https://large.example/');
+    const bigCss = `.hero{color:#111}${Array.from(
+      { length: 12_000 },
+      (_, index) => `.c${index}{margin:0;padding:0;border:0}`,
+    ).join('')}`;
+    const html = `<!doctype html><html><head><title>Крупный стиль</title>
+      <link rel="stylesheet" href="/large.css"></head>
+      <body><h1>Крупный стиль</h1>
+      <p>Страница с очень большим инлайн-стилем должна сохранить тело и живой DOM.</p>
+      </body></html>`;
+    const { page } = await buildCrawlMirrorPage(
+      { url: pageUrl, html },
+      async () => new Response(bigCss, { headers: { 'content-type': 'text/css' } }),
+      AbortSignal.timeout(5_000),
+    );
+
+    expect(page.renderMode).toBe('live_dom');
+    expect(page.sanitizedHtml).toContain('<h1>Крупный стиль</h1>');
+    expect(page.sanitizedHtml).toContain('Страница с очень большим инлайн-стилем');
+    expect(page.sanitizedHtml).not.toContain('mirrored-dom-truncated');
+    expect(page.sanitizedHtml).not.toContain('data-mirror-synthesized');
+  });
+
   it('keeps absolute stylesheet links when a stylesheet cannot be fetched', async () => {
     const html = `<!doctype html><html><head><title>Магазин</title>
       <link rel="stylesheet" href="/missing.css"></head>
@@ -300,6 +416,479 @@ describe('sanitized DOM mirror', () => {
     expect(page.sanitizedHtml).toContain('Долго согласуем поставки');
     expect(page.sanitizedHtml).toContain('Три этапа проверки');
     expect(CrawlPreviewPageSchema.parse(page).renderMode).toBe('brief_dom');
+  });
+});
+
+describe('multipage crawl route and DOM-grounded evidence', () => {
+  const SITE = 'https://multi.example/';
+  const htmlPage = (title: string, body: string) =>
+    `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`;
+
+  const MAIN_HTML = htmlPage(
+    'Север Логистика',
+    `<nav>
+      <a href="/news">Новости</a>
+      <a href="/razdel-1">Услуги</a>
+      <a href="/info">Контакты</a>
+      <a href="/login">Войти</a>
+    </nav>
+    <h1>Логистика для бизнеса</h1>
+    <p>Внедряем Битрикс24 и 1С для складов.</p>`,
+  );
+  const SERVICES_HTML = htmlPage(
+    'Наши услуги',
+    '<h1>Наши услуги</h1><p>Ответственное хранение и фулфилмент для интернет-магазинов.</p>',
+  );
+  const CONTACTS_HTML = htmlPage(
+    'Контакты',
+    '<h1>Как нас найти</h1><p>Телефон +7 495 000-00-00, почта sales@multi.example, г. Москва.</p>',
+  );
+
+  it('ranks sections by Russian anchor text and streams each subpage page -> evidence in order', async () => {
+    const requested: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      const href = String(url);
+      requested.push(href);
+      const html =
+        href === SITE
+          ? MAIN_HTML
+          : href === `${SITE}razdel-1`
+            ? SERVICES_HTML
+            : href === `${SITE}info`
+              ? CONTACTS_HTML
+              : null;
+      return html
+        ? new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+        : new Response('', { status: 404 });
+    };
+
+    const events: CrawlStreamEvent[] = [];
+    await runAgenticCompanyDeepSearch(
+      { website: SITE },
+      {
+        fetchImpl,
+        enableNetwork: true,
+        onProgress: (event) => {
+          CrawlStreamEventSchema.parse(event);
+          events.push(event);
+        },
+      },
+    );
+
+    // Section URLs carry no "about"/"services" slug: only the Russian anchor text ranks them.
+    expect(requested).toContain(`${SITE}razdel-1`);
+    expect(requested).toContain(`${SITE}info`);
+    expect(requested).not.toContain(`${SITE}news`);
+    expect(requested).not.toContain(`${SITE}login`);
+
+    const timeline = events
+      .filter((event) => event.type === 'page' || event.type === 'evidence')
+      .map((event) =>
+        event.type === 'page' ? `page:${event.page.path}` : `evidence:${event.evidence.pagePath}`,
+      );
+    // Strict order: page 1 -> its evidence -> page 2 -> its evidence -> page 3 -> ...
+    expect(timeline.filter((entry) => entry.startsWith('page:'))).toEqual([
+      'page:/',
+      'page:/razdel-1',
+      'page:/info',
+    ]);
+    const firstSubpage = timeline.indexOf('page:/razdel-1');
+    const secondSubpage = timeline.indexOf('page:/info');
+    expect(firstSubpage).toBeGreaterThan(0);
+    for (const entry of timeline.slice(0, firstSubpage)) {
+      expect(entry === 'page:/' || entry === 'evidence:/').toBe(true);
+    }
+    for (const entry of timeline.slice(firstSubpage, secondSubpage)) {
+      expect(entry === 'page:/razdel-1' || entry === 'evidence:/razdel-1').toBe(true);
+    }
+    for (const entry of timeline.slice(secondSubpage)) {
+      expect(entry === 'page:/info' || entry === 'evidence:/info').toBe(true);
+    }
+    expect(timeline.some((entry) => entry.startsWith('evidence:/razdel-1'))).toBe(true);
+    expect(timeline.some((entry) => entry.startsWith('evidence:/info'))).toBe(true);
+
+    const mainPage = events.find(
+      (event): event is Extract<CrawlStreamEvent, { type: 'page' }> =>
+        event.type === 'page' && event.page.path === '/',
+    );
+    if (!mainPage) throw new Error('Missing main page event');
+    expect(mainPage.page.blocks.flatMap(({ href }) => (href ? [href] : []))).toEqual(
+      expect.arrayContaining([`${SITE}razdel-1`, `${SITE}info`]),
+    );
+  });
+
+  it('falls back to short top-level internal links when no section link is found', async () => {
+    const requested: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      const href = String(url);
+      requested.push(href);
+      const html =
+        href === SITE
+          ? htmlPage(
+              'Компания',
+              `<nav>
+                <a href="/novosti">Новости</a>
+                <a href="/blog">Блог</a>
+                <a href="/events">Мероприятия</a>
+                <a href="/privacy">Политика конфиденциальности</a>
+              </nav>
+              <h1>Компания</h1><p>Производим мебель на заказ для офисов.</p>`,
+            )
+          : href === `${SITE}novosti` || href === `${SITE}blog`
+            ? htmlPage('Компания', '<h1>Компания</h1><p>Производим мебель на заказ для офисов.</p>')
+            : null;
+      return html
+        ? new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+        : new Response('', { status: 404 });
+    };
+    const events: CrawlStreamEvent[] = [];
+    await runAgenticCompanyDeepSearch(
+      { website: SITE },
+      {
+        fetchImpl,
+        enableNetwork: true,
+        onProgress: (event) => {
+          CrawlStreamEventSchema.parse(event);
+          events.push(event);
+        },
+      },
+    );
+
+    const pagePaths = events.flatMap((event) => (event.type === 'page' ? [event.page.path] : []));
+    expect(pagePaths).toEqual(['/', '/novosti', '/blog']);
+    expect(requested).not.toContain(`${SITE}events`);
+    expect(requested).not.toContain(`${SITE}privacy`);
+  });
+
+  it('grounds extended software, industry, contacts and scale facts in DOM blocks', () => {
+    const html = htmlPage(
+      'Альфа',
+      `<h1>Логистика для бизнеса</h1>
+      <p>Внедряем amoCRM, МойСклад и CRM.</p>
+      <p>Разрабатываем Telegram-бот и API на Python.</p>
+      <p>Более 500 клиентов, 10 лет на рынке, работаем 24/7 по всей России.</p>
+      <p>ИНН 7701234567, г. Москва, тел. +7 495 000-00-00, sales@alfa.example</p>`,
+    );
+    const { page, evidence } = extractCrawlPreview(html, new URL('https://alfa.example/'));
+    expect(CrawlPreviewPageSchema.parse(page)).toMatchObject({ status: 'ok' });
+
+    for (const item of evidence) {
+      expect(CrawlStreamEventSchema.parse({ type: 'evidence', evidence: item })).toBeDefined();
+      expect(page.blocks.find(({ id }) => id === item.blockId)).toMatchObject({
+        text: item.value,
+        fieldKey: item.fieldKey,
+      });
+    }
+
+    const values = (fieldKey: string) =>
+      evidence.filter((item) => item.fieldKey === fieldKey).map(({ value }) => value);
+    expect(values('software').join(' ')).toMatch(/amoCRM/);
+    expect(values('software').join(' ')).toMatch(/МойСклад/);
+    expect(values('software').join(' ')).toMatch(/CRM/);
+    expect(values('software').join(' ')).toMatch(/Telegram-бот/);
+    expect(values('software').join(' ')).toMatch(/Python/);
+    expect(values('industry')).toEqual(['Логистика и склад']);
+    expect(values('scale').join(' ')).toMatch(/Более 500 клиентов/);
+    expect(values('scale').join(' ')).toMatch(/10 лет на рынке/);
+    expect(values('scale').join(' ')).toMatch(/24\/7/);
+    expect(values('scale').join(' ')).toMatch(/по всей России/);
+    expect(values('contacts').join(' ')).toMatch(/\+7 495 000-00-00/);
+    expect(values('contacts').join(' ')).toMatch(/sales@alfa\.example/);
+    expect(values('contacts').join(' ')).toMatch(/ИНН 7701234567/);
+    expect(values('contacts').join(' ')).toMatch(/Москва/);
+  });
+
+  it('stops a cross-host SSO bounce and opens the www entry point instead of the brief card', async () => {
+    const fetchImpl: FetchLike = async (url) => {
+      const href = String(url);
+      if (href === 'https://brand.example/') {
+        return new Response('', {
+          status: 302,
+          headers: { location: 'https://sso.passport.brand.example/login' },
+        });
+      }
+      if (href === 'https://www.brand.example/') {
+        return new Response(
+          `<!doctype html><html><head><title>Brand — производство мебели</title></head>
+          <body><h1>Brand</h1>
+          <p>Производим офисную мебель под заказ: проектирование, производство и монтаж для компаний.</p>
+          </body></html>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response('', { status: 403 });
+    };
+    const events: CrawlStreamEvent[] = [];
+    await runAgenticCompanyDeepSearch(
+      { website: 'https://brand.example/' },
+      {
+        fetchImpl,
+        enableNetwork: true,
+        onProgress: (event) => events.push(CrawlStreamEventSchema.parse(event)),
+      },
+    );
+
+    expect(events.some((event) => event.type === 'fallback')).toBe(false);
+    const pageEvent = events.find(
+      (event): event is Extract<CrawlStreamEvent, { type: 'page' }> => event.type === 'page',
+    );
+    if (!pageEvent) throw new Error('Missing page event');
+    expect(pageEvent.page).toMatchObject({ host: 'www.brand.example', status: 'ok' });
+    expect(pageEvent.page.title).not.toBe('Ваш запрос');
+    expect(pageEvent.page.renderMode).toBe('live_dom');
+  });
+
+  it('crawls the official website discovered by web search when the entered host bounces to SSO', async () => {
+    const officialUrl = 'https://official.brand.example/';
+    const fetchImpl: FetchLike = async (url) => {
+      const href = String(url);
+      if (
+        href === 'https://brand.example/' ||
+        href === 'https://www.brand.example/' ||
+        href === 'http://brand.example/'
+      ) {
+        return new Response('', {
+          status: 302,
+          headers: { location: 'https://sso.passport.brand.example/login' },
+        });
+      }
+      if (href.startsWith('https://www.bing.com/search')) {
+        return new Response(
+          `<!doctype html><html><body><ol id="b_results"><li class="b_algo">
+          <h2><a href="${officialUrl}">Brand — официальный сайт</a></h2>
+          <div class="b_caption"><p>Производство офисной мебели для компаний.</p></div>
+          </li></ol></body></html>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (href === officialUrl) {
+        return new Response(
+          `<!doctype html><html><head><title>Brand — официальный сайт</title></head>
+          <body><h1>Brand</h1><p>Проектируем и производим офисную мебель для компаний.</p></body></html>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+    const events: CrawlStreamEvent[] = [];
+    await runAgenticCompanyDeepSearch(
+      { website: 'https://brand.example/' },
+      {
+        fetchImpl,
+        enableNetwork: true,
+        onProgress: (event) => events.push(CrawlStreamEventSchema.parse(event)),
+      },
+    );
+
+    expect(events.some((event) => event.type === 'fallback')).toBe(false);
+    const pageEvent = events.find(
+      (event): event is Extract<CrawlStreamEvent, { type: 'page' }> => event.type === 'page',
+    );
+    if (!pageEvent) throw new Error('Missing page event');
+    expect(pageEvent.page).toMatchObject({ host: 'official.brand.example', status: 'ok' });
+    expect(pageEvent.page.title).not.toBe('Ваш запрос');
+  });
+});
+
+describe('client-side SPA bundles and resilient previews', () => {
+  const SPA_SITE = 'https://spa.example/';
+  const SPA_TITLE = 'Акк Лаб — digital-студия';
+  const SPA_HTML = `<!doctype html><html><head><title>${SPA_TITLE}</title>
+    <meta name="description" content="Разработка сайтов и автоматизация продаж">
+    </head><body><div id="root"></div>
+    <script type="module" crossorigin src="/assets/index-123.js"></script></body></html>`;
+  const SPA_BUNDLE = `(function(){var t="Разработка сайтов и веб-приложений",e="Автоматизация продаж и интеграция с 1С";var n="Внедрение Битрикс24 и amoCRM";var r="SaaS-платформа для автоматизации продаж";var o="ООО «Акк Лаб»";var s="Телефон +7 495 123-45-67";var i="Почта hello@ackk.example";var c="ИНН 7701234567";var u="Москва";var l="Более 100 клиентов";var p="function(){return 1}";var m="className";var g="{opacity:0.5}";var h="\\u0423\\u0441\\u043b\\u0443\\u0433\\u0438";})();`;
+  const JS_HEADERS = { 'content-type': 'text/javascript; charset=utf-8' };
+
+  function spaFetch(): { fetch: FetchLike; requested: string[] } {
+    const requested: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      const href = String(url);
+      requested.push(href);
+      if (href === SPA_SITE) {
+        return new Response(SPA_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      if (href === 'https://spa.example/assets/index-123.js') {
+        return new Response(SPA_BUNDLE, { headers: JS_HEADERS });
+      }
+      return new Response('', { status: 404 });
+    };
+    return { fetch, requested };
+  }
+
+  it('extracts same-site entry bundles and Russian business phrases from minified JS', () => {
+    const html = `<!doctype html><html><body><div id="root"></div>
+      <script src="/assets/vendor-456.js"></script>
+      <script type="module" src="/assets/index-123.js?v=2"></script>
+      <script src="https://cdn.other.example/app.js"></script>
+      <script src="/assets/app.js"></script></body></html>`;
+    expect(extractSpaScriptHrefs(html, SPA_SITE)).toEqual([
+      'https://spa.example/assets/index-123.js?v=2',
+      'https://spa.example/assets/app.js',
+    ]);
+
+    const phrases = extractTextsFromSpaJsBundle(SPA_BUNDLE);
+    expect(phrases).toEqual(
+      expect.arrayContaining([
+        'Разработка сайтов и веб-приложений',
+        'Внедрение Битрикс24 и amoCRM',
+        'ООО «Акк Лаб»',
+        'Телефон +7 495 123-45-67',
+        'ИНН 7701234567',
+        'Услуги',
+      ]),
+    );
+    expect(phrases.join(' ')).not.toMatch(/function\(|className|opacity|www\.w3\.org/);
+  });
+
+  beforeEach(() => {
+    resetAuthRepository();
+    resetBusinessProfileRepository();
+    resetDeepSearchQuotaForTests();
+    resetCrawlMirrorQuotaForTests();
+    fixtures.fetch = undefined;
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('rebuilds a Vite/React CSR page from its JS bundle into a styled, block-tagged DOM', async () => {
+    const app = createApp();
+    const session = await customer(app);
+    const { fetch, requested } = spaFetch();
+    setCrawlMirrorFetchForTests(fetch);
+
+    const res = await post(
+      app,
+      '/api/v1/business-profile/me/crawl-mirror',
+      { url: SPA_SITE },
+      session.token,
+    );
+    expect(res.status).toBe(200);
+    const body = CrawlMirrorResponseSchema.parse(await res.json());
+
+    expect(requested).toContain('https://spa.example/assets/index-123.js');
+    expect(body.page).toMatchObject({
+      url: SPA_SITE,
+      host: 'spa.example',
+      protocol: 'https',
+      status: 'ok',
+      renderMode: 'synthesized_dom',
+      title: SPA_TITLE,
+    });
+    expect(body.page.blocks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'service', text: 'Разработка сайтов и веб-приложений' }),
+        expect.objectContaining({ kind: 'stack', text: 'Внедрение Битрикс24 и amoCRM' }),
+      ]),
+    );
+    expect(new Set(body.evidence.map(({ fieldKey }) => fieldKey))).toEqual(
+      new Set(['company', 'industry', 'services', 'software', 'scale', 'contacts']),
+    );
+    const values = (fieldKey: string) =>
+      body.evidence.filter((item) => item.fieldKey === fieldKey).map(({ value }) => value);
+    expect(values('software').join(' ')).toMatch(/Битрикс24/);
+    expect(values('software').join(' ')).toMatch(/amoCRM/);
+    expect(values('software').join(' ')).toMatch(/1С/);
+    expect(values('contacts').join(' ')).toMatch(/\+7 495 123-45-67/);
+    expect(values('contacts').join(' ')).toMatch(/hello@ackk\.example/);
+    expect(values('contacts').join(' ')).toMatch(/ИНН 7701234567/);
+    expect(values('company').join(' ')).toMatch(/ООО «Акк Лаб»/);
+
+    expect(body.page.sanitizedHtml).toContain('<main data-mirror-synthesized>');
+    expect(body.page.sanitizedHtml).toContain(`<h1>${SPA_TITLE}</h1>`);
+    expect(body.page.sanitizedHtml).toContain('<table>');
+    expect(body.page.sanitizedHtml).toContain('<ul>');
+    expect(body.page.sanitizedHtml).toContain('<li');
+    expect(body.page.sanitizedHtml).toContain('data-crawl-block-id="');
+    expect(body.page.sanitizedHtml).toContain('<a href="https://spa.example/"');
+    expect(body.page.sanitizedHtml).toContain('background:#f7f7fb');
+    expect(body.page.sanitizedHtml).not.toMatch(/<script|<div id="root"/i);
+    for (const evidence of body.evidence) {
+      expect(body.page.blocks.find(({ id }) => id === evidence.blockId)).toMatchObject({
+        text: evidence.value,
+        fieldKey: evidence.fieldKey,
+      });
+    }
+  });
+
+  it('feeds SPA bundle text into the SSE page/evidence stream and the deep-search profile', async () => {
+    const app = createApp();
+    const session = await customer(app);
+    const { fetch, requested } = spaFetch();
+    fixtures.fetch = fetch;
+
+    const response = await post(
+      app,
+      '/api/v1/business-profile/me/enrich/stream',
+      { website: SPA_SITE },
+      session.token,
+    );
+    const events = eventsFrom(await response.text());
+
+    expect(requested.filter((url) => url.includes('index-123.js'))).toHaveLength(1);
+    const pageEvent = events.find(
+      (event): event is Extract<CrawlStreamEvent, { type: 'page' }> => event.type === 'page',
+    );
+    if (!pageEvent) throw new Error('Missing SPA page event');
+    expect(pageEvent.page).toMatchObject({
+      host: 'spa.example',
+      status: 'ok',
+      renderMode: 'synthesized_dom',
+      title: SPA_TITLE,
+    });
+    expect(events.some((event) => event.type === 'fallback')).toBe(false);
+    expect(
+      events
+        .filter((event) => event.type === 'evidence')
+        .map((event) => (event.type === 'evidence' ? event.evidence.fieldKey : '')),
+    ).toEqual(expect.arrayContaining(['company', 'services', 'software', 'contacts']));
+
+    const ready = events.at(-2);
+    if (ready?.type !== 'profile_ready') throw new Error('Missing profile_ready');
+    const profile = ready.workspace.profile;
+    if (!profile) throw new Error('Missing persisted profile');
+    expect(profile.lastDeepSearch).toMatchObject({
+      websitePagesRead: 1,
+      sourcesChecked: expect.arrayContaining(['website_crawl']),
+    });
+    expect(profile.activities.value ?? []).toEqual(
+      expect.arrayContaining(['Разработка сайтов и веб-приложений']),
+    );
+    expect(profile.productsAndServices.value ?? []).toEqual(
+      expect.arrayContaining(['Автоматизация продаж и интеграция с 1С']),
+    );
+    expect(profile.businessDescription.value).toContain('Разработка сайтов и автоматизация продаж');
+  });
+
+  it('streams a styled website preview for a host that hangs and resets TCP/TLS', async () => {
+    const app = createApp();
+    const session = await customer(app);
+    fixtures.fetch = async () => {
+      const error = new Error('read ECONNRESET') as Error & { code?: string };
+      error.code = 'ECONNRESET';
+      throw error;
+    };
+
+    const response = await post(
+      app,
+      '/api/v1/business-profile/me/enrich/stream',
+      { website: 'https://ackk-landing.layero.app/' },
+      session.token,
+    );
+    const events = eventsFrom(await response.text());
+    const fallback = events.find(
+      (event): event is Extract<CrawlStreamEvent, { type: 'fallback' }> =>
+        event.type === 'fallback',
+    );
+    if (!fallback) throw new Error('Missing fallback website preview');
+    expect(fallback.page).toMatchObject({
+      protocol: 'https',
+      host: 'ackk-landing.layero.app',
+      renderMode: 'synthesized_dom',
+    });
+    expect(fallback.page.title).not.toBe('Ваш запрос');
+    expect(fallback.page.sanitizedHtml).toContain('ackk-landing.layero.app');
+    expect(events.at(-1)).toEqual({ type: 'done' });
+    expect(events.at(-2)?.type).toBe('profile_ready');
   });
 });
 
@@ -446,16 +1035,24 @@ describe('business profile SSE', () => {
     expect(eventsFrom(body)[1]).toMatchObject({
       type: 'fallback',
       reason: 'blocked',
-      page: { protocol: 'brief' },
+      page: {
+        protocol: 'https',
+        host: 'sever.example',
+        renderMode: 'synthesized_dom',
+      },
     });
     const fallbackPage = eventsFrom(body)[1];
     if (fallbackPage?.type !== 'fallback') throw new Error('Missing fallback event');
-    expect(fallbackPage.page.renderMode).toBe('brief_dom');
+    expect(fallbackPage.page.title).not.toBe('Ваш запрос');
     expect(fallbackPage.page.sanitizedHtml).toContain(brief.document.excerpt);
     expect(body).toContain(brief.document.excerpt);
     upstream.mockClear();
     const noSite = eventsFrom(await (await post(app, API, { website: '', brief }, token)).text());
-    expect(noSite[1]).toMatchObject({ type: 'fallback', reason: 'no_website' });
+    expect(noSite[1]).toMatchObject({
+      type: 'fallback',
+      reason: 'no_website',
+      page: { protocol: 'brief', renderMode: 'brief_dom' },
+    });
     expect(upstream.mock.calls.some(([url]) => String(url) === SITE)).toBe(false);
   });
 
@@ -928,5 +1525,41 @@ describe('open-web search and auto-discovery without website URL', () => {
         }),
       ],
     });
+  });
+});
+
+describe('pinned website fetcher', () => {
+  it('decompresses gzip and brotli responses before handing them to the crawler', async () => {
+    const payload = `<!doctype html><html><head><title>Сжатый сайт</title></head>
+      <body><h1>Сжатый сайт</h1><p>Контент после сжатия и полной декомпрессии ответа.</p></body></html>`;
+    const gzipBody = gzipSync(payload);
+    const brotliBody = brotliCompressSync(payload);
+    const server = createServer((request, response) => {
+      const brotli = request.url?.startsWith('/br') ?? false;
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-encoding': brotli ? 'br' : 'gzip',
+      });
+      response.end(brotli ? brotliBody : gzipBody);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    try {
+      for (const path of ['/gzip', '/br']) {
+        const response = await fetchPinnedWebsite(
+          new URL(`http://127.0.0.1:${address.port}${path}`),
+          AbortSignal.timeout(5_000),
+          {},
+          '127.0.0.1',
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-encoding')).toBeNull();
+        expect(response.headers.get('content-length')).toBeNull();
+        expect(await response.text()).toBe(payload);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

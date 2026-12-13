@@ -105,8 +105,6 @@ export interface TrailCrumb {
   y: number;
   age: number;
   duration: number;
-  kind: 0 | 1 | 2;
-  showCoords: boolean;
 }
 
 export interface CrawlerLeg {
@@ -167,8 +165,6 @@ export interface Spider {
   rings: FootRing[];
   /** Fading micro-glyph crumbs along swinging tarsus tips (max 64) */
   trails: TrailCrumb[];
-  /** Monotonic crumb counter (every 6th gets coordinate text) */
-  crumbSerial: number;
 }
 
 export interface SpiderStepEnv {
@@ -500,7 +496,6 @@ export function createSpider(body: Vec2, scale = 1, initialPhases?: readonly num
     legs,
     rings: [],
     trails: [],
-    crumbSerial: 0,
   };
 
   updateDerivedChassis(spider);
@@ -560,14 +555,11 @@ function pushRing(spider: Spider, x: number, y: number, onToken: boolean): void 
 }
 
 function pushTrail(spider: Spider, x: number, y: number): void {
-  const serial = spider.crumbSerial++;
   spider.trails.push({
     x,
     y,
     age: 0,
     duration: TRAIL_DURATION,
-    kind: (serial % 3) as 0 | 1 | 2,
-    showCoords: serial % 6 === 0,
   });
   if (spider.trails.length > MAX_TRAILS) {
     spider.trails.splice(0, spider.trails.length - MAX_TRAILS);
@@ -804,7 +796,12 @@ function stepPhysicsSubstep(
     }
   }
 
-  // 3. Age rings and trail crumbs
+  ageSpiderEffects(spider, dt);
+}
+
+// Once planted, a reading spider only needs its short-lived trail and ring effects.
+export function ageSpiderEffects(spider: Spider, dt: number) {
+  // Age rings and trail crumbs
   for (let i = spider.rings.length - 1; i >= 0; i--) {
     const ring = spider.rings[i];
     if (!ring) continue;
@@ -819,8 +816,6 @@ function stepPhysicsSubstep(
   }
 
   spider.elapsed += dt;
-  updateDerivedChassis(spider);
-  solveAllLegs(spider);
 }
 
 /**
@@ -854,6 +849,9 @@ export function updateSpider(
     stepPhysicsSubstep(spider, target, dt, env);
     spider.accumulator = 0;
   }
+  // Fixed substeps use foot positions only. Solve the visible pose once per frame.
+  updateDerivedChassis(spider);
+  solveAllLegs(spider);
 }
 
 /**
@@ -878,6 +876,9 @@ export function stepSpiderWithVelocity(
     stepPhysicsSubstep(spider, spider.body, dt, env, velocity);
     spider.accumulator = 0;
   }
+  // Fixed substeps use foot positions only. Solve the visible pose once per frame.
+  updateDerivedChassis(spider);
+  solveAllLegs(spider);
 }
 
 /**
@@ -898,6 +899,30 @@ export function shiftSpiderY(spider: Spider, dy: number): void {
   for (const ring of spider.rings) ring.y += dy;
   for (const crumb of spider.trails) crumb.y += dy;
   updateDerivedChassis(spider);
+}
+
+export function gripLink(spider: Spider, topLeft: Vec2, bottomRight: Vec2) {
+  for (const leg of spider.legs) {
+    if (leg.index !== 0) continue;
+    leg.foot = leg.side < 0 ? { ...topLeft } : { ...bottomRight };
+    leg.stance = true;
+    leg.onToken = true;
+  }
+  updateDerivedChassis(spider);
+  solveAllLegs(spider);
+}
+
+export function facePoint(spider: Spider, point: Vec2, amount: number) {
+  const heading = Math.atan2(point.y - spider.body.y, point.x - spider.body.x);
+  spider.heading += wrapAngle(heading - spider.heading) * amount;
+}
+
+export function markArrival(spider: Spider) {
+  spider.rings.length = 0;
+  spider.trails.length = 0;
+  for (const leg of spider.legs.filter(({ index }) => index % 2 === 0)) {
+    pushRing(spider, leg.foot.x, leg.foot.y, false);
+  }
 }
 
 /**

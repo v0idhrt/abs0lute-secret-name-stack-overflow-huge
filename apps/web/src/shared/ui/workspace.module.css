@@ -517,3 +517,103 @@
     transform: translateY(2%) rotate(7deg);
   }
 }
+
+.bar button.menu {
+  display: none;
+}
+@media (max-width: 960px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .shell .bar {
+    height: auto;
+    display: grid;
+    grid-template-columns: 44px 1fr auto;
+    gap: 0 6px;
+    padding: 5px 12px;
+  }
+  .shell .bar button.menu {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+  }
+  .shell .bar .logo {
+    width: 112px;
+    margin: 0;
+  }
+  .shell .bar .tools {
+    grid-column: 3;
+    grid-row: 1;
+    gap: 2px;
+  }
+  .shell .bar .tools :is(button, a) {
+    width: 44px;
+    height: 44px;
+  }
+  .shell .bar h1.barTitle {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    padding: 4px 4px 9px;
+    border: 0;
+    font-size: 20px;
+    white-space: normal;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
+  .shell .bar:has(h1) {
+    position: relative;
+  }
+  .shell .rail {
+    display: none;
+  }
+  .shell .rail:popover-open {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    position: fixed;
+    inset: 0 auto 0 0;
+    margin: 0;
+    height: 100dvh;
+    max-height: none;
+    width: min(86vw, 340px);
+    max-width: none;
+    padding: 12px 14px max(18px, env(safe-area-inset-bottom));
+    background: white;
+    border: 0;
+    overflow: auto;
+    white-space: normal;
+    overscroll-behavior: contain;
+  }
+  .rail::backdrop {
+    background: rgb(18 16 29 / 0.38);
+  }
+  .menuHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 14px;
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .shell .rail :is(a, button) {
+    min-height: 44px;
+  }
+  .shell .rail > :nth-last-child(2) {
+    margin-top: auto;
+  }
+  .shell .rail .menuHead button {
+    justify-content: center;
+    padding: 10px;
+  }
+}
+@media (max-width: 600px) {
+  .shell :global(.next-body) {
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+  }
+  .shell :global(.next-body) :is(input, textarea, select),
+  .auth :is(input, textarea, select) {
+    font-size: max(16px, 1em);
+  }
+}

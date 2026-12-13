@@ -3,13 +3,24 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useId,
   useLayoutEffect,
   useRef,
+  useSyncExternalStore,
 } from 'react';
 import { useScreenPath } from '@/shared/routing/navigation';
 import { Image, Link } from '@/shared/routing/next-compat';
 import type { ScreenId } from '@/shared/routing/routes';
-import { ArrowLeftRight, Briefcase, FolderOpen, Images, MessageCircle, Settings } from './icons';
+import {
+  ArrowLeftRight,
+  Briefcase,
+  FolderOpen,
+  Images,
+  Menu,
+  MessageCircle,
+  Settings,
+  X,
+} from './icons';
 import s from './workspace.module.css';
 
 export function Action({
@@ -54,8 +65,10 @@ function useRailMotion() {
     if (nav.scrollWidth > nav.clientWidth) {
       nav.scrollLeft = active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2;
     }
-    if (!from || from === active || window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-      return;
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!from || from === active || reduced) return;
     active.style.setProperty('--shift-x', from.offsetLeft - active.offsetLeft + 'px');
     active.style.setProperty('--shift-y', from.offsetTop - active.offsetTop + 'px');
     active.style.setProperty('--scale-x', String(from.offsetWidth / active.offsetWidth));
@@ -63,6 +76,18 @@ function useRailMotion() {
   }, [remember]);
   return rail;
 }
+
+const phoneQuery = '(max-width: 960px)';
+function subscribePhone(change: () => void) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const media = window.matchMedia(phoneQuery);
+  media.addEventListener('change', change);
+  return () => media.removeEventListener('change', change);
+}
+const isPhoneSnapshot = () =>
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(phoneQuery).matches
+    : false;
 
 export function Frame({
   role,
@@ -89,6 +114,15 @@ export function Frame({
 }) {
   const path = useScreenPath();
   const rail = useRailMotion();
+  const menuId = `workspace-menu-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const phone = useSyncExternalStore(subscribePhone, isPhoneSnapshot, () => false);
+  const closeMenu = () => {
+    try {
+      rail.current?.hidePopover?.();
+    } catch {
+      /* Environments without the Popover API keep the inline menu open. */
+    }
+  };
   const logo = (
     <Link className={s.logo} href={path(role === 'client' ? 'home-client' : 'home-provider')}>
       <Image src="/podelu.svg" width={178} height={58} unoptimized alt="ПоДелу" />
@@ -105,6 +139,9 @@ export function Frame({
   );
   const header = (
     <header className={s.bar}>
+      <button type="button" className={s.menu} popoverTarget={menuId} aria-label="Открыть меню">
+        <Menu size={23} />
+      </button>
       {logo}
       <h1 className={s.barTitle} title={title}>
         {title}
@@ -130,7 +167,32 @@ export function Frame({
   return (
     <div className={s.shell} data-workspace data-bar-title={barTitle || undefined} data-role={role}>
       {header}
-      <nav ref={rail} className={s.rail} aria-label="Разделы продукта">
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the drawer handler only dismisses the popover; links and buttons inside keep their own keyboard handlers */}
+      <nav
+        ref={rail}
+        className={s.rail}
+        aria-label="Разделы продукта"
+        id={menuId}
+        popover={phone ? 'auto' : undefined}
+        onClick={(event) => {
+          if (!phone) return;
+          if (!(event.target instanceof Element)) return;
+          if (!event.target.closest('a, button')) return;
+          try {
+            if (rail.current?.matches(':popover-open')) closeMenu();
+          } catch {
+            /* jsdom does not implement the :popover-open pseudo-class. */
+          }
+        }}
+      >
+        {phone && (
+          <div className={s.menuHead}>
+            Меню
+            <button type="button" aria-label="Закрыть меню" onClick={closeMenu}>
+              <X size={20} />
+            </button>
+          </div>
+        )}
         {navigation ?? (
           <>
             <Link href={path('provider-market')}>

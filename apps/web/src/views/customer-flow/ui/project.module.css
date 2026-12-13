@@ -632,3 +632,58 @@
   background: #f1effb;
   filter: none;
 }
+
+@media (max-width: 600px) {
+  .root .team,
+  .root .panel {
+    padding: 16px;
+  }
+  .root .team {
+    gap: 12px;
+  }
+  .team .selection {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .team .selection label,
+  .team .selection button {
+    min-height: 44px;
+  }
+  .root .team h3 {
+    font-size: 19px;
+  }
+  .root .search {
+    flex-wrap: wrap;
+  }
+  .root .search label {
+    flex-basis: 100%;
+  }
+  .root .compare button {
+    min-height: 44px;
+  }
+  .root .columns aside:has(.row) {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    top: auto;
+    padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+    gap: 8px;
+    box-shadow: 0 -4px 16px #17141d0a;
+  }
+  .root .columns aside:has(.row) > :is(.row, small) {
+    display: none;
+  }
+  .root .columns aside:has(.row) .withArt {
+    font-size: 16px;
+  }
+  .root .columns aside:has(.row) .withArt img {
+    display: none;
+  }
+  .root .columns aside:has(.row) {
+    grid-template-columns: 1fr auto;
+    align-items: center;
+  }
+  .root .columns aside:has(.row) .primary {
+    grid-column: 1 / -1;
+  }
+}

@@ -10,14 +10,16 @@ import { resetDealsRepository } from '@api/modules/deals';
 import { resetDiagnosticRepository } from '@api/modules/diagnostic';
 import { resetMatchingRepository } from '@api/modules/matching';
 import { resetOrganizationsRepository } from '@api/modules/organizations';
+import type { CrawlStreamEvent } from '@app/shared';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { createQueryClient } from '@/core/query-client';
 import { CONTRACTOR_REFRESH_TOKEN_KEY, CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
 import { CUSTOMER_REFRESH_TOKEN_KEY, CUSTOMER_TOKEN_KEY } from '@/shared/auth/session-tokens';
+import { showcaseDelay } from './ui/diagnosis';
 
 interface RecordedApiCall {
   method: string;
@@ -38,7 +40,7 @@ function resetAllBackendState() {
   resetDealsRepository();
 }
 
-function installApiBridge(app: ReturnType<typeof createApp>) {
+function installApiBridge(app: ReturnType<typeof createApp>, crawlFixture?: CrawlStreamEvent[]) {
   const calls: RecordedApiCall[] = [];
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const rawUrl =
@@ -80,6 +82,14 @@ function installApiBridge(app: ReturnType<typeof createApp>) {
       query: url.search,
       status: response.status,
     });
+    if (crawlFixture && url.pathname.endsWith('/enrich/stream') && response.ok) {
+      const frames = (await response.text()).match(/event: profile_ready[\s\S]*/)?.[0];
+      if (!frames) throw new Error('В потоке нет события profile_ready');
+      const prefix = crawlFixture
+        .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+        .join('');
+      return new Response(prefix + frames, { headers: response.headers });
+    }
     return response;
   });
 
@@ -109,6 +119,69 @@ function stubReducedMotion(matches: boolean) {
   );
 }
 
+const siteSentence = 'Отгружаем оборудование со склада в день заказа.';
+const crawlFixture: CrawlStreamEvent[] = [
+  { type: 'status', phase: 'scanning' },
+  {
+    type: 'page',
+    page: {
+      url: 'https://sever.example/',
+      path: '/',
+      host: 'sever.example',
+      title: 'Север',
+      protocol: 'https',
+      status: 'ok',
+      blocks: [
+        { id: 'title', kind: 'hero', text: 'Компания Север' },
+        { id: 'shipping', kind: 'paragraph', text: siteSentence },
+      ],
+    },
+  },
+  {
+    type: 'evidence',
+    evidence: {
+      id: 'company',
+      fieldKey: 'company',
+      blockId: 'title',
+      pagePath: '/',
+      label: 'Компания',
+      value: 'Компания Север',
+      confidence: 0.97,
+    },
+  },
+];
+
+function controlCrawlerFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  let now = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+  return (count: number) => {
+    for (let i = 0; i < count; i++) {
+      act(() => {
+        const pending = [...frames.values()];
+        frames.clear();
+        now += 16;
+        for (const callback of pending) callback(now);
+      });
+    }
+  };
+}
+
+it.each([
+  [6, 18],
+  [10, 14],
+  [16, 14],
+  [22, 8],
+  [28, 8],
+])('budgets the showcase after %i seconds', (elapsed, delay) => {
+  expect(showcaseDelay(elapsed * 1000)).toBe(delay * 1000);
+});
+
 describe('PoDelu customer & dual-role E2E journey against real API', () => {
   let app: ReturnType<typeof createApp>;
   let bridge: ReturnType<typeof installApiBridge>;
@@ -127,6 +200,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('guards landing against pre-auth API calls and navigates to /customer/login', async () => {
@@ -245,6 +319,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
 
   it('runs CompanyContext -> Analysis with <WebCrawlerStage> SSE under React StrictMode and supports Пропустить', async () => {
     stubReducedMotion(false);
+    bridge = installApiBridge(app, crawlFixture);
     renderApp('/customer', { strict: true });
 
     // Start draft and register a fresh customer so we hit /customer/company -> /customer/done.
@@ -322,6 +397,10 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     );
 
     expect(
+      within(screen.getByRole('region', { name: 'Собрано с сайта' })).getByText(/Компания Север/),
+    ).toBeInTheDocument();
+
+    expect(
       bridge.calls.some(
         (call) =>
           call.method === 'POST' &&
@@ -338,6 +417,84 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       ),
     ).toBe(true);
   }, 15_000);
+
+  it.each(['timer', 'button', 'reduced'] as const)(
+    'persists the site dossier on the %s path',
+    async (exit) => {
+      stubReducedMotion(exit === 'reduced');
+      bridge = installApiBridge(app, crawlFixture);
+      const advanceFrames = controlCrawlerFrames();
+      renderApp('/customer/login');
+      fireEvent.click(screen.getByRole('link', { name: /Войти в демо/ }));
+      fireEvent.click(await screen.findByRole('link', { name: 'Новый проект' }));
+      fireEvent.click(await screen.findByRole('radio', { name: 'Ищу решение' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Опишите задачу' }), {
+        target: { value: 'Хотим видеть статус каждой отгрузки заказов' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+      fireEvent.change(await screen.findByLabelText('Сайт компании'), {
+        target: { value: 'https://sever.example' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+      if (exit === 'reduced') {
+        await screen.findByRole('region', { name: 'Собрано с сайта' });
+      } else {
+        const button = await screen.findByRole('button', { name: 'Перейти к брифу' });
+        vi.useFakeTimers({
+          toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+        });
+        expect(button).toBeEnabled();
+        expect(button).not.toHaveAttribute('data-auto');
+        advanceFrames(430);
+        const countdown = () => screen.getByText(/Автопереход к брифу через \d+ с/);
+        const initialCount = countdown().textContent;
+        const delay = Number(initialCount?.match(/(\d+) с/)?.[1]);
+        expect(delay).toBeGreaterThanOrEqual(23);
+        expect(delay).toBeLessThanOrEqual(24);
+        expect(button).toHaveAttribute('data-auto');
+        act(() => vi.advanceTimersByTime(1000));
+        expect(countdown().textContent).not.toBe(initialCount);
+
+        if (exit === 'button') {
+          const preview = screen.getByRole('region', { name: 'Веб-краулер' });
+          fireEvent.click(within(preview).getByRole('radio', { name: /паук.*02/ }));
+          expect(button).not.toHaveAttribute('data-auto');
+          const paragraph = within(preview).getByText(
+            (_, element) => element?.tagName === 'P' && element.textContent === siteSentence,
+          );
+          fireEvent.click(paragraph);
+          advanceFrames(150);
+          expect(screen.getByText(/Автопереход отключён/)).toBeInTheDocument();
+          expect(button).not.toHaveAttribute('data-auto');
+          const dossier = within(screen.getByRole('region', { name: 'Что паук собрал о бизнесе' }));
+          expect(dossier.getByText(siteSentence)).toBeInTheDocument();
+          act(() => vi.advanceTimersByTime(32_000));
+          expect(window.location.pathname).toBe('/customer/done');
+          fireEvent.click(button);
+        } else {
+          act(() => vi.advanceTimersByTime((delay - 3) * 1000));
+          expect(window.location.pathname).toBe('/customer/done');
+          act(() => vi.advanceTimersByTime(2000));
+        }
+        vi.useRealTimers();
+      }
+      expect(window.location.pathname).toBe('/customer/brief');
+      const strip = within(screen.getByRole('region', { name: 'Собрано с сайта' }));
+      expect(strip.getByText(/Компания Север/)).toBeInTheDocument();
+      if (exit === 'button') expect(strip.getByText(/Отгружаем оборудование/)).toBeInTheDocument();
+      window.location.hash = 'additional';
+      fireEvent(window, new HashChangeEvent('hashchange'));
+      const answer = screen.getByLabelText('Дополнительные проблемы (необязательно)');
+      fireEvent.change(answer, { target: { value: 'Обновить статусы заказов в личном кабинете' } });
+      fireEvent.click(strip.getByRole('button', { name: 'Подробнее' }));
+      expect(strip.getByRole('button', { name: 'Свернуть' })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+      expect(answer).toHaveValue('Обновить статусы заказов в личном кабинете');
+    },
+    15_000,
+  );
 
   it('does not abort SSE stream under React StrictMode when website and business are empty', async () => {
     renderApp('/customer', { strict: true });
@@ -386,6 +543,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     );
     expect(streamCalls).toHaveLength(1);
     expect(streamCalls[0]?.status).toBe(200);
+    expect(screen.queryByRole('region', { name: 'Собрано с сайта' })).not.toBeInTheDocument();
   });
 
   it('completes Brief -> Review -> SolutionChat -> Spec -> Matching -> Exchange -> Favorites -> Notifications -> Chat -> Profile -> Settings', async () => {

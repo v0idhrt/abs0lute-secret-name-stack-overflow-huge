@@ -573,7 +573,7 @@ export const CrawlPreviewBlockSchema = z.object({
 });
 export type CrawlPreviewBlock = z.infer<typeof CrawlPreviewBlockSchema>;
 
-export const MAX_CRAWL_SANITIZED_HTML_CHARS = 300_000;
+export const MAX_CRAWL_SANITIZED_HTML_CHARS = 900_000;
 
 export const CrawlRenderModeSchema = z.enum(['live_dom', 'synthesized_dom', 'brief_dom']);
 export type CrawlRenderMode = z.infer<typeof CrawlRenderModeSchema>;

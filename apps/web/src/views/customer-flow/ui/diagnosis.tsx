@@ -8,7 +8,16 @@ import {
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { del, get } from 'idb-keyval';
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import {
   businessContext,
@@ -26,8 +35,13 @@ import { AttachedBrief } from '@/features/request';
 import {
   type CrawlBrief,
   type CrawlStreamEvent,
+  parseSiteDossier,
+  SiteDossier,
+  type SiteDossierSnapshot,
+  SiteDossierStrip,
   streamBusinessEnrich,
   WebCrawlerStage,
+  type WebCrawlerStageHandle,
 } from '@/features/web-crawler';
 import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { useRouter } from '@/shared/routing/next-compat';
@@ -160,6 +174,10 @@ export function CompanyContext() {
                     }
                   : {}),
                 analysisProfileReady: '',
+                ...(parsed.data.website !== value('website') ||
+                parsed.data.business !== value('business')
+                  ? { siteDossier: '' }
+                  : {}),
               });
               navigate('client-done');
               return;
@@ -185,8 +203,19 @@ export function CompanyContext() {
   );
 }
 
-const SHOWCASE_MIN_TOTAL_MS = 9500;
-const SHOWCASE_POST_DONE_MS = 6500;
+const SHOWCASE_MIN_TOTAL_MS = 24_000;
+const SHOWCASE_POST_DONE_MS = 14_000;
+const SHOWCASE_POST_DONE_FLOOR_MS = 8_000;
+const SHOWCASE_MAX_TOTAL_MS = 30_000;
+export function showcaseDelay(elapsed: number) {
+  return Math.max(
+    SHOWCASE_MIN_TOTAL_MS - elapsed,
+    Math.max(
+      SHOWCASE_POST_DONE_FLOOR_MS,
+      Math.min(SHOWCASE_POST_DONE_MS, SHOWCASE_MAX_TOTAL_MS - elapsed),
+    ),
+  );
+}
 const VIEWER_SHOWCASE_STEP_MS = 2100;
 
 export function Analysis() {
@@ -202,6 +231,20 @@ export function Analysis() {
   const [analysisDone, setAnalysisDone] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [interactiveHold, setInteractiveHold] = useState(false);
+  const [traversalDone, setTraversalDone] = useState(false);
+  const [dossier, setDossier] = useState<SiteDossierSnapshot>();
+  const [previousDossier] = useState(() => parseSiteDossier(value('siteDossier')));
+  const [highlightedPin, setHighlightedPin] = useState<{ text: string; revision: number }>();
+  const [autoAdvance, setAutoAdvance] = useState<{
+    seconds: number;
+    durationMs: number;
+    deadline: number;
+  }>();
+  const latestDossier = useRef<SiteDossierSnapshot>(undefined);
+  const lastSavedDossier = useRef(value('siteDossier'));
+  const saveDossier = useRef(save);
+  const hold = useRef(false);
+  const crawler = useRef<WebCrawlerStageHandle>(null);
   const startedAt = useRef(Date.now());
   const operation = useRef<Promise<void> | null>(null);
   const abortController = useRef<AbortController | null>(null);
@@ -211,11 +254,41 @@ export function Analysis() {
   const businessText = value('business');
   const websiteText = value('website');
   const fileNameText = value('fileName');
-  const brief: CrawlBrief = {
-    problem: problemText || undefined,
-    businessHint: businessText || undefined,
-    document: fileNameText ? { filename: fileNameText } : undefined,
-  };
+  const brief = useMemo<CrawlBrief>(
+    () => ({
+      problem: problemText || undefined,
+      businessHint: businessText || undefined,
+      document: fileNameText ? { filename: fileNameText } : undefined,
+    }),
+    [problemText, businessText, fileNameText],
+  );
+  const hasStream = crawlEvents.length > 0;
+  const snapshot = !hasStream && !dossier?.pins.length ? (previousDossier ?? dossier) : dossier;
+  const readDossier = useCallback((snapshot: SiteDossierSnapshot) => {
+    latestDossier.current = snapshot;
+    setDossier(snapshot);
+  }, []);
+  useLayoutEffect(() => {
+    saveDossier.current = save;
+  }, [save]);
+  const persistDossier = useCallback(() => {
+    const latest = latestDossier.current;
+    const current = !hasStream && !latest?.pins.length ? (previousDossier ?? latest) : latest;
+    if (!current) return;
+    const siteDossier = JSON.stringify(current);
+    if (siteDossier === lastSavedDossier.current) return;
+    saveDossier.current({ siteDossier });
+    lastSavedDossier.current = siteDossier;
+  }, [hasStream, previousDossier]);
+  const continueToBrief = useCallback(() => {
+    persistDossier();
+    router.replace(next);
+  }, [next, persistDossier, router]);
+  const pauseAutoAdvance = useCallback(() => {
+    hold.current = true;
+    setInteractiveHold(true);
+    setAutoAdvance(undefined);
+  }, []);
   const { mutateAsync: analyze } = useMutation({
     mutationFn: async () => {
       if (!hasCustomerSessionTokens()) throw new Error('Войдите в аккаунт заказчика');
@@ -282,6 +355,17 @@ export function Analysis() {
           },
         }).catch(async (streamIssue) => {
           if (controller.signal.aborted) throw streamIssue;
+          setCrawlEvents((previous) =>
+            previous.at(-1)?.type === 'error'
+              ? previous
+              : [
+                  ...previous,
+                  {
+                    type: 'error',
+                    error: { code: 'CRAWL_INTERRUPTED', message: 'Автосбор данных прервался' },
+                  },
+                ],
+          );
           if (!website && !business) return customerApi.businessProfile();
           return customerApi.enrichBusinessProfile({
             website: website ? patchedWebsite : '',
@@ -345,22 +429,39 @@ export function Analysis() {
     };
   }, [analyze, customerHydrating, error, mode]);
   useEffect(() => {
+    if (customerHydrating || !snapshot || (!hasStream && !snapshot.pins.length)) return;
+    const timer = setTimeout(persistDossier, 300);
+    return () => clearTimeout(timer);
+  }, [customerHydrating, hasStream, persistDossier, snapshot]);
+  useEffect(() => {
     if (mode !== 'product' || !analysisDone) return;
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (skipped || reduced) {
-      router.replace(next);
+      continueToBrief();
       return;
     }
-    if (interactiveHold) return;
+    if (interactiveHold || (hasStream && !traversalDone)) return;
     const elapsed = Date.now() - startedAt.current;
-    const showcaseDelay = Math.max(SHOWCASE_POST_DONE_MS, SHOWCASE_MIN_TOTAL_MS - elapsed);
+    const durationMs = showcaseDelay(elapsed);
+    const deadline = Date.now() + durationMs;
+    const updateCountdown = () =>
+      setAutoAdvance({
+        seconds: Math.max(1, Math.ceil((deadline - Date.now()) / 1000)),
+        durationMs,
+        deadline,
+      });
+    updateCountdown();
+    const interval = setInterval(updateCountdown, 1000);
     const timer = setTimeout(() => {
-      router.replace(next);
-    }, showcaseDelay);
-    return () => clearTimeout(timer);
-  }, [analysisDone, interactiveHold, mode, next, router, skipped]);
+      if (!hold.current) continueToBrief();
+    }, durationMs);
+    return () => {
+      clearInterval(interval);
+      clearTimeout(timer);
+    };
+  }, [analysisDone, continueToBrief, hasStream, interactiveHold, mode, skipped, traversalDone]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -389,14 +490,14 @@ export function Analysis() {
         }
       }
       if (!active) return;
-      if (step === stages.length - 1) router.replace(next);
+      if (step === stages.length - 1) continueToBrief();
       else setStep(step + 1);
     }, VIEWER_SHOWCASE_STEP_MS);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [attachment, error, mode, next, router, step]);
+  }, [attachment, continueToBrief, error, mode, step]);
   function retry() {
     abortController.current?.abort();
     abortController.current = null;
@@ -405,30 +506,41 @@ export function Analysis() {
     setCrawlEvents([]);
     setAnalysisDone(false);
     setSkipped(false);
+    hold.current = false;
     setInteractiveHold(false);
+    setAutoAdvance(undefined);
+    setHighlightedPin(undefined);
     setFileError(false);
     setError('');
   }
   return (
-    <div className={s.layout}>
+    <div className={`${s.layout} ${s.analysis}`}>
       <section className={s.panel}>
         <div className={s.line}>
           <Illustration subject="layers" size={72} />
           <span>
             Шаг {step + 1} из {stages.length}
           </span>
+          <span className={s.lineStage}>{stages[step]}</span>
         </div>
         <progress value={step + 1} max={stages.length} aria-label="Анализ заявки" />
         <WebCrawlerStage
           events={crawlEvents}
+          pipeline={
+            analysisDone ? 'ready' : step === 0 ? 'upload' : step === 1 ? 'enrich' : 'session'
+          }
+          showcaseEndsAt={autoAdvance?.deadline}
           website={websiteText || undefined}
           brief={brief}
           keepPatrolling
-          onInteract={() => setInteractiveHold(true)}
-          onSkip={() => {
-            setSkipped(true);
-            if (analysisDone) router.replace(next);
-          }}
+          ref={crawler}
+          onDossierChange={readDossier}
+          onTraversalChange={setTraversalDone}
+          onPinRead={(text) =>
+            setHighlightedPin((pin) => ({ text, revision: (pin?.revision ?? 0) + 1 }))
+          }
+          onInteract={pauseAutoAdvance}
+          onSkip={() => setSkipped(true)}
         />
         <ol aria-live="polite">
           {stages.map((stage, index) => (
@@ -469,7 +581,18 @@ export function Analysis() {
           {mode === 'viewer' && 'Демонстрация анализа. '}Вопросы подбираются по вашим ответам.
         </small>
       </section>
-      <Sources />
+      <div className={s.side}>
+        <SiteDossier
+          snapshot={snapshot}
+          ready={analysisDone}
+          interactiveHold={interactiveHold}
+          autoAdvance={autoAdvance}
+          highlightedPin={highlightedPin}
+          onContinue={continueToBrief}
+          onInteract={pauseAutoAdvance}
+          onRemovePin={(index) => crawler.current?.unpin(index)}
+        />
+      </div>
     </div>
   );
 }
@@ -501,6 +624,8 @@ export function Brief() {
 
 function BriefForm() {
   const { customer, value, key, save, mode, update, customerHydrating } = useContextData();
+  const serializedDossier = value('siteDossier');
+  const siteDossier = useMemo(() => parseSiteDossier(serializedDossier), [serializedDossier]);
   const queryClient = useQueryClient();
   const { mutateAsync: submitBrief } = useMutation({
     mutationFn: async (answers: Answers) => {
@@ -604,7 +729,14 @@ function BriefForm() {
     </fieldset>
   );
   return (
-    <div className={s.interview}>
+    <div
+      className={s.interview}
+      data-site-dossier={
+        Boolean(
+          siteDossier?.slots.some((slot) => slot.values.length) || siteDossier?.pins.length,
+        ) || undefined
+      }
+    >
       <details className={s.request}>
         <summary>
           <FileText size={18} />
@@ -613,6 +745,7 @@ function BriefForm() {
         </summary>
         <Sources />
       </details>
+      {siteDossier && <SiteDossierStrip snapshot={siteDossier} />}
       <form
         className={s.panel + ' ' + s.wizard}
         noValidate

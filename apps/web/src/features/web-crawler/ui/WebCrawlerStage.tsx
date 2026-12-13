@@ -1,40 +1,64 @@
 import type {
   CrawlBrief,
-  CrawlMirrorResponse,
   CrawlPreviewBlock,
   CrawlPreviewPage,
   CrawlStreamEvent,
 } from '@app/shared';
 import { CRAWL_FIELD_LABELS } from '@app/shared';
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type Ref,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { FileText, LockKeyhole, Moon, Sun } from '@/shared/ui/icons';
+import type { CameraMode } from '../model/camera-director';
 import { tokenizeInlineText } from '../model/dom-scanner';
-import { useCrawlerTour } from '../model/useCrawlerTour';
+import { buildSiteDossier, type SiteDossierSnapshot } from '../model/site-dossier';
+import { decodedPath, isSearchPreview } from '../model/site-route';
+import { AGENT_IDS, AGENT_SKINS, roleOf } from '../model/squad';
+import { formatTrailCrumb } from '../model/telemetry';
+import { type CrawlPipeline, useCrawlerTour } from '../model/useCrawlerTour';
 import styles from './WebCrawlerStage.module.css';
 
 export interface WebCrawlerStageProps {
   events: readonly CrawlStreamEvent[];
   brief?: CrawlBrief;
   website?: string;
+  pipeline?: CrawlPipeline;
+  showcaseEndsAt?: number;
   keepPatrolling?: boolean;
   onSkip?: () => void;
   onInteract?: () => void;
-  onRequestUrl?: (url: string) => Promise<CrawlMirrorResponse | undefined> | undefined;
+  onDossierChange?: (snapshot: SiteDossierSnapshot) => void;
+  onTraversalChange?: (complete: boolean) => void;
+  onPinRead?: (text: string) => void;
+  ref?: Ref<WebCrawlerStageHandle>;
   className?: string;
+}
+
+export interface WebCrawlerStageHandle {
+  unpin: (index: number) => void;
 }
 
 const statusLabels = {
   connecting: 'Подключаюсь',
-  scanning: 'Сканирую',
-  extracting: 'Извлекаю',
+  scanning: 'Читаю сайт',
+  extracting: 'Сверяю факты',
   done: 'Готово',
   closed: 'Сайт закрыт',
-  brief: 'Читаю ваш запрос',
-  error: 'Анализ прерван',
+  brief: 'Читаю заявку',
+  error: 'Прервано',
 };
 
 function sourceDisplay(page: CrawlPreviewPage, website?: string) {
+  if (isSearchPreview(page)) return { host: 'Открытые источники', path: '', protocol: 'search' };
   if (page.protocol !== 'brief') {
-    return { host: page.host, path: page.path, protocol: page.protocol };
+    return { host: page.host, path: decodedPath(page.path), protocol: page.protocol };
   }
   if (website?.trim()) {
     try {
@@ -55,6 +79,8 @@ function sourceDisplay(page: CrawlPreviewPage, website?: string) {
 }
 
 function SourceIcon({ protocol }: { protocol: string }) {
+  if (protocol === 'brief') return <FileText size={14} />;
+  if (protocol === 'https') return <LockKeyhole size={14} />;
   return (
     <svg
       aria-hidden="true"
@@ -64,20 +90,10 @@ function SourceIcon({ protocol }: { protocol: string }) {
       fill="none"
       stroke="currentColor"
       strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
     >
-      {protocol === 'brief' ? (
-        <path d="M4 2h5l3 3v9H4zM9 2v3h3M6 8h4m-4 3h4" />
-      ) : (
-        <path
-          d={
-            protocol === 'https'
-              ? 'M5 7V5a3 3 0 0 1 6 0v2M3.5 7h9v7h-9zM8 10v1'
-              : 'M5 7V5a3 3 0 0 1 5.7-1.3M3.5 7h9v7h-9zM8 10v1'
-          }
-        />
-      )}
+      <circle cx="8" cy="8" r="6" />
+      <ellipse cx="8" cy="8" rx="2.7" ry="6" />
+      <path d="M2 8h12" />
     </svg>
   );
 }
@@ -94,7 +110,6 @@ function TokenizedText({ text }: { text: string }) {
             key={`${seg.kind}-${seg.offset}`}
             data-token=""
             data-token-kind={seg.kind}
-            data-tag-label={seg.tagLabel}
             className={styles.inlineToken}
           >
             {seg.text}
@@ -170,12 +185,14 @@ function EncyclopedicBlock({
         data-crawl-id={block.id}
         data-kind={block.kind}
         data-crawl-href={block.href}
+        tabIndex={block.href ? 0 : undefined}
+        role={block.href ? 'link' : undefined}
         data-active={active || undefined}
         data-verified={verified || undefined}
         title={block.href}
         className={styles.docLink}
       >
-        <span data-token="" data-token-kind="url" data-tag-label="LINK">
+        <span data-token="" data-token-kind="url">
           {block.text}
         </span>
         <span className={styles.linkArrow} aria-hidden="true">
@@ -237,9 +254,7 @@ function EncyclopedicContent({
     <>
       {hero ? renderBlock(hero) : <h1 className={styles.docTitle}>{page.title}</h1>}
       <p className={styles.docFrom}>
-        {page.protocol === 'brief'
-          ? 'Источник: заявка заказчика · PoDelu Crawler'
-          : `From ${page.host || page.title}, crawled by PoDelu`}
+        {page.protocol === 'brief' ? 'Из заявки заказчика' : page.host}
       </p>
 
       {nav.length > 0 && (
@@ -250,7 +265,7 @@ function EncyclopedicContent({
 
       {infoBlocks.length > 0 && (
         <aside className={styles.docInfobox} aria-label="Сводка метаданных">
-          <div className={styles.infoboxTitle}>Сводка · DOM</div>
+          <div className={styles.infoboxTitle}>О компании</div>
           {infoBlocks.map(renderBlock)}
         </aside>
       )}
@@ -264,18 +279,111 @@ function EncyclopedicContent({
   );
 }
 
+function CameraBar({ tour }: { tour: ReturnType<typeof useCrawlerTour> }) {
+  const { size, mode, focus, dark, pulse } = tour.camera;
+  const modes: CameraMode[] = ['auto', ...AGENT_IDS.slice(0, size)];
+  const [announcement, announce] = useState('');
+  const choose = (next: CameraMode) => {
+    tour.setCamera(next);
+    announce(
+      next === 'auto'
+        ? 'Включена автокамера'
+        : `Камера следит за пауком ${next}, ${roleOf(next, size)}`,
+    );
+  };
+  return (
+    <>
+      <div
+        role="radiogroup"
+        aria-label="Камера"
+        className={styles.cameraBar}
+        data-dark={dark || undefined}
+        data-cut={pulse ? 'pulse' : undefined}
+      >
+        {modes.map((id, index) => (
+          // biome-ignore lint/a11y/useSemanticElements: Camera controls use roving focus and arrow keys as a single radio group.
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={mode === id}
+            tabIndex={mode === id ? 0 : -1}
+            aria-label={
+              id === 'auto' ? 'Автокамера' : `Следить за пауком ${id}, ${roleOf(id, size)}`
+            }
+            data-live={id === focus || undefined}
+            data-kind={id}
+            title={id === 'auto' ? 'Автокамера' : id + ' · ' + roleOf(id, size)}
+            style={
+              id === 'auto'
+                ? undefined
+                : ({ '--agent': AGENT_SKINS[id][dark ? 'dark' : 'light'].ring } as CSSProperties)
+            }
+            onClick={() => choose(id)}
+            onKeyDown={(event) => {
+              const offset =
+                event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+                  ? -1
+                  : event.key === 'ArrowRight' || event.key === 'ArrowDown'
+                    ? 1
+                    : 0;
+              if (!offset) return;
+              event.preventDefault();
+              const next = (index + offset + modes.length) % modes.length;
+              event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+              choose(modes[next] ?? 'auto');
+            }}
+          >
+            {id === 'auto' ? (
+              <>
+                <i className={styles.autoDot} aria-hidden="true" />
+                <span>
+                  Авто<span className={styles.cameraSuffix}>камера</span>
+                </span>
+              </>
+            ) : (
+              id
+            )}
+          </button>
+        ))}
+      </div>
+      <span className={styles.cameraCaption} aria-hidden="true">
+        {focus} · {roleOf(focus, size)}
+      </span>
+      <span className={styles.srOnly} aria-live="polite">
+        {announcement}
+      </span>
+    </>
+  );
+}
+
 export function WebCrawlerStage({
   events,
   brief,
   website,
   keepPatrolling,
+  pipeline,
+  showcaseEndsAt,
   onSkip,
   onInteract,
-  onRequestUrl,
+  onDossierChange,
+  onTraversalChange,
+  onPinRead,
+  ref,
   className,
 }: WebCrawlerStageProps) {
-  const tour = useCrawlerTour({ events, brief, keepPatrolling, onRequestUrl });
-  const { page, skipped, reducedMotion } = tour;
+  const tour = useCrawlerTour({
+    events,
+    brief,
+    website,
+    pipeline,
+    showcaseEndsAt,
+    keepPatrolling,
+    onInteract,
+    onPinRead,
+  });
+  const viewportId = useId();
+  const { page, skipped, reducedMotion, mobileCollapsed } = tour;
   const [outgoing, setOutgoing] = useState<{ page: CrawlPreviewPage; scroll: number }>();
   const previous = useRef(page);
   const lastScroll = useRef(0);
@@ -289,34 +397,54 @@ export function WebCrawlerStage({
           ? 'brief'
           : tour.phase;
 
-  const showWebsite = page.protocol !== 'brief' || !tour.fallback;
-  const source = showWebsite
-    ? sourceDisplay(page, website)
-    : {
-        host:
-          brief?.document?.filename ??
-          page.blocks.find(({ label }) => label === 'Техническое задание')?.text ??
-          page.title,
-        path: '',
-        protocol: 'brief',
-      };
+  const { route, unpin, facts, pins, readingField, streamPhase, fallback } = tour;
+  const source =
+    (fallback || !website) && route.page.protocol === 'brief'
+      ? {
+          host: brief?.document?.filename
+            ? `Ваш запрос · ${brief.document.filename}`
+            : route.page.title,
+          path: '',
+          protocol: 'brief',
+        }
+      : sourceDisplay(route.page, website);
+  const dossierHost = page.protocol === 'brief' || isSearchPreview(page) ? '' : page.host;
+  const dossierState =
+    streamPhase === 'error'
+      ? 'error'
+      : fallback === 'blocked'
+        ? 'blocked'
+        : fallback
+          ? 'fallback'
+          : streamPhase === 'done'
+            ? 'done'
+            : 'collecting';
+  const snapshot = useMemo(
+    () =>
+      buildSiteDossier(facts, pins, {
+        host: dossierHost,
+        sections: route.trail,
+        state: dossierState,
+        readingField,
+      }),
+    [dossierHost, dossierState, facts, pins, readingField, route.trail],
+  );
 
-  const formattedAddress =
-    source.protocol === 'brief' ? source.host : `${source.host}${source.path}`;
-  const [addressValue, setAddressValue] = useState(formattedAddress);
-  const [isEditingAddress, setIsEditingAddress] = useState(false);
-
-  useEffect(() => {
-    if (!isEditingAddress) {
-      setAddressValue(formattedAddress);
-    }
-  }, [formattedAddress, isEditingAddress]);
+  useImperativeHandle(ref, () => ({ unpin }), [unpin]);
+  useLayoutEffect(() => {
+    onDossierChange?.(snapshot);
+  }, [onDossierChange, snapshot]);
+  const traversalDone = tour.phase === 'done' || tour.phase === 'error';
+  useLayoutEffect(() => {
+    onTraversalChange?.(traversalDone);
+  }, [onTraversalChange, traversalDone]);
 
   useLayoutEffect(() => {
     if (previous.current !== page) {
       if (
         !reducedMotion &&
         !skipped &&
+        !tour.hop &&
         !previous.current.sanitizedHtml &&
         !page.sanitizedHtml &&
         (previous.current.url !== page.url || page.host !== previous.current.host)
@@ -325,27 +453,27 @@ export function WebCrawlerStage({
       }
       previous.current = page;
     }
-  }, [page, reducedMotion, skipped]);
+  }, [page, reducedMotion, skipped, tour.hop]);
 
-  const facts = [...new Map(tour.facts.map((fact) => [fact.fieldKey, fact])).values()];
-  const renderNote = (): ReactNode => {
-    if (tour.mirrorError) return tour.mirrorError;
-    if (tour.fallback === 'blocked') return 'Сайт недоступен. Изучаем данные из вашей заявки.';
-    if (tour.fallback === 'network_disabled') return 'Изучаем данные из вашей заявки.';
-    if (tour.phase === 'error') return 'Автосбор данных прервался.';
-    if (tour.phase === 'done' && !facts.length && !tour.fallback) {
-      return 'На сайте пока не найдено подтверждающих сведений.';
-    }
-    return null;
-  };
-  const note = renderNote();
+  const note =
+    fallback === 'blocked'
+      ? page.protocol === 'brief'
+        ? 'Сайт закрыт. Читаю вашу заявку.'
+        : 'Сайт недоступен. Показываю открытые сведения.'
+      : streamPhase === 'error'
+        ? 'Автосбор данных прервался.'
+        : fallback
+          ? 'Читаю данные из заявки.'
+          : undefined;
 
   return (
     <section
       aria-label="Веб-краулер"
       className={[styles.stage, className].filter(Boolean).join(' ')}
       data-reduced-motion={reducedMotion || skipped}
+      data-collapsed={mobileCollapsed || undefined}
       data-render-mode={tour.useIframe ? (page.renderMode ?? 'live_dom') : 'encyclopedic'}
+      onFocus={onInteract}
     >
       <div className={styles.toolbar}>
         <div className={styles.dots} aria-hidden="true">
@@ -353,63 +481,99 @@ export function WebCrawlerStage({
           <i />
           <i />
         </div>
-        <form
-          className={styles.address}
-          data-protocol={source.protocol}
-          onSubmit={(event) => {
-            event.preventDefault();
-            setIsEditingAddress(false);
-            onInteract?.();
-            void tour.navigateToUrl(addressValue);
-          }}
-        >
-          <SourceIcon protocol={source.protocol} />
-          <input
-            type="text"
-            aria-label="Адрес сайта"
-            className={styles.addressInput}
-            value={addressValue}
-            placeholder="Введите сайт, например habr.com"
-            spellCheck={false}
-            autoComplete="off"
-            onFocus={() => {
-              setIsEditingAddress(true);
-              onInteract?.();
-            }}
-            onBlur={() => setIsEditingAddress(false)}
-            onChange={(event) => setAddressValue(event.target.value)}
-          />
-          <button
-            type="submit"
-            className={styles.addressGo}
-            aria-label="Перейти на сайт"
-            title="Загрузить реальный сайт для краулера"
-            disabled={tour.mirrorLoading}
+        <div className={styles.routeLine}>
+          {/* biome-ignore lint/a11y/useSemanticElements: This group displays a route and has no form controls. */}
+          <div
+            className={styles.route}
+            role="group"
+            aria-label="Маршрут паука по сайту"
+            title={formatTrailCrumb(route.trail) || source.host}
+            data-protocol={source.protocol}
+            data-state={route.loading ? 'loading' : 'idle'}
           >
-            ↵
-          </button>
-        </form>
-        {tour.useIframe && page.renderMode === 'live_dom' && (
-          <button
-            type="button"
-            className={styles.habitatToggle}
-            aria-pressed={tour.darkHabitat}
-            onClick={tour.toggleDarkHabitat}
-            title="Переключить контрастную тёмную подложку для белого сайта"
-          >
-            {tour.darkHabitat ? 'Оригинал' : 'Тёмный'}
-          </button>
-        )}
+            <SourceIcon protocol={source.protocol} />
+            <span className={styles.routeHost}>{source.host}</span>
+            <span
+              key={source.path}
+              className={styles.routePath}
+              data-hopping={route.freshPath || undefined}
+            >
+              {source.path === '/' ? '' : source.path}
+            </span>
+            {source.protocol !== 'search' && <span className={styles.routeCaption}>из заявки</span>}
+          </div>
+          {route.total > 1 && (
+            <span className={styles.routeStep} data-complete={route.complete || undefined}>
+              <span className={styles.routeBars} aria-hidden="true">
+                {Array.from({ length: route.total }, (_, i) => i + 1).map((i) => (
+                  <i
+                    key={i}
+                    data-segment={
+                      i === route.index
+                        ? 'current'
+                        : i === route.nextIndex
+                          ? 'next'
+                          : i < route.index
+                            ? 'done'
+                            : 'todo'
+                    }
+                  />
+                ))}
+              </span>
+              <span className={styles.routeStepLong}>
+                Раздел {route.index} из {route.total}
+              </span>
+              <span className={styles.routeStepShort} aria-hidden="true">
+                {route.index}/{route.total}
+              </span>
+            </span>
+          )}
+          <span className={styles.srOnly} aria-live="polite">
+            {route.announcement}
+          </span>
+          {tour.useIframe && page.renderMode === 'live_dom' && (
+            <button
+              type="button"
+              className={styles.habitatToggle}
+              aria-pressed={tour.darkHabitat}
+              aria-label={tour.darkHabitat ? 'Оригинал' : 'Тёмный'}
+              onClick={() => {
+                onInteract?.();
+                tour.toggleDarkHabitat();
+              }}
+              title="Переключить контрастную тёмную подложку для белого сайта"
+            >
+              <span className={styles.habitatLabel}>
+                {tour.darkHabitat ? 'Оригинал' : 'Тёмный'}
+              </span>
+              <span className={styles.habitatIcon} aria-hidden="true">
+                {tour.darkHabitat ? <Sun size={16} /> : <Moon size={16} />}
+              </span>
+            </button>
+          )}
+        </div>
         <div className={styles.status} role="status" data-phase={status}>
           {statusLabels[status]}
         </div>
-        {onSkip && !skipped && (
+        <button
+          type="button"
+          className={styles.collapse}
+          aria-expanded={!mobileCollapsed}
+          aria-controls={viewportId}
+          onClick={() => {
+            onInteract?.();
+            tour.toggleMobile();
+          }}
+        >
+          {mobileCollapsed ? 'Показать обход' : 'Свернуть'}
+        </button>
+        {!skipped && (
           <button
             type="button"
             className={styles.skip}
             onClick={() => {
               tour.skip();
-              onSkip();
+              onSkip?.();
             }}
           >
             Пропустить
@@ -417,61 +581,76 @@ export function WebCrawlerStage({
         )}
       </div>
 
-      <div ref={tour.stageRef} className={styles.viewport} onPointerDown={() => onInteract?.()}>
-        {tour.useIframe ? (
-          <iframe
-            ref={tour.iframeRef}
-            sandbox="allow-same-origin"
-            srcDoc={tour.preparedSrcDoc}
-            title="Снимок сайта"
-            className={styles.mirrorFrame}
-            onLoad={tour.onIframeLoad}
-          />
-        ) : (
-          <section
-            ref={tour.scrollerRef}
-            className={styles.scroller}
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need access to the scrollable preview.
-            tabIndex={0}
-            aria-label={page.protocol === 'brief' ? 'Обзор заявки' : 'Фрагмент сайта'}
-            onScroll={(event) => {
-              lastScroll.current = event.currentTarget.scrollTop;
-            }}
-          >
-            <article
-              ref={tour.contentRef}
-              className={styles.doc}
-              data-brief={page.protocol === 'brief'}
+      <div
+        id={viewportId}
+        hidden={mobileCollapsed}
+        ref={tour.stageRef}
+        className={styles.viewport}
+        data-hop-phase={tour.hop?.phase}
+        onPointerDown={onInteract}
+      >
+        <div ref={tour.rigRef} className={styles.cameraRig} data-squad-size={tour.camera.size}>
+          {tour.useIframe ? (
+            <iframe
+              ref={tour.iframeRef}
+              sandbox="allow-same-origin"
+              srcDoc={tour.preparedSrcDoc}
+              title="Снимок сайта"
+              className={styles.mirrorFrame}
+              onLoad={tour.onIframeLoad}
+            />
+          ) : (
+            <section
+              ref={tour.scrollerRef}
+              className={styles.scroller}
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need access to the scrollable preview.
+              tabIndex={0}
+              aria-label={page.protocol === 'brief' ? 'Обзор заявки' : 'Фрагмент сайта'}
+              onScroll={(event) => {
+                lastScroll.current = event.currentTarget.scrollTop;
+              }}
             >
-              <EncyclopedicContent
-                page={page}
-                activeBlockId={tour.activeBlockId}
-                verified={tour.verified}
-              />
-            </article>
-          </section>
-        )}
+              <article
+                ref={tour.contentRef}
+                className={styles.doc}
+                data-brief={page.protocol === 'brief'}
+              >
+                <EncyclopedicContent
+                  page={page}
+                  activeBlockId={tour.activeBlockId}
+                  verified={tour.verified}
+                />
+              </article>
+            </section>
+          )}
 
-        {outgoing && !reducedMotion && !skipped && !tour.useIframe && (
-          <div
-            className={styles.outgoing}
-            aria-hidden="true"
-            onAnimationEnd={() => setOutgoing(undefined)}
-          >
-            <article
-              className={styles.doc}
-              data-brief={outgoing.page.protocol === 'brief'}
-              style={{ marginTop: -outgoing.scroll }}
+          {outgoing && !reducedMotion && !skipped && !tour.useIframe && (
+            <div
+              className={styles.outgoing}
+              aria-hidden="true"
+              onAnimationEnd={() => setOutgoing(undefined)}
             >
-              <EncyclopedicContent page={outgoing.page} />
-            </article>
-          </div>
-        )}
+              <article
+                className={styles.doc}
+                data-brief={outgoing.page.protocol === 'brief'}
+                style={{ marginTop: -outgoing.scroll }}
+              >
+                <EncyclopedicContent page={outgoing.page} />
+              </article>
+            </div>
+          )}
+
+          <canvas ref={tour.canvasRef} className={styles.canvas} aria-hidden="true" tabIndex={-1} />
+        </div>
+        <div className={styles.hopVeil} data-state={tour.hop?.veil} aria-hidden="true">
+          {tour.hop?.caption && <span className={styles.veilCaption}>{tour.hop.caption}</span>}
+        </div>
 
         <div
           ref={tour.loupeRef}
           className={styles.loupe}
-          data-visible={Boolean(tour.loupe?.visible)}
+          data-visible={Boolean(tour.loupe)}
+          data-hop={Boolean(tour.hop)}
           aria-hidden="true"
         >
           <div ref={tour.lensMoveRef} className={styles.lensMove}>
@@ -479,9 +658,12 @@ export function WebCrawlerStage({
               {tour.loupe && (
                 <>
                   <span className={styles.loupeContext}>{tour.loupe.beforeText}</span>
-                  <mark className={styles.loupeToken} data-link={tour.loupe.isLink || undefined}>
-                    {tour.loupe.tokenText}
-                    {tour.loupe.isLink && <span className={styles.loupeArrow}> ↗</span>}
+                  <mark
+                    className={styles.loupeToken}
+                    data-link={tour.loupe.kind === 'link' || undefined}
+                  >
+                    {tour.loupe.text}
+                    {tour.loupe.kind === 'link' && <span className={styles.loupeArrow}> ↗</span>}
                   </mark>
                   <span className={styles.loupeContext}>{tour.loupe.afterText}</span>
                 </>
@@ -491,24 +673,20 @@ export function WebCrawlerStage({
           <div className={styles.loupeCursor} />
           <div ref={tour.loupeProgressRef} className={styles.loupeProgress} />
           <span ref={tour.loupeMetaRef} className={styles.loupeMeta}>
-            ×2.3
+            <span />
+            <span className={styles.pct} />
           </span>
         </div>
 
-        <canvas ref={tour.canvasRef} className={styles.canvas} aria-hidden="true" tabIndex={-1} />
-        <div ref={tour.hudRef} className={styles.hud} aria-hidden="true">
-          PoDelu · Готово
+        <canvas ref={tour.overlayRef} className={styles.overlay} aria-hidden="true" tabIndex={-1} />
+        {!reducedMotion && !skipped && <CameraBar tour={tour} />}
+        <div
+          className={styles.hud}
+          data-tone={tour.hudTone}
+          role={tour.hudTone === 'warn' ? 'status' : undefined}
+        >
+          {tour.hudText}
         </div>
-      </div>
-
-      <div className={styles.facts} aria-live="polite">
-        {facts.map((fact) => (
-          <div key={fact.fieldKey} className={styles.fact} title={fact.value}>
-            <span aria-hidden="true">✓</span>
-            <strong>{fact.label}</strong>
-            <span className={styles.factValue}>{fact.value}</span>
-          </div>
-        ))}
         {note && <span className={styles.note}>{note}</span>}
       </div>
     </section>

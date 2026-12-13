@@ -749,3 +749,73 @@
   font-size: 14px;
   color: #e4deff;
 }
+
+@media (max-width: 560px) {
+  .page .header :is(button, a):not(.brand) {
+    min-height: 44px;
+  }
+  .page .header {
+    height: 64px;
+    gap: 8px;
+  }
+  .page .header .brand {
+    width: clamp(88px, 26vw, 114px);
+  }
+  .page .hero {
+    min-height: 340px;
+    padding: 22px 18px;
+  }
+  .page .hero p {
+    max-width: 75%;
+    margin-top: 16px;
+  }
+  .page .hero img {
+    right: -29%;
+    bottom: -11%;
+  }
+  .page .sample,
+  .page .how {
+    min-height: 114px;
+    padding: 14px;
+    font-size: clamp(16px, 4.5vw, 19px);
+  }
+  .page .sample img {
+    width: 50%;
+    bottom: -26%;
+  }
+  .page .grid i {
+    width: 28px;
+    height: 28px;
+    bottom: 10px;
+  }
+  .page .faq summary {
+    font-size: 18px;
+    gap: 12px;
+  }
+  .page .faq svg {
+    flex: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .page .request {
+    padding-top: 26px;
+  }
+  .request fieldset {
+    margin: 16px 0 12px;
+    gap: 6px;
+  }
+  .request label {
+    padding: 10px 16px;
+    min-height: 44px;
+  }
+  .page .prompts {
+    gap: 4px 12px;
+  }
+  .prompts > span {
+    width: 100%;
+  }
+  .prompts button {
+    min-height: 40px;
+  }
+}

@@ -11,12 +11,87 @@ import {
 
 type Block = Omit<CrawlPreviewBlock, 'id'>;
 const MAX_BLOCKS = 24;
+const MAX_FACT_BLOCKS = 10;
 const TEXT_LIMIT = 240;
 const SOFTWARE =
-  /(?<![\p{L}\d])(?:1[СC](?::[\p{L}\d-]+)?|Битрикс\s?24|Bitrix\s?24|amoCRM|МойСклад|SAP|Salesforce)(?![\p{L}\d])/giu;
-const SCALE = /\d[\d\s–—-]{0,12}\+?\s+(?:сотрудник(?:ов|а)?|employees?)(?!\p{L})/giu;
+  /(?<![\p{L}\d])(?:1[СC](?::[\p{L}\d-]+)?|Битрикс\s?24|Bitrix\s?24|amoCRM|Мой\s?Склад|Retail\s?CRM|PlanFix|ПланФикс|Мегаплан|Megaplan|SAP|Salesforce|PostgreSQL|React|Python|ERP|WMS|CRM|API|Telegram[\s-]?бот|СБИС|Контур|ЭДО)(?![\p{L}\d])/giu;
+const SCALE_PATTERNS: readonly RegExp[] = [
+  /\d[\d\s–—-]{0,12}\+?\s*(?:сотрудник(?:ов|а)?|специалист(?:ов|а)?|employees?)(?!\p{L})/giu,
+  /(?:более|свыше|больше)\s+\d[\d\s]{0,9}\+?\s*(?:клиент(?:ов|а)?|заказ(?:ов|а)?|заявок|проектов|компаний|партн[её]ров)(?!\p{L})/giu,
+  /\d{1,2}\+?\s*(?:лет|год(?:а|ов)?)\s+(?:на\s+рынке|опыта|работы)(?!\p{L})/giu,
+  /\b24\s*\/\s*7\b/iu,
+  /по\s+всей\s+России/iu,
+];
 const CONTACT =
-  /[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|(?:\+7|8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}/gi;
+  /[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|(?:\+7|8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}/giu;
+const LEGAL_ID = /(?:ИНН|ОГРН|ОГРНИП|КПП)\s*[:№]?\s*\d{9,15}/giu;
+const CITY =
+  /(?:г\.\s*)?(?:Москв[\p{L}]*|Санкт-Петербург[\p{L}]*|Екатеринбург[\p{L}]*|Новосибирск[\p{L}]*|Казан[\p{L}]*|Нижн[\p{L}]+\s+Новгород[\p{L}]*|Краснодар[\p{L}]*|Ростов-на-Дону|Самар[\p{L}]*|Челябинск[\p{L}]*|Уф[\p{L}]*|Перм[\p{L}]*|Воронеж[\p{L}]*|Красноярск[\p{L}]*|Волгоград[\p{L}]*)/iu;
+const INDUSTRY_HINTS: readonly { label: string; pattern: RegExp }[] = [
+  { label: 'Логистика и склад', pattern: /логистик|фулфилмент|\bсклад|3pl/iu },
+  { label: 'Ритейл и e-commerce', pattern: /ритейл|интернет-магазин|e-?commerce|маркетплейс/iu },
+  { label: 'Производство', pattern: /производств|промышленн|\bзавод/iu },
+  { label: 'Строительство', pattern: /строительств|строймонтаж|стройподряд/iu },
+  { label: 'Недвижимость', pattern: /недвижимост|девелопмент/iu },
+  { label: 'Медицина', pattern: /медицин|клиник|стоматолог|здравоохранен/iu },
+  { label: 'Образование', pattern: /образован|обучени|edtech/iu },
+  { label: 'Финтех', pattern: /финтех|финансов\p{L}*\s+технологи|платежн\p{L}*\s+сервис/iu },
+  {
+    label: 'ИТ и разработка ПО',
+    pattern:
+      /разработк\p{L}*\s+по|ит-интегратор|it-интегратор|системн\p{L}*\s+интегратор|software|saas/iu,
+  },
+  { label: 'Маркетинг', pattern: /маркетинг|рекламн\p{L}*\s+агентств/iu },
+  { label: 'Юридические услуги', pattern: /юриспруденц|юридическ|юрист/iu },
+  { label: 'Общепит и HoReCa', pattern: /общепит|horeca|ho\.?re\.?ca|ресторан/iu },
+];
+
+const BUSINESS_SECTION_SLUG =
+  /about|company|o-kompanii|services|uslugi|products|solutions|resheniya|catalog|katalog|cases|kejsy|portfolio|projects|pricing|prices|tarify|contacts|kontakty|team|komanda|clients|industry|platform|features|услуг|продукт|решени|каталог|компани|контакт|о-нас/iu;
+const BUSINESS_SECTION_TEXT =
+  /о\s+компании|о\s+нас|услуг|продукт|решени|каталог|направлени|кейс|проект|тариф|цен[ыа]|контакт|\babout\b|\bcompany\b|\bservices?\b|\bproducts?\b|\bsolutions?\b|\bcatalog\b|\bcases?\b|\bportfolio\b|\bpricing\b|\bcontacts?\b|\bteam\b|\bclients?\b/i;
+
+function decodeUrlPath(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** True when an internal link path or its visible anchor text names a business section. */
+export function isBusinessSectionLink(href: string | undefined, text = ''): boolean {
+  if (href) {
+    try {
+      if (BUSINESS_SECTION_SLUG.test(decodeUrlPath(new URL(href, 'https://link.invalid').pathname)))
+        return true;
+    } catch {
+      if (BUSINESS_SECTION_SLUG.test(decodeUrlPath(href))) return true;
+    }
+  }
+  return BUSINESS_SECTION_TEXT.test(text);
+}
+
+function isInternalSectionLink(href: string, text: string, source: URL): boolean {
+  try {
+    if (new URL(href).host !== source.host) return false;
+  } catch {
+    return false;
+  }
+  return isBusinessSectionLink(href, text);
+}
+
+function matchScale(text: string): string | undefined {
+  const matches: string[] = [];
+  for (const pattern of SCALE_PATTERNS) {
+    for (const match of text.match(pattern) ?? []) {
+      if (!matches.includes(match)) matches.push(match);
+      if (matches.length >= 4) break;
+    }
+    if (matches.length >= 4) break;
+  }
+  return matches.length ? plain(matches.join(' · '), 160) : undefined;
+}
 
 const ENTITIES: Record<string, string> = {
   amp: '&',
@@ -180,6 +255,7 @@ export function extractCrawlPreview(
 } {
   const content: Block[] = [];
   const metadata: Block[] = [];
+  const sectionLinks: Block[] = [];
   const nodes: Node[] = [];
   let title = '';
   let themeHint: CrawlPreviewPage['themeHint'];
@@ -198,7 +274,10 @@ export function extractCrawlPreview(
       title ||= text;
       return;
     }
-    if (!TEXT_TAGS.has(node.tag) || content.length >= 72) return;
+    if (!TEXT_TAGS.has(node.tag)) return;
+    // Section links are collected even when the block budget is exhausted, so the
+    // crawler always has an internal route to highlight on the first page.
+    const full = content.length >= 72;
 
     const isHeading = /^h[1-4]$/.test(node.tag);
     if (node.tag === 'a') {
@@ -209,42 +288,60 @@ export function extractCrawlPreview(
         if (value && metadata.length < 16)
           metadata.push(toBlock(value, 'contact', 'Контакты', 'contacts'));
       }
-      if (href)
-        content.push({
+      if (href) {
+        const block: Block = {
           ...toBlock(text, node.inNav ? 'nav' : 'link', node.inFooter ? 'Подвал' : undefined),
           href,
-        });
-    } else if (node.tag === 'address') {
-      usefulText = true;
-      content.push(toBlock(text, 'contact', 'Адрес', 'contacts'));
-    } else if (node.tag === 'h1') {
-      usefulText = true;
-      content.push(toBlock(text, 'hero', 'H1'));
-    } else if (isHeading || node.tag !== 'li' || node.inServices) {
-      const service = node.inServices && (isHeading || node.tag === 'li');
-      const sectionName =
-        /^(?:наши )?(?:услуги|решения|продукты|services|solutions|products)$/i.test(text);
-      usefulText = true;
-      content.push(
-        toBlock(
-          text,
-          service ? 'service' : isHeading ? 'heading' : 'paragraph',
-          isHeading ? node.tag.toUpperCase() : undefined,
-          service && !sectionName ? 'services' : undefined,
-        ),
-      );
+        };
+        if (!full) content.push(block);
+        if (sectionLinks.length < 6 && isInternalSectionLink(href, text, source))
+          sectionLinks.push(block);
+      }
+    } else if (!full) {
+      if (node.tag === 'address') {
+        usefulText = true;
+        content.push(toBlock(text, 'contact', 'Адрес', 'contacts'));
+      } else if (node.tag === 'h1') {
+        usefulText = true;
+        content.push(toBlock(text, 'hero', 'H1'));
+      } else if (isHeading || node.tag !== 'li' || node.inServices) {
+        const service = node.inServices && (isHeading || node.tag === 'li');
+        const sectionName =
+          /^(?:наши )?(?:услуги|решения|продукты|services|solutions|products)$/i.test(text);
+        usefulText = true;
+        content.push(
+          toBlock(
+            text,
+            service ? 'service' : isHeading ? 'heading' : 'paragraph',
+            isHeading ? node.tag.toUpperCase() : undefined,
+            service && !sectionName ? 'services' : undefined,
+          ),
+        );
+      }
     }
 
-    if (metadata.length < 16) {
-      const signals = [...new Set(text.match(SOFTWARE))].slice(0, 4);
-      if (signals.length)
-        metadata.push(toBlock(signals.join(' · '), 'stack', 'Упоминания на сайте', 'software'));
-      const scale = text.match(SCALE)?.[0];
+    if (full || metadata.length >= 16) return;
+    const signals = [...new Set(text.match(SOFTWARE))].slice(0, 4);
+    if (signals.length)
+      metadata.push(toBlock(signals.join(' · '), 'stack', 'Упоминания на сайте', 'software'));
+    if (metadata.filter(({ fieldKey }) => fieldKey === 'scale').length < 2) {
+      const scale = matchScale(text);
       if (scale) metadata.push(toBlock(scale, 'jsonld', 'Команда', 'scale'));
-      const industry = /^(?:отрасль|industry)\s*[:—]\s*(.{2,120})$/iu.exec(text)?.[1];
-      if (industry) metadata.push(toBlock(industry, 'jsonld', 'Отрасль на сайте', 'industry'));
-      const contact = text.match(CONTACT)?.[0];
-      if (contact) metadata.push(toBlock(contact, 'contact', 'Контакты', 'contacts'));
+    }
+    const industry = /^(?:отрасль|industry)\s*[:—]\s*(.{2,120})$/iu.exec(text)?.[1];
+    if (industry) metadata.push(toBlock(industry, 'jsonld', 'Отрасль на сайте', 'industry'));
+    else if (!metadata.some(({ fieldKey }) => fieldKey === 'industry')) {
+      const hint = INDUSTRY_HINTS.find(({ pattern }) => pattern.test(text));
+      if (hint) metadata.push(toBlock(hint.label, 'jsonld', 'Отрасль на сайте', 'industry'));
+    }
+    const contacts = metadata.filter(({ fieldKey }) => fieldKey === 'contacts').length;
+    if (contacts < 4) {
+      for (const contact of [...new Set(text.match(CONTACT) ?? [])].slice(0, 2))
+        metadata.push(toBlock(contact, 'contact', 'Контакты', 'contacts'));
+      const legalId = text.match(LEGAL_ID)?.[0];
+      if (legalId) metadata.push(toBlock(legalId, 'contact', 'Контакты', 'contacts'));
+      const city = text.match(CITY)?.[0];
+      if (city) metadata.push(toBlock(city, 'contact', 'Контакты', 'contacts'));
     }
   }
 
@@ -339,15 +436,25 @@ export function extractCrawlPreview(
   );
   const facts = distinctMetadata.filter((block) => primaryFacts.get(block.fieldKey) === block);
   facts.push(
-    ...distinctMetadata.filter((block) => !facts.includes(block)).slice(0, 8 - facts.length),
+    ...distinctMetadata
+      .filter((block) => !facts.includes(block))
+      .slice(0, MAX_FACT_BLOCKS - facts.length),
   );
   // Reserve space for content and evidence even when the site has a very large menu.
   const isBlockedTitle =
     /^(?:just a moment[.!… ]*|access denied|attention required!?|forbidden|доступ запрещ[её]н)$/i.test(
       title,
     );
-  const navigation = distinct(content.filter(({ kind }) => kind === 'nav')).slice(0, 4);
-  const body = distinct(content.filter(({ kind }) => kind !== 'nav'));
+  // Business section links go first so the crawler can always follow them to
+  // "Услуги / О компании" and "Контакты" subpages from the first page.
+  const navigation = distinct([
+    ...sectionLinks,
+    ...content.filter(({ kind }) => kind === 'nav'),
+  ]).slice(0, 4);
+  const navigationSet = new Set(navigation);
+  const body = distinct(
+    content.filter((block) => block.kind !== 'nav' && !navigationSet.has(block)),
+  );
   const hero =
     body.find(({ kind }) => kind === 'hero') ??
     (!isBlockedTitle && title && !usefulText && !metaDescription
@@ -401,13 +508,189 @@ export function extractCrawlPreview(
   };
 }
 
-/** Maximum size of one sanitized DOM mirror document (contract allows 300 000). */
-export const MAX_MIRROR_HTML_CHARS = 260_000;
-const MAX_MIRROR_CSS_CHARS = 150_000;
-const MAX_MIRROR_STYLESHEETS = 4;
-const MIN_LIVE_DOM_TEXT_CHARS = 60;
+const COMPANY_NAME_PATTERN = /(?:ООО|АО|ПАО|ЗАО|ИП|ГК)\s*[«"]?[\p{L}\d][\p{L}\d\s«»"'.-]{1,60}/iu;
+const SERVICE_TEXT_HINT =
+  /(?:услуг|решени|разработ|внедрен|автоматизац|поддержк|консалтинг|обучени|доставк|производств|монтаж|обслуживан|аудит|интеграц|аналитик|маркетинг|продвижен|проектирован)/iu;
 
-const MIRROR_HELPER_CSS = 'a{cursor:pointer}';
+function spaPhraseBlock(text: string): Block {
+  if (text.match(CONTACT)?.length || text.match(LEGAL_ID)?.length || text.match(CITY)?.length) {
+    return toBlock(text, 'contact', 'Контакты', 'contacts');
+  }
+  if ((text.match(SOFTWARE)?.length ?? 0) > 0 && text.length <= 90)
+    return toBlock(text, 'stack', 'Стек', 'software');
+  const headingLike = text.length <= 72 && text.split(/\s+/).length <= 10 && !/[.;!?]$/.test(text);
+  if (headingLike && SERVICE_TEXT_HINT.test(text))
+    return toBlock(text, 'service', 'Услуги', 'services');
+  return toBlock(text, headingLike ? 'heading' : 'paragraph');
+}
+
+function spaPhraseCompany(joined: string, pageTitle: string, host: string): string | undefined {
+  const legal = COMPANY_NAME_PATTERN.exec(joined)?.[0];
+  if (legal)
+    return plain(
+      legal
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[.,;:—–-]+$/u, ''),
+      120,
+    );
+  const title = plain(pageTitle, 120);
+  if (title && title.length >= 2 && title.toLowerCase() !== host.toLowerCase()) return title;
+  return undefined;
+}
+
+/**
+ * Rebuilds the crawl snapshot of a client-rendered SPA from real string literals
+ * found in its JS bundle: structured content blocks plus DOM-grounded evidence
+ * for company, industry, services, software, scale and contacts.
+ */
+export function enrichSpaCrawlPreview(
+  html: string,
+  source: URL,
+  spaPhrases: readonly string[],
+): { page: CrawlPreviewPage; evidence: CrawlEvidenceItem[] } {
+  const base = extractCrawlPreview(html, source);
+  const phrases = [...new Set(spaPhrases.map((phrase) => plain(phrase, 220)))].filter(
+    (phrase) => phrase.length >= SPA_PHRASE_MIN_CHARS,
+  );
+
+  const factBlocks: Block[] = [];
+  const contentBlocks: Block[] = [];
+  for (const phrase of phrases) {
+    const block = spaPhraseBlock(phrase);
+    if (block.fieldKey) factBlocks.push(block);
+    else contentBlocks.push(block);
+  }
+
+  const joined = phrases.join(' · ');
+  if (joined) {
+    const software = [...new Set(joined.match(SOFTWARE) ?? [])].slice(0, 4);
+    if (software.length)
+      factBlocks.push(toBlock(software.join(' · '), 'stack', 'Стек', 'software'));
+    const industryHint = INDUSTRY_HINTS.find(({ pattern }) => pattern.test(joined));
+    if (industryHint)
+      factBlocks.push(toBlock(industryHint.label, 'jsonld', 'Отрасль на сайте', 'industry'));
+    const scale = matchScale(joined);
+    if (scale) factBlocks.push(toBlock(scale, 'jsonld', 'Команда', 'scale'));
+    for (const contact of [...new Set(joined.match(CONTACT) ?? [])].slice(0, 3))
+      factBlocks.push(toBlock(contact, 'contact', 'Контакты', 'contacts'));
+    const legalId = joined.match(LEGAL_ID)?.[0];
+    if (legalId) factBlocks.push(toBlock(legalId, 'contact', 'Контакты', 'contacts'));
+    const city = joined.match(CITY)?.[0];
+    if (city) factBlocks.push(toBlock(city, 'contact', 'Контакты', 'contacts'));
+    const company = spaPhraseCompany(joined, base.page.title, base.page.host);
+    if (company) factBlocks.push(toBlock(company, 'jsonld', 'Компания', 'company'));
+  }
+
+  const pushUnique = (target: Block[], block: Block): void => {
+    if (!block.text) return;
+    const key = block.text.toLowerCase();
+    if (target.some((existing) => existing.text.toLowerCase() === key)) return;
+    target.push(block);
+  };
+
+  const baseBlocks = base.page.blocks;
+  const navigation = baseBlocks.filter((block) => block.kind === 'nav').slice(0, 4);
+  const hero = baseBlocks.find((block) => block.kind === 'hero');
+  const baseFacts = baseBlocks.filter((block) => block.fieldKey && block.kind !== 'nav');
+  const baseContent = baseBlocks.filter(
+    (block) => !block.fieldKey && block.kind !== 'nav' && block.kind !== 'hero',
+  );
+
+  // SPA bundle phrases are the real page content, so they win over the shell.
+  // Facts are grouped by field so every detected field survives the block budget.
+  const fieldOrder: CrawlFieldKey[] = [
+    'company',
+    'industry',
+    'services',
+    'software',
+    'scale',
+    'contacts',
+  ];
+  const fieldLimits: Record<CrawlFieldKey, number> = {
+    company: 1,
+    industry: 1,
+    services: 2,
+    software: 2,
+    scale: 1,
+    contacts: 3,
+  };
+  const factPool = [...factBlocks, ...baseFacts].sort(
+    (left, right) =>
+      fieldOrder.indexOf(left.fieldKey as CrawlFieldKey) -
+      fieldOrder.indexOf(right.fieldKey as CrawlFieldKey),
+  );
+  const facts: Block[] = [];
+  const factsPerField = new Map<CrawlFieldKey, number>();
+  for (const block of factPool) {
+    const fieldKey = block.fieldKey;
+    if (!fieldKey) continue;
+    if ((factsPerField.get(fieldKey) ?? 0) >= fieldLimits[fieldKey]) continue;
+    if (facts.some((existing) => existing.text.toLowerCase() === block.text.toLowerCase()))
+      continue;
+    factsPerField.set(fieldKey, (factsPerField.get(fieldKey) ?? 0) + 1);
+    facts.push(block);
+  }
+  const factList = facts.slice(0, MAX_FACT_BLOCKS);
+
+  const body: Block[] = [];
+  for (const block of [...contentBlocks, ...baseContent]) {
+    if (factList.some((fact) => fact.text.toLowerCase() === block.text.toLowerCase())) continue;
+    pushUnique(body, block);
+  }
+
+  const bodyBudget = Math.max(
+    0,
+    MAX_BLOCKS - navigation.length - factList.length - Number(Boolean(hero)),
+  );
+  const blocks = withIds(
+    [...navigation, ...(hero ? [hero] : []), ...body.slice(0, bodyBudget), ...factList].slice(
+      0,
+      MAX_BLOCKS,
+    ),
+    source.href,
+  );
+
+  const page: CrawlPreviewPage = {
+    ...base.page,
+    blocks,
+    status: base.page.status === 'blocked' ? 'blocked' : 'ok',
+  };
+  return {
+    page,
+    evidence: blocks.flatMap(({ id, text, kind, fieldKey }) =>
+      fieldKey
+        ? [
+            {
+              id: `fact-${id}`,
+              fieldKey,
+              label: CRAWL_FIELD_LABELS[fieldKey],
+              value: text,
+              blockId: id,
+              pagePath: page.path,
+              confidence: kind === 'jsonld' || kind === 'contact' ? 0.9 : 0.75,
+            },
+          ]
+        : [],
+    ),
+  };
+}
+
+/** Maximum size of one sanitized DOM mirror document (contract allows 900 000). */
+export const MAX_MIRROR_HTML_CHARS = 850_000;
+const MAX_MIRROR_CSS_CHARS = 380_000;
+const MAX_MIRROR_STYLESHEETS = 10;
+const MIN_LIVE_DOM_TEXT_CHARS = 60;
+// Styled landing pages often keep their first screen in client-rendered slots,
+// so a live DOM with inlined CSS is worth showing even with very little text.
+const MIN_STYLED_LIVE_DOM_TEXT_CHARS = 24;
+const MIRROR_TRUNCATION_MARKER = '\n<!-- mirrored-dom-truncated -->';
+const MAX_DATA_ATTRIBUTE_CHARS = 600;
+const LAZY_SRC_ATTRIBUTES = ['data-src', 'data-lazy-src', 'data-original'] as const;
+const MAX_INLINE_DATA_IMAGE_CHARS = 250;
+
+const MIRROR_HELPER_CSS =
+  'a{cursor:pointer}[data-aos],.wow,.js-animate{opacity:1!important;visibility:visible!important}';
 
 // Elements whose content is either executable, framed, or replaced wholesale.
 const MIRROR_BLOCKED_TAGS = new Set(
@@ -429,8 +712,7 @@ const MIRROR_URL_ATTRIBUTES = new Set(
   'href src poster action data cite background longdesc xlink:href'.split(' '),
 );
 const MIRROR_FORM_DROPPED_ATTRIBUTES = new Set(['action', 'method', 'target', 'enctype', 'name']);
-const MIRROR_SYNTHESIZED_CSS =
-  'body{font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:24px;max-width:920px;color:#111;background:#fff}h1{font-size:28px;line-height:1.25;margin:0 0 12px}h2{font-size:18px;margin:24px 0 8px}p{margin:0 0 12px}ul{margin:0 0 12px;padding-left:22px}li{margin:4px 0}a{color:#0b62d6}table{border-collapse:collapse;margin:0 0 12px}th,td{border:1px solid #d5d5d5;padding:6px 10px;text-align:left;vertical-align:top}th{background:#f4f4f4;white-space:nowrap}';
+const MIRROR_SYNTHESIZED_CSS = `*{box-sizing:border-box}:root{color-scheme:light}body{margin:0;font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:#f7f7fb;color:#14131a;-webkit-font-smoothing:antialiased}.mirror-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 28px;background:#fff;border-bottom:1px solid #ecebf5;position:sticky;top:0;z-index:2}.mirror-brand{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:linear-gradient(135deg,#5b53e8,#8f88ff);color:#fff;font-weight:700;font-size:15px;text-transform:uppercase}.mirror-domain{padding:5px 12px;border-radius:999px;background:#f1f0fb;color:#4b49a3;font-size:13px;font-weight:600;letter-spacing:.01em}.mirror-topnav{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}.mirror-topnav a{padding:5px 12px;border-radius:999px;border:1px solid #e4e3ee;color:#3c3a52;font-size:13px;text-decoration:none;background:#fff}.mirror-topnav a:hover{border-color:#c9c6f2;color:#2c2a6b}main{max-width:1000px;margin:0 auto;padding:32px 24px 56px}.mirror-hero{background:#fff;border:1px solid #e4e3ee;border-radius:16px;padding:24px 28px;box-shadow:0 4px 20px rgba(20,19,26,.04);margin-bottom:22px}.mirror-hero .mirror-kicker{margin:0 0 8px;color:#6a6787;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}h1{margin:0 0 12px;font-size:32px;line-height:1.22;letter-spacing:-.01em;color:#14131a}.mirror-hero p{margin:0;color:#3b3950;font-size:16px}.mirror-section{background:#fff;border:1px solid #e4e3ee;border-radius:16px;padding:22px 26px;box-shadow:0 4px 20px rgba(20,19,26,.04);margin-bottom:20px}.mirror-section h2{margin:0 0 14px;font-size:18px;line-height:1.3;color:#1c1b27}p{margin:0 0 12px;color:#33313f}.mirror-section--cards ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;list-style:none;margin:0;padding:0}.mirror-section--cards li{background:#f8f8fd;border:1px solid #ecebf7;border-radius:12px;padding:14px 16px;font-size:15px;line-height:1.45}.mirror-chip{display:inline-block;margin-bottom:6px;padding:2px 9px;border-radius:999px;background:#eeecfd;color:#4b49a3;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}.mirror-section--links ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}.mirror-section--links li a{display:inline-flex;align-items:center;gap:8px;color:#4b46d6;text-decoration:none;font-size:15px}.mirror-section--links li a:hover{text-decoration:underline}a{color:#4b46d6}table{border-collapse:collapse;width:100%;margin:0;font-size:14.5px}main table th,main table td{border:1px solid #e6e5f0;padding:9px 12px;text-align:left;vertical-align:top}th{background:#f3f2fb;color:#4b4a63;font-weight:600;white-space:nowrap;width:32%}.mirror-source{margin:6px 0 0;color:#6a6787;font-size:13.5px}.mirror-source a{color:#4b46d6}@media (max-width:640px){.mirror-bar{padding:12px 16px}main{padding:20px 14px 40px}.mirror-hero,.mirror-section{padding:18px 16px}h1{font-size:25px}}`;
 
 export interface SanitizedDomMirror {
   sanitizedHtml: string;
@@ -512,22 +794,212 @@ function readLinkRel(attributes: Map<string, string>): string[] {
 
 function isMirrorStylesheetLink(attributes: Map<string, string>): boolean {
   const rel = readLinkRel(attributes);
-  return rel.includes('stylesheet') && !rel.includes('alternate');
+  if (rel.includes('alternate')) return false;
+  if (rel.includes('stylesheet')) return true;
+  // `<link rel="preload" as="style">` loads the same stylesheet a moment later.
+  if (!rel.includes('preload')) return false;
+  const as = attributes.get('as')?.trim().toLowerCase();
+  return as === 'style' || as === 'stylesheet';
 }
 
-/** Absolute, SSRF-safe stylesheet URLs in document order (max 4). */
+/** Absolute, SSRF-safe stylesheet URLs in document order (max 10, deduplicated). */
 export function extractStylesheetHrefs(rawHtml: string, pageUrl: string | URL): string[] {
   const baseHref = typeof pageUrl === 'string' ? pageUrl : pageUrl.href;
   const hrefs: string[] = [];
+  const seen = new Set<string>();
   for (const match of rawHtml.matchAll(/<link\b[^>]*>/gi)) {
     const attributes = readAttributes(match[0]);
     if (!isMirrorStylesheetLink(attributes)) continue;
     const href = attributes.get('href');
     const resolved = href ? resolveMirrorUrl(href, baseHref, true) : null;
-    if (resolved && /^https?:\/\//i.test(resolved)) hrefs.push(resolved);
+    if (resolved && /^https?:\/\//i.test(resolved) && !seen.has(resolved)) {
+      seen.add(resolved);
+      hrefs.push(resolved);
+    }
     if (hrefs.length >= MAX_MIRROR_STYLESHEETS) break;
   }
   return hrefs;
+}
+
+const MAX_SPA_SCRIPT_HREFS = 2;
+const SPA_ENTRY_BUNDLE = /(?:index|main|app|page|bundle|client)/i;
+const SPA_VENDOR_BUNDLE = /vendor|polyfill|runtime|analytics|gtag|metrika|sentry|chunk-vendors/i;
+const SPA_STRING_MAX_CHARS = 400;
+const SPA_PHRASE_MIN_CHARS = 6;
+const SPA_PHRASE_MAX_CHARS = 220;
+const SPA_PHRASE_LIMIT = 36;
+const SPA_CYRILLIC_TEXT = /\p{Script=Cyrillic}{3,}/u;
+const SPA_PHRASE_NOISE = [
+  'function(',
+  '=>',
+  'className',
+  'stroke-',
+  'xmlns',
+  'http://www.w3.org',
+  '{',
+  '}',
+  '</',
+  'var(--',
+  '@media',
+  'webpack',
+  'TypeError',
+  'Error:',
+] as const;
+
+function registrableHostname(hostname: string): string {
+  const parts = hostname.toLowerCase().split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const lastTwo = parts.slice(-2).join('.');
+  return /^(?:co|com|org|net|ac|gov|edu)\.[a-z]{2,}$/i.test(lastTwo)
+    ? parts.slice(-3).join('.')
+    : lastTwo;
+}
+
+function isSameSiteHostname(hostname: string, sourceHostname: string): boolean {
+  const host = hostname.toLowerCase();
+  const source = sourceHostname.toLowerCase();
+  return host === source || registrableHostname(host) === registrableHostname(source);
+}
+
+/**
+ * Absolute, same-site SPA bundle URLs (`<script src="...">` ending in `.js`/`.mjs`).
+ * Entry bundles win over vendor/chunk/polyfill/analytics files, and query strings
+ * are ignored when matching the extension and deduplicating.
+ */
+export function extractSpaScriptHrefs(rawHtml: string, pageUrl: string | URL): string[] {
+  const baseHref = typeof pageUrl === 'string' ? pageUrl : pageUrl.href;
+  let source: URL;
+  try {
+    source = new URL(baseHref);
+  } catch {
+    return [];
+  }
+
+  const entries: string[] = [];
+  const others: string[] = [];
+  const seen = new Set<string>();
+  for (const match of rawHtml.matchAll(/<script\b[^>]*>/gi)) {
+    const attributes = readAttributes(match[0]);
+    const src = attributes.get('src')?.trim();
+    if (!src) continue;
+    const resolved = resolveMirrorUrl(src, baseHref, false);
+    if (!resolved || !/^https?:\/\//i.test(resolved)) continue;
+    let url: URL;
+    try {
+      url = new URL(resolved);
+    } catch {
+      continue;
+    }
+    if (!/\.(?:m?js)$/i.test(url.pathname)) continue;
+    if (!isSameSiteHostname(url.hostname, source.hostname)) continue;
+    if (SPA_VENDOR_BUNDLE.test(`${url.pathname}${url.search}`)) continue;
+    const key = `${url.origin}${url.pathname}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (SPA_ENTRY_BUNDLE.test(url.pathname)) entries.push(resolved);
+    else others.push(resolved);
+  }
+  return [...entries, ...others].slice(0, MAX_SPA_SCRIPT_HREFS);
+}
+
+function decodeJsStringEscapes(value: string): string {
+  return value.replace(
+    /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([nrtbfv0'"\\/]))/g,
+    (
+      original,
+      codePoint: string | undefined,
+      unicode: string | undefined,
+      hex: string | undefined,
+      simple: string | undefined,
+    ) => {
+      const numeric = codePoint ?? unicode ?? hex;
+      if (numeric) {
+        const parsed = Number.parseInt(numeric, 16);
+        return parsed > 0 && parsed <= 0x10ffff ? String.fromCodePoint(parsed) : original;
+      }
+      switch (simple) {
+        case 'n':
+          return '\n';
+        case 'r':
+          return '\r';
+        case 't':
+          return '\t';
+        case 'b':
+          return '\b';
+        case 'f':
+          return '\f';
+        default:
+          return simple ?? original;
+      }
+    },
+  );
+}
+
+/** Minimal scanner for quoted/template literals that respects backslash escapes. */
+function scanJsStringLiterals(source: string): string[] {
+  const literals: string[] = [];
+  const length = source.length;
+  let index = 0;
+  while (index < length && literals.length < 4_000) {
+    const quote = source[index];
+    if (quote !== '"' && quote !== "'" && quote !== '`') {
+      index += 1;
+      continue;
+    }
+    let cursor = index + 1;
+    let value = '';
+    let closed = false;
+    while (cursor < length) {
+      const char = source[cursor] ?? '';
+      if (char === '\\') {
+        const escaped = source[cursor + 1];
+        if (escaped === undefined) break;
+        value += char + escaped;
+        cursor += 2;
+        continue;
+      }
+      if (char === quote) {
+        closed = true;
+        break;
+      }
+      if (char === '\n' || (quote !== '`' && char === '\r')) break;
+      if (quote === '`' && char === '$' && source[cursor + 1] === '{') break;
+      value += char;
+      cursor += 1;
+      if (value.length > SPA_STRING_MAX_CHARS) break;
+    }
+    if (closed && value) literals.push(value);
+    index = cursor + 1;
+  }
+  return literals;
+}
+
+/**
+ * Russian business phrases that live as string literals inside a client-side
+ * SPA bundle, where a Vite/React page keeps all headings, services and contacts.
+ */
+export function extractTextsFromSpaJsBundle(jsSource: string): string[] {
+  const phrases: string[] = [];
+  const seen = new Set<string>();
+  for (const literal of scanJsStringLiterals(jsSource)) {
+    if (literal.length > SPA_STRING_MAX_CHARS) continue;
+    const decoded = decodeJsStringEscapes(literal);
+    if (!SPA_CYRILLIC_TEXT.test(decoded)) continue;
+    const text = decoded
+      .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length < SPA_PHRASE_MIN_CHARS || text.length > SPA_PHRASE_MAX_CHARS) continue;
+    if (SPA_PHRASE_NOISE.some((noise) => text.includes(noise))) continue;
+    const symbols = text.match(/[^\p{L}\p{N}\s]/gu)?.length ?? 0;
+    if (symbols / text.length > 0.35) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    phrases.push(text);
+    if (phrases.length >= SPA_PHRASE_LIMIT) break;
+  }
+  return phrases;
 }
 
 /**
@@ -568,19 +1040,59 @@ function resolveMirrorSrcset(rawValue: string, baseHref: string): string | null 
   return candidates.length ? candidates.join(', ') : null;
 }
 
-function sanitizeMirrorAttributes(
+/**
+ * Lazy-loaded images keep their real asset URL in `data-*` attributes while
+ * `src` holds a tiny transparent placeholder, so promote the real URL before
+ * the generic `data-*` budget drop removes it.
+ */
+function promoteLazyImageAttributes(
   tag: string,
   attributes: Map<string, string>,
+  baseHref: string,
+): Map<string, string> {
+  if (tag !== 'img' && tag !== 'source') return attributes;
+  const src = attributes.get('src');
+  const needsPromotion =
+    !src || (src.startsWith('data:image/') && src.length < MAX_INLINE_DATA_IMAGE_CHARS);
+  if (!needsPromotion) return attributes;
+
+  const promoted = new Map(attributes);
+  for (const name of LAZY_SRC_ATTRIBUTES) {
+    const candidate = attributes.get(name);
+    if (!candidate) continue;
+    const resolved = resolveMirrorUrl(candidate, baseHref, true);
+    if (!resolved || resolved.startsWith('data:')) continue;
+    promoted.set('src', candidate);
+    promoted.delete(name);
+    break;
+  }
+  if (!attributes.get('srcset')) {
+    const lazySrcset = attributes.get('data-srcset');
+    if (lazySrcset) {
+      promoted.set('srcset', lazySrcset);
+      promoted.delete('data-srcset');
+    }
+  }
+  return promoted;
+}
+
+function sanitizeMirrorAttributes(
+  tag: string,
+  rawAttributes: Map<string, string>,
   baseHref: string,
 ): string {
   const parts: string[] = [];
   const isAnchor = tag === 'a';
+  const attributes = promoteLazyImageAttributes(tag, rawAttributes, baseHref);
   for (const [name, rawValue] of attributes) {
     const lower = name.toLowerCase();
     if (lower.startsWith('on')) continue;
     if (MIRROR_DROPPED_ATTRIBUTES.has(lower)) continue;
     if (tag === 'form' && MIRROR_FORM_DROPPED_ATTRIBUTES.has(lower)) continue;
     if (isAnchor && (lower === 'target' || lower === 'download')) continue;
+    // Serialized JSON app state in `data-*` can be hundreds of kilobytes and
+    // would push the whole document past the mirror budget.
+    if (lower.startsWith('data-') && rawValue.length > MAX_DATA_ATTRIBUTE_CHARS) continue;
     if (lower === 'srcset' || lower === 'imagesrcset') {
       const resolved = resolveMirrorSrcset(rawValue, baseHref);
       if (resolved === null) continue;
@@ -643,10 +1155,27 @@ function injectMirrorHead(html: string, baseHref: string): string {
   return `<html><head>${extras}</head><body>${html}</body></html>`;
 }
 
+/**
+ * Clips an oversized mirror document inside `<body>` at a tag boundary so a
+ * huge `<head>` (inlined CSS, SVG sprite defs) can never chop the page body.
+ */
 function clipMirrorHtml(html: string, limit: number): string {
   if (html.length <= limit) return html;
-  const cut = html.lastIndexOf('>', limit);
-  return `${html.slice(0, cut > 0 ? cut + 1 : limit)}\n<!-- mirrored-dom-truncated -->`;
+  const headEnd = /<\/head\s*>/i.exec(html);
+  const bodyStart = /<body\b/i.exec(html);
+  const start = Math.max(
+    headEnd ? headEnd.index + headEnd[0].length : 0,
+    bodyStart ? bodyStart.index : 0,
+  );
+  const closing = `</body></html>${MIRROR_TRUNCATION_MARKER}`;
+  const budget = Math.max(start, limit - closing.length);
+  const cut = html.lastIndexOf('>', budget);
+  const end = cut >= start ? cut + 1 : start;
+  return `${html.slice(0, end)}${closing}`;
+}
+
+function hasDocumentStyles(html: string): boolean {
+  return /<style\b/i.test(html) || /<link\b[^>]*\bstylesheet\b/i.test(html);
 }
 
 function countVisibleMirrorTextChars(html: string): number {
@@ -661,10 +1190,28 @@ function countVisibleMirrorTextChars(html: string): number {
   ).replace(/\s+/g, '').length;
 }
 
-function buildSynthesizedDomMirror(rawHtml: string, baseUrl: URL | null, baseHref: string): string {
+/** True for a minimal client-rendered shell that keeps its content in a JS bundle. */
+export function isSparseSpaShell(rawHtml: string, page: CrawlPreviewPage): boolean {
+  return (
+    countVisibleMirrorTextChars(rawHtml) < MIN_LIVE_DOM_TEXT_CHARS ||
+    !page.blocks.some(
+      ({ kind }) => kind === 'paragraph' || kind === 'service' || kind === 'heading',
+    )
+  );
+}
+
+function buildSynthesizedDomMirror(
+  rawHtml: string,
+  baseUrl: URL | null,
+  baseHref: string,
+  spaPhrases: readonly string[] = [],
+): string {
   const sourceUrl = baseUrl ?? new URL('https://mirror.invalid/');
-  const { page } = extractCrawlPreview(rawHtml, sourceUrl);
+  const { page } = spaPhrases.length
+    ? enrichSpaCrawlPreview(rawHtml, sourceUrl, spaPhrases)
+    : extractCrawlPreview(rawHtml, sourceUrl);
   const description = page.blocks.find((block) => block.kind === 'paragraph')?.text;
+  const heroBlock = page.blocks.find((block) => block.kind === 'hero');
   const sections = page.blocks.filter(
     (block) => block.kind === 'heading' || block.kind === 'service',
   );
@@ -672,57 +1219,89 @@ function buildSynthesizedDomMirror(rawHtml: string, baseUrl: URL | null, baseHre
   const facts = page.blocks.filter(
     (block) => block.kind === 'jsonld' || block.kind === 'stack' || block.kind === 'contact',
   );
+  const topNav = page.blocks
+    .filter((block) => block.href && (block.kind === 'nav' || block.kind === 'link'))
+    .slice(0, 6);
+  const blockId = (id: string | undefined) =>
+    id ? ` data-crawl-block-id="${escapeHtmlAttribute(id)}"` : '';
 
-  const parts: string[] = [`<h1>${escapeHtmlText(page.title)}</h1>`];
+  const bar = `<header class="mirror-bar"><span class="mirror-brand">${escapeHtmlText(
+    page.host.charAt(0) || 'W',
+  )}</span><span class="mirror-domain">${escapeHtmlText(page.host || sourceUrl.host)}</span>${
+    topNav.length
+      ? `<nav class="mirror-topnav">${topNav
+          .map(
+            ({ text, href }) =>
+              `<a href="${escapeHtmlAttribute(href ?? page.url)}" rel="noreferrer noopener">${escapeHtmlText(text)}</a>`,
+          )
+          .join('')}</nav>`
+      : ''
+  }</header>`;
+
+  const heroParts: string[] = [`<section class="mirror-hero"${blockId(heroBlock?.id)}>`];
+  heroParts.push(
+    `<p class="mirror-kicker">${escapeHtmlText(
+      `${page.host || sourceUrl.host} · сайт компании`.slice(0, 120),
+    )}</p>`,
+  );
+  heroParts.push(`<h1>${escapeHtmlText(page.title)}</h1>`);
   if (description && description !== page.title) {
-    parts.push(`<p>${escapeHtmlText(description)}</p>`);
+    heroParts.push(`<p>${escapeHtmlText(description)}</p>`);
   }
+  heroParts.push('</section>');
+
+  const sectionParts: string[] = [];
   if (sections.length) {
-    parts.push('<h2>Разделы страницы</h2>');
-    parts.push(
-      `<ul>${sections
+    sectionParts.push(
+      `<section class="mirror-section mirror-section--cards"><h2>Разделы страницы</h2><ul>${sections
         .slice(0, 12)
-        .map(({ text }) => `<li>${escapeHtmlText(text)}</li>`)
-        .join('')}</ul>`,
+        .map(
+          ({ id, text, kind }) =>
+            `<li${blockId(id)}>${
+              kind === 'service' ? '<span class="mirror-chip">Услуга</span>' : ''
+            }${escapeHtmlText(text)}</li>`,
+        )
+        .join('')}</ul></section>`,
     );
   }
   if (links.length) {
-    parts.push('<h2>Ссылки сайта</h2>');
-    parts.push(
-      `<ul>${links
+    sectionParts.push(
+      `<section class="mirror-section mirror-section--links"><h2>Ссылки сайта</h2><ul>${links
         .slice(0, 18)
         .map(
-          ({ text, href }) =>
-            `<li><a href="${escapeHtmlAttribute(href ?? page.url)}" rel="noreferrer noopener">${escapeHtmlText(text)}</a></li>`,
+          ({ id, text, href }) =>
+            `<li${blockId(id)}><a href="${escapeHtmlAttribute(href ?? page.url)}" rel="noreferrer noopener">${escapeHtmlText(text)}</a></li>`,
         )
-        .join('')}</ul>`,
+        .join('')}</ul></section>`,
     );
   }
   if (facts.length) {
-    parts.push('<h2>Метаданные страницы</h2>');
-    parts.push(
-      `<table><tbody>${facts
+    sectionParts.push(
+      `<section class="mirror-section"><h2>Метаданные страницы</h2><table><tbody>${facts
         .slice(0, 12)
         .map(
-          ({ text, label }) =>
-            `<tr><th>${escapeHtmlText(label ?? 'Сведения')}</th><td>${escapeHtmlText(text)}</td></tr>`,
+          ({ id, text, label }) =>
+            `<tr${blockId(id)}><th>${escapeHtmlText(label ?? 'Сведения')}</th><td>${escapeHtmlText(text)}</td></tr>`,
         )
-        .join('')}</tbody></table>`,
+        .join('')}</tbody></table></section>`,
     );
   }
-  if (page.url) {
-    parts.push(
-      `<p>Источник: <a href="${escapeHtmlAttribute(page.url)}" rel="noreferrer noopener">${escapeHtmlText(page.host)}</a></p>`,
-    );
-  }
+
+  const parts: string[] = [
+    ...heroParts,
+    ...sectionParts,
+    page.url
+      ? `<p class="mirror-source">Источник: <a href="${escapeHtmlAttribute(page.url)}" rel="noreferrer noopener">${escapeHtmlText(page.host)}</a></p>`
+      : '',
+  ].filter(Boolean);
   let body = parts.join('\n');
   if (countVisibleMirrorTextChars(body) < MIN_LIVE_DOM_TEXT_CHARS) {
     body += `\n<p>${escapeHtmlText(`Зеркало страницы ${page.host || sourceUrl.hostname}: ${page.title}`)}</p>`;
   }
 
-  return `<!doctype html><html lang="ru"><head><meta charset="utf-8">${
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${
     baseHref ? `<base href="${escapeHtmlAttribute(baseHref)}">` : ''
-  }<title>${escapeHtmlText(page.title)}</title><style>${MIRROR_SYNTHESIZED_CSS}</style></head><body><main data-mirror-synthesized>${body}</main></body></html>`;
+  }<title>${escapeHtmlText(page.title)}</title><style>${MIRROR_SYNTHESIZED_CSS}</style></head><body>${bar}<main data-mirror-synthesized>${body}</main></body></html>`;
 }
 
 function buildBriefDomMirror(
@@ -783,6 +1362,7 @@ export function buildSanitizedDomMirror(
   rawHtml: string,
   pageUrl: string,
   inlinedCssBlocks?: ReadonlyArray<string | undefined>,
+  spaPhrases: readonly string[] = [],
 ): SanitizedDomMirror {
   const baseUrl = parsePageUrl(pageUrl);
   const baseHref = baseUrl?.href ?? '';
@@ -888,11 +1468,14 @@ export function buildSanitizedDomMirror(
     MAX_MIRROR_HTML_CHARS,
   );
 
-  if (countVisibleMirrorTextChars(document) >= MIN_LIVE_DOM_TEXT_CHARS) {
+  const minVisibleTextChars = hasDocumentStyles(rawHtml)
+    ? MIN_STYLED_LIVE_DOM_TEXT_CHARS
+    : MIN_LIVE_DOM_TEXT_CHARS;
+  if (countVisibleMirrorTextChars(document) >= minVisibleTextChars) {
     return { sanitizedHtml: document, renderMode: 'live_dom' };
   }
   return {
-    sanitizedHtml: buildSynthesizedDomMirror(rawHtml, baseUrl, baseHref),
+    sanitizedHtml: buildSynthesizedDomMirror(rawHtml, baseUrl, baseHref, spaPhrases),
     renderMode: 'synthesized_dom',
   };
 }
@@ -968,6 +1551,146 @@ export function buildSearchResultsPreviewPage(
     blocks,
     themeHint: 'light',
     status: 'ok',
+    sanitizedHtml,
+    renderMode: 'synthesized_dom',
+  };
+}
+
+const PLATFORM_HOST_SUFFIX =
+  /\.(?:layero\.app|tilda\.ws|vercel\.app|netlify\.app|github\.io|wixsite\.com|taplink\.cc|taplink\.ru)$/i;
+const BRAND_STOPWORDS = new Set(['landing', 'site', 'web', 'app', 'www', 'promo', 'page', 'dev']);
+
+function deriveBrandFromHost(host: string): { brand: string; platform?: string } {
+  const clean = host
+    .toLowerCase()
+    .replace(/:\d+$/, '')
+    .replace(/^www\./, '');
+  const platformMatch = PLATFORM_HOST_SUFFIX.exec(clean);
+  const platform = platformMatch ? platformMatch[0].slice(1) : undefined;
+  const stem = platformMatch ? clean.slice(0, platformMatch.index) : (clean.split('.')[0] ?? clean);
+  const tokens = stem
+    .split(/[-_.]+/)
+    .filter((token) => token.length > 0 && !BRAND_STOPWORDS.has(token));
+  if (tokens.length === 0) return { brand: host, platform };
+  const brand = tokens
+    .slice(0, 3)
+    .map((token) =>
+      token.length <= 4 && /^[a-zа-яё\d]+$/iu.test(token)
+        ? token.toUpperCase()
+        : token.charAt(0).toUpperCase() + token.slice(1),
+    )
+    .join(' ');
+  return { brand, platform };
+}
+
+const WEBSITE_FALLBACK_CSS = `*{box-sizing:border-box}:root{color-scheme:light}html,body{scroll-behavior:auto!important}body{margin:0;font:15px/1.6 "Onest Variable","Onest",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#fcfcfc;color:#101011;-webkit-font-smoothing:antialiased}.site-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:14px 28px;background:rgba(252,252,252,.94);border-bottom:1px solid #dddde3;backdrop-filter:blur(6px);position:sticky;top:0;z-index:2}.site-mark{display:inline-grid;place-items:center;width:30px;height:30px;background:#18171c;color:#d5cdfa;font-weight:700;font-size:14px;text-transform:uppercase;clip-path:polygon(0 0,calc(100% - 6px) 0,100% 12px,100% 100%,0 100%)}.brand-name{font-size:16px;font-weight:700;letter-spacing:-.01em;color:#18171c}.domain-pill{padding:4px 11px;border-radius:999px;background:#efecfa;color:#4a36ac;font-size:12.5px;font-weight:600}.site-nav{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}.site-nav a{padding:5px 12px;border-radius:999px;border:1px solid #dddde3;color:#18171c;font-size:13px;font-weight:500;text-decoration:none;background:#fff}.site-nav a:hover{border-color:#624dcc;color:#4a36ac}main{max-width:1040px;margin:0 auto;padding:36px 28px 32px}.hero-card{position:relative;background:linear-gradient(160deg,#ffffff 0%,#f0edff 100%);border:1px solid #eceaf3;border-radius:20px;padding:36px 36px 32px;margin-bottom:24px}.hero-card::before,.hero-card::after{content:"";position:absolute;width:14px;height:14px}.hero-card::before{left:-1px;top:-1px;border-left:2px solid #624dcc;border-top:2px solid #624dcc;border-top-left-radius:20px}.hero-card::after{right:-1px;bottom:-1px;border-right:2px solid #18171c;border-bottom:2px solid #18171c;border-bottom-right-radius:20px}.kicker{display:inline-block;margin:0 0 12px;padding:4px 10px;border-radius:999px;background:#efecfa;color:#4a36ac;font-size:12px;font-weight:600}.hero-card h1{margin:0 0 10px;font-size:36px;line-height:1.1;letter-spacing:-.02em;color:#18171c}.hero-card .url{margin:0;color:#57555e;font-size:13.5px;word-break:break-all}.ribbon{margin:0 0 24px;padding:12px 16px;border-left:3px solid #624dcc;border-radius:0 12px 12px 0;background:#faf9fc;color:#57555e;font-size:14px}.card{background:#fff;border:1px solid #eceaf3;border-radius:16px;padding:22px 26px;box-shadow:0 8px 30px rgba(33,21,56,.05);margin-bottom:20px}.card h2{margin:0 0 14px;font-size:19px;line-height:1.3;color:#18171c}.card p{margin:0 0 10px;color:#3b3a41}.card ul{margin:0;padding:0;list-style:none;display:grid;gap:10px}.card li{background:#faf9fc;border:1px solid #eceaf3;border-radius:12px;padding:12px 15px;font-size:15px;line-height:1.5}.card a{color:#2858a5;font-weight:500;text-decoration:none}.card a:hover{text-decoration:underline}.empty{color:#57555e}footer{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:20px;margin-top:40px;padding:28px;background:#18171c;color:#d5cdfa}footer h4{margin:0 0 8px;color:#fcfcfc;font-size:13px;font-weight:600}footer p{margin:0 0 4px;font-size:14px}footer .muted{color:#8f8b9c}@media (max-width:640px){.site-bar{padding:12px 16px}main{padding:22px 16px 28px}.hero-card,.card{padding:20px 18px}.hero-card h1{font-size:28px}}`;
+
+/**
+ * Fallback preview for a site the customer explicitly entered: it always shows
+ * the website itself (never the `"Ваш запрос"` brief card), with an honest
+ * overview assembled from public snippets and search results.
+ */
+export function buildWebsiteFallbackPreview(
+  website: URL,
+  context: {
+    companyName?: string;
+    descriptionHint?: string;
+    snippets?: readonly string[];
+    searchResults?: readonly SearchPreviewResultItem[];
+    brief?: CrawlBrief;
+  } = {},
+): CrawlPreviewPage {
+  const host = website.host.slice(0, 255);
+  const href = website.href.slice(0, 2048);
+  const { brand, platform } = deriveBrandFromHost(host);
+  const defaultTitle = platform ? brand : host;
+  const title = plain(context.companyName?.trim() || defaultTitle || host, 120) || host;
+  const description = plain(context.descriptionHint?.trim() || context.snippets?.[0] || '', 260);
+  const snippets = [
+    ...new Set(
+      (context.snippets ?? [])
+        .map((snippet) => plain(snippet, 260))
+        .filter((snippet) => snippet && snippet !== description),
+    ),
+  ].slice(0, 4);
+  const results = (context.searchResults ?? [])
+    .filter((item) => Boolean(item.url && item.title))
+    .slice(0, 4);
+  const navigation = results
+    .map((item) => ({ link: publicLink(item.url, website), label: plain(item.title, 80) }))
+    .filter((item): item is { link: string; label: string } => Boolean(item.link && item.label))
+    .slice(0, 4);
+
+  const rawBlocks: Block[] = [toBlock(title, 'hero')];
+  if (description) rawBlocks.push(toBlock(description, 'paragraph', 'Обзор компании'));
+  for (const snippet of snippets) {
+    rawBlocks.push(toBlock(snippet, 'paragraph', 'Открытые источники'));
+  }
+  for (const item of results) {
+    const link = publicLink(item.url, website);
+    rawBlocks.push({
+      ...toBlock(item.title, 'link', 'Найденная страница'),
+      ...(link ? { href: link } : {}),
+    });
+  }
+  if (context.brief?.businessHint?.trim()) {
+    rawBlocks.push(toBlock(context.brief.businessHint, 'paragraph', 'Сведения о бизнесе'));
+  }
+  if (context.brief?.document?.excerpt?.trim()) {
+    rawBlocks.push(toBlock(context.brief.document.excerpt, 'paragraph', 'Фрагмент ТЗ'));
+  }
+  const blocks = withIds(rawBlocks, href);
+
+  const overview = description
+    ? `<p>${escapeHtmlText(description)}</p>`
+    : `<p class="empty">Сайт <strong>${escapeHtmlText(host)}</strong> не отдал страницу автоматическому обходу: сервер закрыт или временно недоступен. Ниже — открытые сведения о компании и найденные ссылки.</p>`;
+  const snippetSection = snippets.length
+    ? `<section class="card"><h2>Открытые источники</h2><ul>${snippets
+        .map((snippet) => `<li>${escapeHtmlText(snippet)}</li>`)
+        .join('')}</ul></section>`
+    : '';
+  const resultSection = results.length
+    ? `<section class="card"><h2>Найденные страницы и ссылки</h2><ul>${results
+        .map((item) => {
+          const link = publicLink(item.url, website);
+          const label = escapeHtmlText(plain(item.title, 160));
+          return link
+            ? `<li><a href="${escapeHtmlAttribute(link)}" rel="noreferrer noopener">${label}</a></li>`
+            : `<li>${label}</li>`;
+        })
+        .join('')}</ul></section>`
+    : '';
+  const briefParts: string[] = [];
+  if (context.brief?.businessHint?.trim()) {
+    briefParts.push(`<p>${escapeHtmlText(plain(context.brief.businessHint, 300))}</p>`);
+  }
+  if (context.brief?.document?.excerpt?.trim()) {
+    briefParts.push(`<p>${escapeHtmlText(plain(context.brief.document.excerpt, 300))}</p>`);
+  }
+  const briefSection = briefParts.length
+    ? `<section class="card" data-mirror-business-brief><h2>Сведения о бизнесе</h2>${briefParts.join('')}</section>`
+    : '';
+
+  const navigationHtml = navigation.length
+    ? `<nav class="site-nav">${navigation
+        .map(
+          ({ link, label }) =>
+            `<a href="${escapeHtmlAttribute(link)}" rel="noreferrer noopener">${escapeHtmlText(label)}</a>`,
+        )
+        .join('')}</nav>`
+    : '';
+
+  const sanitizedHtml = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtmlText(title)}</title><style>${WEBSITE_FALLBACK_CSS}</style></head><body data-mirror-synthesized><header class="site-bar" data-zone="01"><span class="site-mark">${escapeHtmlText(brand.charAt(0) || host.charAt(0) || 'W')}</span><strong class="brand-name">${escapeHtmlText(brand)}</strong><span class="domain-pill">${escapeHtmlText(host)}</span>${navigationHtml}</header><main data-mirror-fallback-preview><section class="hero-card" data-zone="01"><p class="kicker">Сайт компании</p><h1>${escapeHtmlText(title)}</h1><p class="url">${escapeHtmlText(href)}</p></section><p class="ribbon" role="note">Прямой ответ от ${escapeHtmlText(host)} не получен — карточка собрана по открытым источникам и контексту компании.</p><section class="card" data-zone="02"><h2>Обзор компании</h2>${overview}</section>${snippetSection ? snippetSection.replace('<section class="card">', '<section class="card" data-zone="02">') : ''}${resultSection ? resultSection.replace('<section class="card">', '<section class="card" data-zone="02">') : ''}${briefSection ? briefSection.replace('<section class="card"', '<section class="card" data-zone="02"') : ''}</main><footer data-zone="03"><div><h4>Домен</h4><p>${escapeHtmlText(host)}</p><p class="muted">${platform ? `Размещён на ${escapeHtmlText(platform)}` : 'Веб-ресурс заказчика'}</p></div><div><h4>Протокол и адрес</h4><p>${escapeHtmlText(href)}</p></div><div><h4>Статус обхода</h4><p class="muted">Открытая карточка сайта ${escapeHtmlText(host)}</p></div></footer></body></html>`;
+
+  return {
+    url: href,
+    path: (website.pathname || '/').slice(0, 2048),
+    host,
+    title,
+    protocol: website.protocol === 'http:' ? 'http' : 'https',
+    blocks,
+    themeHint: 'light',
+    status: 'fallback',
     sanitizedHtml,
     renderMode: 'synthesized_dom',
   };

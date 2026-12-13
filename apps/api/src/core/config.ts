@@ -27,7 +27,7 @@ const EnvSchema = z.object({
   PROMETHEUS_URL: z.string().default('http://127.0.0.1:9090'),
   SLOW_REQUEST_THRESHOLD_MS: z.coerce.number().int().positive().default(300),
   DIAGNOSTICS_TOKEN: z.string().optional(),
-  DEEP_SEARCH_MAX_PER_HOUR: z.coerce.number().int().positive().default(5),
+  DEEP_SEARCH_MAX_PER_HOUR: z.coerce.number().int().positive().default(60),
   DEEP_SEARCH_ENABLE_NETWORK: z
     .enum(['true', 'false'])
     .optional()

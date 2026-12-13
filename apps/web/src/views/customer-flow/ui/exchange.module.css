@@ -248,3 +248,63 @@
   flex: 1;
   min-width: 0;
 }
+
+.layout aside .filters button.mobileToggle {
+  display: none;
+}
+@media (max-width: 740px) {
+  .layout aside .filters {
+    gap: 6px;
+    padding: 12px 14px 6px;
+    border-radius: 16px;
+  }
+  .layout aside .filters button.mobileToggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 4px;
+    background: transparent;
+    color: #292630;
+    font-size: 15px;
+    border: 0;
+  }
+  .layout aside .filters button.mobileToggle[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+  .layout aside .filters[data-open="false"] > label,
+  .layout aside .filters[data-open="false"] > button.more {
+    display: none;
+  }
+  .layout aside .filters[data-open="true"] {
+    gap: 12px;
+    padding-bottom: 16px;
+  }
+}
+
+@media (max-width: 740px) {
+  .filters[data-open="false"] > [data-extra] {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .page .tabs {
+    gap: 10px;
+    justify-content: space-between;
+  }
+  .page .tabs a {
+    font-size: 13px;
+    min-height: 44px;
+  }
+  .page .actions button,
+  .page .card .save {
+    min-height: 44px;
+  }
+  .filters select,
+  .filters input[type="number"],
+  .box textarea {
+    font-size: 16px;
+  }
+}

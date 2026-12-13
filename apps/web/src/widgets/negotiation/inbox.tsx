@@ -120,6 +120,7 @@ function Threads({ side }: { side: InboxSide }) {
   const router = useRouter();
   const params = useSearchParams();
   const [search, setSearch] = useState('');
+  const [showContacts, setShowContacts] = useState(false);
   const customer = side === 'customer';
   const backend = useCustomerConnection();
   const contractor = useContractorConnection();
@@ -244,7 +245,18 @@ function Threads({ side }: { side: InboxSide }) {
     });
   }
   return (
-    <div className={s.inbox}>
+    <div className={s.inbox} data-contacts={showContacts}>
+      <button
+        type="button"
+        className={s.conversations}
+        aria-expanded={showContacts}
+        onClick={() => setShowContacts(!showContacts)}
+      >
+        <MessageCircle size={18} />
+        {showContacts
+          ? 'Вернуться к переписке'
+          : `Все диалоги · ${new Set(rows.map((row) => row.peer)).size}`}
+      </button>
       <nav className={s.contacts} aria-label="Собеседники">
         <label className={s.search}>
           <Search size={18} />
@@ -265,6 +277,8 @@ function Threads({ side }: { side: InboxSide }) {
               href={base + query(row.peer, row.id)}
               scroll={false}
               onClick={() => {
+                setShowContacts(false);
+                setSearch('');
                 update((d) => {
                   if (customer) focusProject(d, row.id);
                   else d.orderId = rowOrderId(row);
