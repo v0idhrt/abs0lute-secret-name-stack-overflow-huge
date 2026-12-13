@@ -114,7 +114,7 @@ export function mission(
 export function anchorToken(fact: CrawlEvidenceItem, anchor: Vec2): DomToken {
   const box = { x: anchor.x - 20, y: anchor.y - 10, width: 40, height: 20 };
   return {
-    id: 'evidence:' + fact.id,
+    id: `evidence:${fact.id}`,
     blockId: fact.blockId,
     kind: 'evidence',
     evidenceIds: [fact.id],
@@ -162,7 +162,7 @@ export function assignPage(
     if (harvested.has(fact.id) || agents.some((a) => a.active?.facts.some((f) => f.id === fact.id)))
       continue;
     const match = scan.byEvidenceId.get(fact.id) ?? scan.byBlockId.get(fact.blockId);
-    const exact = match?.id === 'ev-' + fact.id || match?.blockId === fact.blockId;
+    const exact = match?.id === `ev-${fact.id}` || match?.blockId === fact.blockId;
     const owner = exact && match ? ownerOf(match, zones, fact.fieldKey) : fieldOwner(fact.fieldKey);
     let agent = find(owner);
     if (!agent) continue;

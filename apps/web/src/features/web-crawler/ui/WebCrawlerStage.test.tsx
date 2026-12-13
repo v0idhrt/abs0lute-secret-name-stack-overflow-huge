@@ -548,6 +548,10 @@ describe('route and fact collection', () => {
     expect(Number(readout?.textContent?.match(/(\d+)%/)?.[1])).toBeGreaterThanOrEqual(52);
     expect(row()).toHaveTextContent('Ответственное хранение');
     update([scanning, pageEvent, factEvent, done], true);
+    const dossier = screen.getByRole('region', { name: 'Что паук собрал о бизнесе' });
+    const dossierRows = within(dossier).getAllByRole('listitem');
+    expect(dossierRows).toHaveLength(5);
+    for (const item of dossierRows) expect(item).toBeVisible();
     expect(screen.getAllByText('Не нашли на сайте — уточним в брифе')).toHaveLength(4);
     expect(screen.getByRole('button', { name: 'Перейти к брифу' })).toBeEnabled();
   });

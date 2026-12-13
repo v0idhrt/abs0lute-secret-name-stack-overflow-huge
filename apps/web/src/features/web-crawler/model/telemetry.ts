@@ -93,7 +93,7 @@ export function buildLoupeReadout(
   if (source)
     return {
       text:
-        source === 'synth' ? 'Открытые источники' : harvested ? 'Сверено ✓' : 'Сверяю: ' + label,
+        source === 'synth' ? 'Открытые источники' : harvested ? 'Сверено ✓' : `Сверяю: ${label}`,
       percent,
       tone: harvested ? 'ok' : undefined,
     };
@@ -159,13 +159,12 @@ export function buildHudStatus({
 }) {
   const count = facts ? formatCount(facts, 'факт', 'факта', 'фактов') : '';
   if (callsign) {
-    const prefix = callsign + ' · ';
-    const suffix = count ? ' · ' + count : '';
+    const prefix = `${callsign} · `;
+    const suffix = count ? ` · ${count}` : '';
     if (phase === 'error') return 'Автосбор прервался — продолжаем по заявке';
-    if (final) return 'Готово · собрано ' + formatCount(facts, 'факт', 'факта', 'фактов');
-    if (section)
-      return '01 · ' + (arrived ? 'Раздел «' + section + '»' : 'Перехожу в «' + section + '»');
-    if (scan?.user) return prefix + 'Читаю выбранный вами фрагмент';
+    if (final) return `Готово · собрано ${formatCount(facts, 'факт', 'факта', 'фактов')}`;
+    if (section) return `01 · ${arrived ? `Раздел «${section}»` : `Перехожу в «${section}»`}`;
+    if (scan?.user) return `${prefix}Читаю выбранный вами фрагмент`;
     if (scan?.source)
       return (
         prefix +
@@ -175,15 +174,14 @@ export function buildHudStatus({
     if (scan?.field)
       return (
         prefix +
-        (scan.locked ? 'Читаю: ' + FIELD_TELEMETRY[scan.field].label : 'Иду к факту') +
+        (scan.locked ? `Читаю: ${FIELD_TELEMETRY[scan.field].label}` : 'Иду к факту') +
         suffix
       );
     if (pipeline === 'upload') return 'Загружаю заявку…';
     if (pipeline === 'session') return 'Готовлю вопросы брифа…';
-    if (waiting)
-      return slow ? 'Сайт отвечает медленно — жду' : 'Открываю ' + (host || 'сайт') + '…';
+    if (waiting) return slow ? 'Сайт отвечает медленно — жду' : `Открываю ${host || 'сайт'}…`;
     if (blocked && phase !== 'done') return 'Сайт не ответил — читаю открытую карточку';
-    if (phase === 'extracting') return prefix + 'Сверяю факты' + suffix;
+    if (phase === 'extracting') return `${prefix}Сверяю факты${suffix}`;
     if (phase !== 'done')
       return (
         prefix +

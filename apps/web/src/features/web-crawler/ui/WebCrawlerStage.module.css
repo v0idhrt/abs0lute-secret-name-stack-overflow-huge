@@ -264,9 +264,18 @@
   }
 }
 
-@container (max-width: 560px) {
-  .routeCaption {
+@container (max-width: 620px) {
+  .toolbar {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .dots,
+  .routeCaption,
+  .routeBars {
     display: none;
+  }
+  .routeStep {
+    padding: 0 8px;
   }
   .routeStepLong {
     position: absolute;
@@ -278,14 +287,8 @@
   .routeStepShort {
     display: inline;
   }
-  .stage button.habitatToggle {
-    padding: 4px 8px;
-  }
 }
 @container (max-width: 440px) {
-  .routeBars {
-    display: none;
-  }
   .route {
     padding: 0 8px;
   }
@@ -586,9 +589,14 @@
   --loupe-link-bg: rgba(40, 88, 165, 0.08);
   --loupe-link-ink: #2858a5;
   --loupe-track: #efecfa;
-  transform: translate3d(0, var(--loupe-y, 8px), 0);
+  /*
+   * Lanes keep the band clear of the camera bar + caption above and the HUD (and the
+   * fallback note) below, whatever `--loupe-y` the follow camera projects.
+   */
+  --loupe-ceiling: 60px;
+  --loupe-floor: calc(100% - 78px);
   position: absolute;
-  top: 0;
+  top: clamp(var(--loupe-ceiling), var(--loupe-y, 60px), var(--loupe-floor));
   left: 10px;
   right: 10px;
   height: 40px;
@@ -879,11 +887,12 @@
     margin: 0 0 12px;
   }
 }
-@container (max-width: 480px) {
-  .dots,
-  .routeBars {
-    display: none;
+@container (max-width: 620px) {
+  .stage button.habitatToggle {
+    padding: 4px 8px;
   }
+}
+@container (max-width: 480px) {
   .toolbar {
     gap: 4px;
     padding-inline: 6px;
@@ -933,8 +942,7 @@
   .dots,
   .routeBars,
   .routeCaption,
-  .habitatLabel,
-  .stage[data-collapsed] button.habitatToggle {
+  .habitatLabel {
     display: none;
   }
   .habitatIcon {
@@ -944,6 +952,9 @@
     width: 36px;
     min-height: 36px;
     padding: 0;
+  }
+  .stage[data-collapsed] button.habitatToggle {
+    display: none;
   }
   .status {
     margin-right: auto;
@@ -1143,12 +1154,11 @@
     padding: 0 6px;
   }
   .loupe {
+    --loupe-ceiling: 48px;
+    --loupe-floor: calc(100% - 68px);
     left: 6px;
     right: 6px;
     height: 32px;
-    /* Reserve a lane above the HUD and below the camera even during camera cuts. */
-    top: clamp(48px, var(--loupe-y, 48px), 100% - 68px);
-    transform: none;
   }
   .lens {
     font-size: 17px;
@@ -1165,6 +1175,10 @@
     font-size: 10.5px;
   }
 }
+/* Keep the loupe above the fallback note (bottom: 39px, up to 2 lines at 320px) on all stages. */
+.viewport:has(> .note) .loupe {
+  --loupe-floor: calc(100% - 114px);
+}
 .stage[data-reduced-motion="true"] .cameraBar,
 .stage[data-reduced-motion="true"] .cameraCaption {
   display: none;
@@ -1175,10 +1189,11 @@
   background: rgba(18, 18, 21, 0.86);
   color: #fcfcfc;
 }
-.cameraBar[data-dark] button {
+/* `.stage` prefix: outranks host rules such as `.panel button` regardless of CSS chunk order. */
+.stage .cameraBar[data-dark] button {
   color: #efecfa;
 }
-.cameraBar[data-dark] button[aria-checked="true"] {
+.stage .cameraBar[data-dark] button[aria-checked="true"] {
   background: #fcfcfc;
   color: #121215;
 }

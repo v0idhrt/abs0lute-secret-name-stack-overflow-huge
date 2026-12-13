@@ -1,11 +1,14 @@
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import { useScreenPath } from '@/shared/routing/navigation';
@@ -69,8 +72,8 @@ function useRailMotion() {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!from || from === active || reduced) return;
-    active.style.setProperty('--shift-x', from.offsetLeft - active.offsetLeft + 'px');
-    active.style.setProperty('--shift-y', from.offsetTop - active.offsetTop + 'px');
+    active.style.setProperty('--shift-x', `${from.offsetLeft - active.offsetLeft}px`);
+    active.style.setProperty('--shift-y', `${from.offsetTop - active.offsetTop}px`);
     active.style.setProperty('--scale-x', String(from.offsetWidth / active.offsetWidth));
     active.classList.add(s.moving);
   }, [remember]);
@@ -88,6 +91,73 @@ const isPhoneSnapshot = () =>
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia(phoneQuery).matches
     : false;
+/** Native top-layer popovers (Chromium 114+, Safari 17+, Firefox 125+). */
+const supportsPopover = () =>
+  typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
+
+/**
+ * Phone drawer state for the workspace rail. Browsers with the Popover API open the
+ * drawer in the top layer via `popovertarget`; `toggle` events keep `open` in sync.
+ * Older WebViews and test DOMs get no popover attributes (nothing would drive them) and
+ * fall back to React state rendered as `data-open`.
+ */
+function useRailDrawer(rail: RefObject<HTMLElement | null>, phone: boolean) {
+  const toggleButton = useRef<HTMLButtonElement>(null);
+  const [native] = useState(supportsPopover);
+  const [open, setOpen] = useState(false);
+  const fallbackOpen = phone && !native && open;
+
+  const close = useCallback(() => {
+    const nav = rail.current;
+    if (native && nav) {
+      try {
+        if (nav.matches(':popover-open')) nav.hidePopover();
+      } catch {
+        /* Popover was removed or is no longer a popover (desktop breakpoint). */
+      }
+    }
+    setOpen(false);
+  }, [native, rail]);
+
+  useEffect(() => {
+    if (!phone) setOpen(false);
+  }, [phone]);
+
+  useEffect(() => {
+    const nav = rail.current;
+    if (!nav || !phone || !native) return;
+    const sync = (event: Event) =>
+      setOpen((event as Event & { newState?: string }).newState === 'open');
+    nav.addEventListener('toggle', sync);
+    return () => nav.removeEventListener('toggle', sync);
+  }, [native, phone, rail]);
+
+  useEffect(() => {
+    if (!fallbackOpen) return;
+    const button = toggleButton.current;
+    rail.current?.querySelector<HTMLElement>('[data-menu-close]')?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (button?.isConnected) button.focus({ preventScroll: true });
+    };
+  }, [fallbackOpen, rail]);
+
+  return {
+    toggleButton,
+    native,
+    open: phone && open,
+    fallbackOpen,
+    close,
+    /** Native browsers toggle through `popovertarget`; the fallback flips React state. */
+    toggle: () => {
+      if (!native) setOpen((value) => !value);
+    },
+  };
+}
 
 export function Frame({
   role,
@@ -116,13 +186,7 @@ export function Frame({
   const rail = useRailMotion();
   const menuId = `workspace-menu-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const phone = useSyncExternalStore(subscribePhone, isPhoneSnapshot, () => false);
-  const closeMenu = () => {
-    try {
-      rail.current?.hidePopover?.();
-    } catch {
-      /* Environments without the Popover API keep the inline menu open. */
-    }
-  };
+  const drawer = useRailDrawer(rail, phone);
   const logo = (
     <Link className={s.logo} href={path(role === 'client' ? 'home-client' : 'home-provider')}>
       <Image src="/podelu.svg" width={178} height={58} unoptimized alt="ПоДелу" />
@@ -139,7 +203,16 @@ export function Frame({
   );
   const header = (
     <header className={s.bar}>
-      <button type="button" className={s.menu} popoverTarget={menuId} aria-label="Открыть меню">
+      <button
+        ref={drawer.toggleButton}
+        type="button"
+        className={s.menu}
+        popoverTarget={drawer.native ? menuId : undefined}
+        aria-label="Открыть меню"
+        aria-controls={menuId}
+        aria-expanded={phone ? drawer.open : undefined}
+        onClick={drawer.toggle}
+      >
         <Menu size={23} />
       </button>
       {logo}
@@ -167,28 +240,29 @@ export function Frame({
   return (
     <div className={s.shell} data-workspace data-bar-title={barTitle || undefined} data-role={role}>
       {header}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the drawer handler only dismisses the popover; links and buttons inside keep their own keyboard handlers */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the drawer handler only dismisses the drawer; links and buttons inside keep their own keyboard handlers and Escape closes it */}
       <nav
         ref={rail}
         className={s.rail}
         aria-label="Разделы продукта"
         id={menuId}
-        popover={phone ? 'auto' : undefined}
+        popover={phone && drawer.native ? 'auto' : undefined}
+        data-open={drawer.fallbackOpen ? 'true' : undefined}
         onClick={(event) => {
-          if (!phone) return;
-          if (!(event.target instanceof Element)) return;
-          if (!event.target.closest('a, button')) return;
-          try {
-            if (rail.current?.matches(':popover-open')) closeMenu();
-          } catch {
-            /* jsdom does not implement the :popover-open pseudo-class. */
-          }
+          if (!phone || !drawer.open) return;
+          const target = event.target;
+          if (!(target instanceof Element)) return;
+          if (target.closest('a, button')) return drawer.close();
+          // Clicks on the dimmed backdrop (`::backdrop` / fallback `::before`) target the nav itself.
+          if (target !== event.currentTarget) return;
+          const box = event.currentTarget.getBoundingClientRect();
+          if (event.clientX > box.right || event.clientY > box.bottom) drawer.close();
         }}
       >
         {phone && (
           <div className={s.menuHead}>
             Меню
-            <button type="button" aria-label="Закрыть меню" onClick={closeMenu}>
+            <button type="button" aria-label="Закрыть меню" data-menu-close onClick={drawer.close}>
               <X size={20} />
             </button>
           </div>

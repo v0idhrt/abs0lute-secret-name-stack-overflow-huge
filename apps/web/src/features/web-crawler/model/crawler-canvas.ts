@@ -998,9 +998,9 @@ function drawSpider(
             : 'осмотр';
     const phone = world.width < COMPACT_WIDTH;
     const label = agent.final
-      ? id + ' ✓'
+      ? `${id} ✓`
       : focused
-        ? id + ' · ' + agent.role + (phone ? '' : ' · ' + action)
+        ? `${id} · ${agent.role}${phone ? '' : ` · ${action}`}`
         : id;
     const compact = phone || (!focused && !agent.final);
     const x = spider.body.x + 14 * s,
@@ -1101,7 +1101,7 @@ export function drawOverlay(
       ctx,
       clamp(p.x - 52, 4, width - 160),
       p.y + 36,
-      a.id + ' · ' + a.role,
+      `${a.id} · ${a.role}`,
       skin.plateBg,
       skin.plateFg,
       skin.plateBorder,

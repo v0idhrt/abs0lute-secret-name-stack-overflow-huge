@@ -363,13 +363,13 @@
     backdrop-filter: blur(6px);
     border-radius: 12px;
   }
+  .source > span + span {
+    flex: none;
+  }
   .source > span:first-child {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-  .source > span + span {
-    flex: none;
   }
   .value {
     overflow-wrap: anywhere;

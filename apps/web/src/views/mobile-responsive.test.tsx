@@ -43,24 +43,93 @@ afterEach(() => {
 });
 
 describe('mobile responsive layout', () => {
-  it('renders the phone burger menu with a popover navigation drawer', () => {
+  it('opens and closes the phone navigation drawer via the React fallback when Popover API is absent', () => {
     mockViewport(390);
     renderAt('/contractor/market?demo=1');
 
-    expect(screen.getByRole('button', { name: 'Открыть меню' })).toBeInTheDocument();
+    const burger = screen.getByRole('button', { name: 'Открыть меню' });
     const rail = screen.getByRole('navigation', { name: 'Разделы продукта' });
-    expect(rail).toHaveAttribute('popover', 'auto');
-    expect(screen.getByRole('button', { name: 'Открыть меню' })).toHaveAttribute(
-      'popovertarget',
-      rail.id,
-    );
+
+    expect(rail).not.toHaveAttribute('popover');
+    expect(burger).not.toHaveAttribute('popovertarget');
+    expect(burger).toHaveAttribute('aria-controls', rail.id);
+    expect(burger).toHaveAttribute('aria-expanded', 'false');
+    expect(rail).not.toHaveAttribute('data-open');
     expect(within(rail).getByText('Меню')).toBeInTheDocument();
 
+    // Opening sets aria-expanded="true" and data-open="true".
+    fireEvent.click(burger);
+    expect(burger).toHaveAttribute('aria-expanded', 'true');
+    expect(rail).toHaveAttribute('data-open', 'true');
+
+    // Escape closes the fallback drawer and restores closed state.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(burger).toHaveAttribute('aria-expanded', 'false');
+    expect(rail).not.toHaveAttribute('data-open');
+
+    // Close button closes the fallback drawer.
+    fireEvent.click(burger);
+    expect(rail).toHaveAttribute('data-open', 'true');
     const close = within(rail).getByRole('button', { name: 'Закрыть меню' });
     expect(close).toHaveAttribute('type', 'button');
-    // Closing the drawer must not throw in environments without the Popover API.
     fireEvent.click(close);
-    expect(rail).toBeInTheDocument();
+    expect(burger).toHaveAttribute('aria-expanded', 'false');
+    expect(rail).not.toHaveAttribute('data-open');
+
+    // Clicking an in-place nav link closes the fallback drawer.
+    fireEvent.click(burger);
+    expect(rail).toHaveAttribute('data-open', 'true');
+    fireEvent.click(within(rail).getByRole('link', { name: 'Заказы' }));
+    expect(burger).toHaveAttribute('aria-expanded', 'false');
+    expect(rail).not.toHaveAttribute('data-open');
+
+    // Clicking another route link navigates and keeps the drawer closed on the new screen.
+    fireEvent.click(burger);
+    expect(rail).toHaveAttribute('data-open', 'true');
+    fireEvent.click(within(rail).getByRole('link', { name: 'Сообщения' }));
+    expect(window.location.pathname).toBe('/contractor/chat');
+    expect(screen.getByRole('button', { name: 'Открыть меню' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByRole('navigation', { name: 'Разделы продукта' })).not.toHaveAttribute(
+      'data-open',
+    );
+  });
+
+  it('uses native Popover API attributes when HTMLElement.prototype.showPopover is available', () => {
+    const proto = HTMLElement.prototype;
+    const origShow = Object.getOwnPropertyDescriptor(proto, 'showPopover');
+    const origHide = Object.getOwnPropertyDescriptor(proto, 'hidePopover');
+    Object.defineProperty(proto, 'showPopover', { value: () => {}, configurable: true });
+    Object.defineProperty(proto, 'hidePopover', { value: () => {}, configurable: true });
+
+    try {
+      mockViewport(390);
+      renderAt('/contractor/market?demo=1');
+
+      const burger = screen.getByRole('button', { name: 'Открыть меню' });
+      const rail = screen.getByRole('navigation', { name: 'Разделы продукта' });
+      expect(rail).toHaveAttribute('popover', 'auto');
+      expect(burger).toHaveAttribute('popovertarget', rail.id);
+      expect(burger).toHaveAttribute('aria-expanded', 'false');
+
+      const openEvent = new Event('toggle');
+      Object.defineProperty(openEvent, 'newState', { value: 'open' });
+      fireEvent(rail, openEvent);
+      expect(burger).toHaveAttribute('aria-expanded', 'true');
+      expect(rail).not.toHaveAttribute('data-open');
+
+      const closeEvent = new Event('toggle');
+      Object.defineProperty(closeEvent, 'newState', { value: 'closed' });
+      fireEvent(rail, closeEvent);
+      expect(burger).toHaveAttribute('aria-expanded', 'false');
+    } finally {
+      if (origShow) Object.defineProperty(proto, 'showPopover', origShow);
+      else Reflect.deleteProperty(proto, 'showPopover');
+      if (origHide) Object.defineProperty(proto, 'hidePopover', origHide);
+      else Reflect.deleteProperty(proto, 'hidePopover');
+    }
   });
 
   it('collapses the customer catalogue filters behind a Фильтры toggle', () => {

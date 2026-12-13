@@ -250,8 +250,23 @@ jobs:
             } >> .env
 
             echo "$GHCR_TOKEN" | $SUDO docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+
+            # Reclaim disk/inodes before pulling: ~25 accumulated SHA deploys previously exhausted
+            # /var/lib/containerd. Stopped containers, dangling/unused images (running ones are kept)
+            # and the builder cache are safe to drop; volumes (pg_data, redis_data, s3_data) are NEVER pruned.
+            echo "===VPS_DISK_BEFORE_PRUNE===" && df -h / && df -i /
+            $SUDO docker container prune -f || true
+            $SUDO docker image prune -af || true
+            $SUDO docker builder prune -af || true
+            echo "===VPS_DISK_AFTER_PRE_PRUNE===" && df -h / && df -i /
+
             $SUDO docker compose -f docker-compose.prod.yml pull
             $SUDO docker compose -f docker-compose.prod.yml up -d --remove-orphans
+
+            # New SHA containers now run; evict the previous SHA images left behind by the upgrade.
+            $SUDO docker container prune -f || true
+            $SUDO docker image prune -af || true
+            echo "===VPS_DISK_AFTER_DEPLOY===" && df -h / && df -i /
 
             echo "===HOST_INGRESS==="
             CADDY_CONTAINER="$($SUDO docker ps --format '{{.Names}}|{{.Image}}' | awk -F'|' '$2 ~ /caddy/ {print $1; exit}')"

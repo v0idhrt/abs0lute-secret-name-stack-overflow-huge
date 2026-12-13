@@ -313,7 +313,7 @@ function CameraBar({ tour }: { tour: ReturnType<typeof useCrawlerTour> }) {
             }
             data-live={id === focus || undefined}
             data-kind={id}
-            title={id === 'auto' ? 'Автокамера' : id + ' · ' + roleOf(id, size)}
+            title={id === 'auto' ? 'Автокамера' : `${id} · ${roleOf(id, size)}`}
             style={
               id === 'auto'
                 ? undefined

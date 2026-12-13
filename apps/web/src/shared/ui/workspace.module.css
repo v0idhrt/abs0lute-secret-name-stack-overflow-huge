@@ -568,7 +568,8 @@
   .shell .rail {
     display: none;
   }
-  .shell .rail:popover-open {
+  /* `:is()` is forgiving: WebViews without `:popover-open` still match the `data-open` fallback. */
+  .shell .rail:is(:popover-open, [data-open]) {
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -588,6 +589,17 @@
   }
   .rail::backdrop {
     background: rgb(18 16 29 / 0.38);
+  }
+  /* Fallback drawer (no Popover API): no top layer, so dim and catch outside clicks manually. */
+  .shell .rail[data-open] {
+    z-index: 1000;
+    box-shadow: 0 0 0 100vmax rgb(18 16 29 / 0.38);
+  }
+  .shell .rail[data-open]::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
   }
   .menuHead {
     display: flex;
