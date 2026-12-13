@@ -62,20 +62,24 @@ function reflectAcrossLine(point: Vec2, lineStart: Vec2, lineEnd: Vec2): Vec2 {
 }
 
 /**
- * Clean-room proportions & locomotion constants following the blueprint:
- * 2-box rectangular wireframe chassis + 8 long 4-segment (5-vertex) legs.
+ * Clean-room proportions & locomotion constants scaled ×0.76 for PoDelu's
+ * compact architectural instrument silhouette:
+ * Interlocking П (cephalothorax) + U (abdomen) 1:2-chamfered chassis + 8 4-segment legs.
  */
+export const CRAWLER_SCALE = 0.76;
+
 export const CRAWLER_CFG = {
-  ceph: { len: 22, wid: 16 },
-  abd: { len: 30, wid: 20, gap: 3 },
-  seg: [8, 34, 32, 22] as const, // coxa, femur, patella/tibia, tarsus (ΣL = 96)
-  totalReach: 96,
-  fabrikReach: 88, // L1 + L2 + L3
-  rootX: [8, 3, -2, -7] as const,
+  ceph: { len: 17, wid: 11, stroke: 2, chamfer: { along: 5, across: 2.5 } },
+  abd: { len: 23, wid: 16, stroke: 2, gap: -3, chamfer: { along: 6, across: 3 } },
+  seg: [6, 26, 24, 17] as const, // coxa, femur, patella/tibia, tarsus (ΣL = 73)
+  totalReach: 73,
+  fabrikReach: 67, // L1 + L2 + L3
+  rootX: [6, 2.5, -1.5, -5.5] as const,
   restAngDeg: [38, 78, 112, 146] as const,
   restReach: [0.8, 0.7, 0.68, 0.76] as const,
+  lineW: [2.0, 1.65, 1.35, 1.05] as const,
   beta: 0.65, // duty factor (fraction of cycle spent in stance)
-  vMax: 75, // px/s at scale = 1
+  vMax: 75, // nimble px/s at scale = 1
   fixedStep: 1 / 120,
   maxSubsteps: 4,
 } as const;
@@ -402,8 +406,8 @@ function updateDerivedChassis(spider: Spider): void {
   spider.abdHeadingNod = spider.abdHeading + 0.05 * Math.sin(l1Phase);
   const abdOffset = (CRAWLER_CFG.abd.gap + CRAWLER_CFG.abd.len * 0.5) * s;
   spider.abdCenter = subtract(spider.spine, multiply(unit(spider.abdHeadingNod), abdOffset));
-  // Optical eye sits at 70% from rear to front of cephalothorax (+0.2 * len from center)
-  spider.eye = add(spider.body, multiply(hdg, CRAWLER_CFG.ceph.len * 0.2 * s));
+  // Optical eye sits just inside the front П-crossbar (+0.26 * len from center)
+  spider.eye = add(spider.body, multiply(hdg, CRAWLER_CFG.ceph.len * 0.26 * s));
 }
 
 function solveAllLegs(spider: Spider): void {
@@ -523,7 +527,7 @@ function computeSwingTarget(
   let desired = add(restPredicted, multiply(velDir, lead));
 
   if (env?.snapToBaseline) {
-    desired = { x: desired.x, y: env.snapToBaseline(desired.y, 5 * s) };
+    desired = { x: desired.x, y: env.snapToBaseline(desired.y, 4 * s) };
   }
 
   const v0Pred = legRootWorld(predictedBody, predictedHeading, s, leg.side, leg.index);
@@ -732,7 +736,7 @@ function stepPhysicsSubstep(
     } else {
       // Idle settle: freeze phase once near rest; re-step stretched legs quickly one at a time
       const distFromRest = distance(leg.foot, rest);
-      if (distFromRest > 14 * s && plantedNow === 8) {
+      if (distFromRest > 10.5 * s && plantedNow === 8) {
         dPhi = 14;
       } else {
         dPhi = 0;
@@ -790,7 +794,7 @@ function stepPhysicsSubstep(
       const outward = rotateVec(legRestDirLocal(leg.side, leg.index), spider.heading);
       leg.foot = add(
         lerpVec(leg.swingFrom, leg.swingTo, eased),
-        multiply(outward, 5 * s * Math.sin(Math.PI * sProg)),
+        multiply(outward, 3.8 * s * Math.sin(Math.PI * sProg)),
       );
       leg.trailTimer += dt;
       if (leg.trailTimer >= TRAIL_SAMPLE_INTERVAL) {

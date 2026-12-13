@@ -301,7 +301,7 @@ export function useCrawlerTour(
     byEvidenceId: new Map(),
     baselines: [],
     docHeight: 420,
-    isLightSurface: false,
+    isLightSurface: true,
   });
   const live = useRef({ timeline, page, useIframe, darkHabitat });
   const simulation = useRef<{
@@ -868,19 +868,20 @@ export function useCrawlerTour(
       }
 
       const progress = clamp(lockTime / Math.max(0.25, readDuration), 0, 1);
-      // Position 48px band below scanned line; push below spider (or above line) if it overlaps chassis
+      band.dataset.dark = String(!scannedRef.current.isLightSurface);
+      // Position 40px band below scanned line; push below spider (or above line) if it overlaps legs/chassis
       const spiderScreenY = spiderY - camY;
-      let bandTop = token.lineBox.y + token.lineBox.height - camY + 16;
-      if (Math.abs(bandTop + 24 - spiderScreenY) < 58) {
+      let bandTop = token.lineBox.y + token.lineBox.height - camY + 14;
+      if (Math.abs(bandTop + 20 - spiderScreenY) < 58) {
         const belowSpider = spiderScreenY + 58;
-        const aboveLine = token.lineBox.y - camY - 64;
-        if (belowSpider <= height - 54) {
+        const aboveLine = token.lineBox.y - camY - 54;
+        if (belowSpider <= height - 46) {
           bandTop = belowSpider;
         } else if (aboveLine >= 8) {
           bandTop = aboveLine;
         }
       }
-      bandTop = clamp(bandTop, 8, Math.max(8, height - 54));
+      bandTop = clamp(bandTop, 8, Math.max(8, height - 46));
       band.style.transform = `translate3d(0, ${Math.round(bandTop)}px, 0)`;
 
       // Sweep horizontally across the magnified 2.3x text strip so the active <mark> glides directly across the 38% coral cursor
@@ -1120,11 +1121,11 @@ export function useCrawlerTour(
         if (hudRef.current) {
           const modeTag =
             visit && visit.lockTime > 0
-              ? `READING L${activeToken?.lineNumber ?? 1} ×2.3`
+              ? `Строка ${activeToken?.lineNumber ?? 1} · ×2.3`
               : visit
-                ? 'TRACKING'
-                : 'IDLE';
-          hudRef.current.textContent = `CRAWLER/08·4J ● ${modeTag}`;
+                ? 'Обход DOM'
+                : 'Готово';
+          hudRef.current.textContent = `PoDelu · ${modeTag}`;
         }
 
         if (context) {

@@ -338,7 +338,6 @@ export function WebCrawlerStage({
 
   return (
     <section
-      data-pd-theme="dark"
       aria-label="Веб-краулер"
       className={[styles.stage, className].filter(Boolean).join(' ')}
       data-reduced-motion={reducedMotion || skipped}
@@ -490,7 +489,7 @@ export function WebCrawlerStage({
 
         <canvas ref={tour.canvasRef} className={styles.canvas} aria-hidden="true" tabIndex={-1} />
         <div ref={tour.hudRef} className={styles.hud} aria-hidden="true">
-          CRAWLER/08·4J ● IDLE
+          PoDelu · Готово
         </div>
       </div>
 

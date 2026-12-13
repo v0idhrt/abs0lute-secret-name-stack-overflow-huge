@@ -80,50 +80,65 @@ export function tokenizeInlineText(text: string): InlineSegment[] {
   return segments.length ? segments : [{ text, kind: 'text', offset: 0 }];
 }
 
-const DARK_ENCYCLOPEDIC_CSS = `
+const PODELU_EDITORIAL_CSS = `
 html, body {
-  background: #060609 !important;
-  color: #9aa0b4 !important;
+  background: #fcfcfc !important;
+  color: #101011 !important;
   margin: 0 !important;
   padding: 0 !important;
-  font: 13px/1.62 Inter, system-ui, -apple-system, sans-serif !important;
+  font: 400 14px/1.62 "Onest Variable", "Golos Text", system-ui, -apple-system, sans-serif !important;
   scrollbar-width: none !important;
   overflow-x: hidden !important;
 }
 html::-webkit-scrollbar, body::-webkit-scrollbar { display: none !important; }
 main {
-  max-width: 780px !important;
+  max-width: 760px !important;
   margin: 0 auto !important;
-  padding: 24px 32px 64px !important;
+  padding: 24px 30px 60px !important;
 }
 h1 {
-  font: 400 24px/1.22 "Source Serif 4", Georgia, serif !important;
-  color: #e6e8f0 !important;
-  border-bottom: 1px solid #262630 !important;
-  padding-bottom: 6px !important;
+  font: 600 24px/1.18 "Onest Variable", "Golos Text", sans-serif !important;
+  letter-spacing: -0.02em !important;
+  color: #101011 !important;
+  border-bottom: 1px solid #dddde3 !important;
+  padding-bottom: 8px !important;
   margin: 0 0 12px !important;
 }
 h2, h3, h4 {
-  font: 400 18px/1.28 "Source Serif 4", Georgia, serif !important;
-  color: #d8dbe6 !important;
-  border-bottom: 1px solid #262630 !important;
-  padding-bottom: 3px !important;
-  margin: 20px 0 8px !important;
+  font: 600 17px/1.3 "Onest Variable", "Golos Text", sans-serif !important;
+  letter-spacing: -0.015em !important;
+  color: #18171c !important;
+  border-bottom: 1px solid #dddde3 !important;
+  padding-bottom: 5px !important;
+  margin: 18px 0 8px !important;
 }
-p, li, td, th { color: #9aa0b4 !important; }
+p, li, td, th { color: #2b2933 !important; }
 ul { list-style: none !important; padding-left: 0 !important; }
 li { position: relative !important; padding-left: 14px !important; margin: 4px 0 !important; }
-li::before { content: "•"; color: #4a4f63; position: absolute; left: 0; }
+li::before { content: "•"; color: #624dcc; position: absolute; left: 0; }
 a {
-  color: #6e8efb !important;
-  text-decoration: underline 1px rgba(110, 142, 251, 0.45) !important;
+  color: #4a36ac !important;
+  text-decoration: underline 1px rgba(98, 77, 204, 0.35) !important;
   text-underline-offset: 2px !important;
   cursor: crosshair !important;
 }
-a::after { content: " ↗"; font-size: 0.78em; opacity: 0.78; }
+a::after { content: " ↗"; font-size: 0.78em; opacity: 0.75; }
+blockquote {
+  border-left: 2px solid #624dcc !important;
+  background: #faf9fc !important;
+  padding: 8px 14px !important;
+  margin: 10px 0 !important;
+}
+code {
+  background: #f0edff !important;
+  color: #4a36ac !important;
+  border-radius: 6px !important;
+  padding: 0 4px !important;
+}
 table { border-collapse: collapse !important; width: 100% !important; font-size: 12px !important; }
-th, td { border: 1px solid #262630 !important; padding: 5px 8px !important; text-align: left !important; }
-th { color: #6e7390 !important; font-weight: 500 !important; }
+th, td { border: 1px solid #dddde3 !important; padding: 6px 9px !important; text-align: left !important; }
+th { background: #efecfa !important; color: #4936af !important; font-weight: 600 !important; }
+::selection { background: #d5cdfa !important; }
 `;
 
 const LIVE_MIRROR_HOST_CSS = `
@@ -151,7 +166,7 @@ export function prepareMirrorSrcDoc(page: CrawlPreviewPage, darkHabitat: boolean
 
   const isSynthesized = page.renderMode === 'synthesized_dom' || page.renderMode === 'brief_dom';
   const injectedCss = isSynthesized
-    ? DARK_ENCYCLOPEDIC_CSS
+    ? PODELU_EDITORIAL_CSS
     : `${LIVE_MIRROR_HOST_CSS}${darkHabitat ? LIVE_MIRROR_DARK_FILTER_CSS : ''}`;
 
   const styleTag = `<style data-crawler-host>${injectedCss}</style>`;
@@ -169,8 +184,9 @@ function detectLightSurface(
   darkHabitat: boolean,
   renderMode?: CrawlPreviewPage['renderMode'],
 ): boolean {
-  if (darkHabitat || renderMode === 'synthesized_dom' || renderMode === 'brief_dom') {
-    return false;
+  if (darkHabitat) return false;
+  if (renderMode === 'synthesized_dom' || renderMode === 'brief_dom') {
+    return true;
   }
   const win = doc.defaultView;
   if (!win || !doc.body) return true;
@@ -184,7 +200,7 @@ function detectLightSurface(
     return (Number(m[1]) * 0.299 + Number(m[2]) * 0.587 + Number(m[3]) * 0.114) / 255;
   };
   const lum = parseBg(doc.body) ?? parseBg(doc.documentElement) ?? 1;
-  return lum > 0.45;
+  return lum > 0.4;
 }
 
 function measureTextRange(
@@ -672,6 +688,6 @@ export function scanFallbackArticle(
     byEvidenceId,
     baselines: buildBaselines(tokens),
     docHeight: Math.max(scroller.scrollHeight, scroller.clientHeight, 360),
-    isLightSurface: false,
+    isLightSurface: true,
   };
 }

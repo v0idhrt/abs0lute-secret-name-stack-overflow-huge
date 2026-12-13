@@ -26,7 +26,7 @@ describe('crawler spider v2 (FABRIK + Tegotae/CPG)', () => {
   it('Invariant 1 (FABRIK): 1000 random targets with D <= 0.98R preserve segment lengths, tip accuracy, and bend side', () => {
     const rng = mulberry32(4207);
     const v0 = { x: 100, y: 120 };
-    const v1 = { x: 108, y: 120 };
+    const v1 = { x: 100 + CRAWLER_CFG.seg[0], y: 120 };
     const seg = CRAWLER_CFG.seg;
     const r3 = CRAWLER_CFG.fabrikReach;
 
