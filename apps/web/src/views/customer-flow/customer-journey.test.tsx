@@ -296,7 +296,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       () => {
         expect(window.location.pathname).toBe('/customer/brief');
       },
-      { timeout: 5000 },
+      { timeout: 10_000 },
     );
 
     expect(
@@ -315,7 +315,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
           call.status === 201,
       ),
     ).toBe(true);
-  });
+  }, 15_000);
 
   it('does not abort SSE stream under React StrictMode when website and business are empty', async () => {
     renderApp('/customer', { strict: true });

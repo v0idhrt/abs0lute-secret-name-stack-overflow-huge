@@ -229,6 +229,7 @@ function computeStandOff(
 export interface UseCrawlerTourOptions {
   events: readonly CrawlStreamEvent[];
   brief?: CrawlBrief;
+  keepPatrolling?: boolean;
   onRequestUrl?: (url: string) => Promise<CrawlMirrorResponse | undefined> | undefined;
 }
 
@@ -239,7 +240,7 @@ export function useCrawlerTour(
   const opts: UseCrawlerTourOptions = Array.isArray(eventsOrOptions)
     ? { events: eventsOrOptions, brief: legacyBrief }
     : (eventsOrOptions as UseCrawlerTourOptions);
-  const { events, brief, onRequestUrl } = opts;
+  const { events, brief, keepPatrolling = false, onRequestUrl } = opts;
 
   const initial = useMemo(() => makeInitialPage(brief), [brief]);
   const [extraPages, setExtraPages] = useState<CrawlPreviewPage[]>([]);
@@ -782,7 +783,7 @@ export function useCrawlerTour(
             facts: pendingFacts,
             time: 0,
             lockTime: 0,
-            readDuration: data.phase === 'done' ? 0.58 : 0.95,
+            readDuration: data.phase === 'done' ? 0.78 : 1.15,
           };
         }
       }
@@ -803,17 +804,18 @@ export function useCrawlerTour(
       const blockPath =
         pageKey === INITIAL_PAGE && editorialBlocks.length ? editorialBlocks : fallbackBlocks;
 
-      const allowStop = !overridePageKey && data.phase === 'done';
+      const allowStop = !overridePageKey && !keepPatrolling && data.phase === 'done';
       if (
         allowStop &&
         (data.targets.length > 0 ||
-          sim.patrolsComplete >= Math.min(2, Math.max(domTokens.length, blockPath.length)))
+          sim.patrolsComplete >= Math.min(3, Math.max(domTokens.length, blockPath.length)))
       ) {
         return;
       }
 
-      if (pageKey === activeKey && domTokens.length > 0) {
-        const pick = domTokens[sim.patrolIndex % domTokens.length];
+      const patrolTokens = domTokens.length > 0 ? domTokens : scannedRef.current.tokens;
+      if (pageKey === activeKey && patrolTokens.length > 0) {
+        const pick = patrolTokens[sim.patrolIndex % patrolTokens.length];
         sim.patrolIndex++;
         return {
           selection: { pageKey, blockId: pick?.blockId, tokenId: pick?.id },
@@ -821,11 +823,13 @@ export function useCrawlerTour(
           facts: [],
           time: 0,
           lockTime: 0,
-          readDuration: overridePageKey ? 1.15 : 0.55,
+          readDuration: overridePageKey || keepPatrolling ? 1.15 : 0.75,
         };
       }
 
-      const pickBlock = blockPath[sim.patrolIndex % Math.max(blockPath.length, 1)];
+      const fallbackPool =
+        blockPath.length > 0 ? blockPath : (data.pages.get(pageKey) ?? data.latest).blocks;
+      const pickBlock = fallbackPool[sim.patrolIndex % Math.max(fallbackPool.length, 1)];
       sim.patrolIndex++;
       return {
         selection: { pageKey, blockId: pickBlock?.id },
@@ -833,7 +837,7 @@ export function useCrawlerTour(
         facts: [],
         time: 0,
         lockTime: 0,
-        readDuration: 0.45,
+        readDuration: keepPatrolling ? 1.05 : 0.65,
       };
     }
 
@@ -989,7 +993,7 @@ export function useCrawlerTour(
           return best;
         };
 
-        const speedMultiplier = data.phase === 'done' && !overridePageKey ? 1.55 : 1.0;
+        const speedMultiplier = data.phase === 'done' && !overridePageKey ? 1.2 : 1.0;
         updateSpider(spider, target, visit ? dt : 0, {
           anchor,
           snapToBaseline,
@@ -1086,6 +1090,14 @@ export function useCrawlerTour(
         }
 
         if (!sim.visit) {
+          if (
+            keepPatrolling &&
+            data.phase === 'done' &&
+            !data.targets.some(({ facts }) => facts.some(({ id }) => !sim.visited.has(id))) &&
+            (data.targets.length > 0 || sim.patrolsComplete >= 2)
+          ) {
+            setComplete(true);
+          }
           sim.visit = nextVisit(data, activeKey, spider.body);
           if (sim.visit) setSelection(sim.visit.selection);
         }
@@ -1243,7 +1255,16 @@ export function useCrawlerTour(
       content?.removeEventListener('click', onFallbackContentClick);
       scroller?.removeEventListener('scroll', measure);
     };
-  }, [page, instant, useIframe, darkHabitat, iframeTick, overridePageKey, commandInspectToken]);
+  }, [
+    page,
+    instant,
+    useIframe,
+    darkHabitat,
+    iframeTick,
+    overridePageKey,
+    keepPatrolling,
+    commandInspectToken,
+  ]);
 
   const effectivePhase = mirrorLoading
     ? 'scanning'

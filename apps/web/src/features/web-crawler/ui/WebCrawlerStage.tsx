@@ -15,7 +15,9 @@ export interface WebCrawlerStageProps {
   events: readonly CrawlStreamEvent[];
   brief?: CrawlBrief;
   website?: string;
+  keepPatrolling?: boolean;
   onSkip?: () => void;
+  onInteract?: () => void;
   onRequestUrl?: (url: string) => Promise<CrawlMirrorResponse | undefined> | undefined;
   className?: string;
 }
@@ -266,11 +268,13 @@ export function WebCrawlerStage({
   events,
   brief,
   website,
+  keepPatrolling,
   onSkip,
+  onInteract,
   onRequestUrl,
   className,
 }: WebCrawlerStageProps) {
-  const tour = useCrawlerTour({ events, brief, onRequestUrl });
+  const tour = useCrawlerTour({ events, brief, keepPatrolling, onRequestUrl });
   const { page, skipped, reducedMotion } = tour;
   const [outgoing, setOutgoing] = useState<{ page: CrawlPreviewPage; scroll: number }>();
   const previous = useRef(page);
@@ -355,6 +359,7 @@ export function WebCrawlerStage({
           onSubmit={(event) => {
             event.preventDefault();
             setIsEditingAddress(false);
+            onInteract?.();
             void tour.navigateToUrl(addressValue);
           }}
         >
@@ -367,7 +372,10 @@ export function WebCrawlerStage({
             placeholder="Введите сайт, например habr.com"
             spellCheck={false}
             autoComplete="off"
-            onFocus={() => setIsEditingAddress(true)}
+            onFocus={() => {
+              setIsEditingAddress(true);
+              onInteract?.();
+            }}
             onBlur={() => setIsEditingAddress(false)}
             onChange={(event) => setAddressValue(event.target.value)}
           />
@@ -409,7 +417,7 @@ export function WebCrawlerStage({
         )}
       </div>
 
-      <div ref={tour.stageRef} className={styles.viewport}>
+      <div ref={tour.stageRef} className={styles.viewport} onPointerDown={() => onInteract?.()}>
         {tour.useIframe ? (
           <iframe
             ref={tour.iframeRef}

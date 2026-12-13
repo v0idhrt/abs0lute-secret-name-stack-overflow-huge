@@ -148,6 +148,10 @@ export function CompanyContext() {
   );
 }
 
+const SHOWCASE_MIN_TOTAL_MS = 9500;
+const SHOWCASE_POST_DONE_MS = 6500;
+const VIEWER_SHOWCASE_STEP_MS = 2100;
+
 export function Analysis() {
   const { value, save, mode, update, customerHydrating } = useContextData();
   const attachment = value('attachment');
@@ -159,6 +163,8 @@ export function Analysis() {
   const [crawlEvents, setCrawlEvents] = useState<CrawlStreamEvent[]>([]);
   const [analysisDone, setAnalysisDone] = useState(false);
   const [skipped, setSkipped] = useState(false);
+  const [interactiveHold, setInteractiveHold] = useState(false);
+  const startedAt = useRef(Date.now());
   const operation = useRef<Promise<void> | null>(null);
   const abortController = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -298,11 +304,14 @@ export function Analysis() {
       router.replace(next);
       return;
     }
+    if (interactiveHold) return;
+    const elapsed = Date.now() - startedAt.current;
+    const showcaseDelay = Math.max(SHOWCASE_POST_DONE_MS, SHOWCASE_MIN_TOTAL_MS - elapsed);
     const timer = setTimeout(() => {
       router.replace(next);
-    }, 1400);
+    }, showcaseDelay);
     return () => clearTimeout(timer);
-  }, [analysisDone, mode, next, router, skipped]);
+  }, [analysisDone, interactiveHold, mode, next, router, skipped]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -333,7 +342,7 @@ export function Analysis() {
       if (!active) return;
       if (step === stages.length - 1) router.replace(next);
       else setStep(step + 1);
-    }, 850);
+    }, VIEWER_SHOWCASE_STEP_MS);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -343,9 +352,11 @@ export function Analysis() {
     abortController.current?.abort();
     abortController.current = null;
     operation.current = null;
+    startedAt.current = Date.now();
     setCrawlEvents([]);
     setAnalysisDone(false);
     setSkipped(false);
+    setInteractiveHold(false);
     setFileError(false);
     setError('');
   }
@@ -363,6 +374,8 @@ export function Analysis() {
           events={crawlEvents}
           website={websiteText || undefined}
           brief={brief}
+          keepPatrolling
+          onInteract={() => setInteractiveHold(true)}
           onSkip={() => {
             setSkipped(true);
             if (analysisDone) router.replace(next);

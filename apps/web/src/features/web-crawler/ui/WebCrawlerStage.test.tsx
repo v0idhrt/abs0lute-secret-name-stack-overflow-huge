@@ -284,4 +284,47 @@ describe('WebCrawlerStage v2', () => {
     expect(screen.getByText('Готово')).toBeInTheDocument();
     expect(screen.getByText('✓')).toBeInTheDocument();
   });
+
+  it('continues patrolling live DOM blocks when keepPatrolling is enabled and notifies onInteract', () => {
+    motion(false);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(520);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(260);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(430);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(28, 84, 420, 38),
+    );
+    const frames = new Map<number, FrameRequestCallback>();
+    let serial = 0;
+    let now = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++serial, callback);
+      return serial;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+
+    const onInteract = vi.fn();
+    render(
+      <WebCrawlerStage
+        events={[pageEvent, factEvent, { type: 'done' }]}
+        keepPatrolling
+        onInteract={onInteract}
+      />,
+    );
+
+    for (let i = 0; i < 220; i++) {
+      act(() => {
+        const waiting = [...frames.values()];
+        frames.clear();
+        now += 16;
+        for (const frame of waiting) frame(now);
+      });
+    }
+
+    expect(screen.getByText('✓')).toBeInTheDocument();
+    expect(screen.getByText('Готово')).toBeInTheDocument();
+    expect(frames.size).toBeGreaterThan(0);
+
+    fireEvent.focus(screen.getByRole('textbox', { name: 'Адрес сайта' }));
+    expect(onInteract).toHaveBeenCalled();
+  });
 });
