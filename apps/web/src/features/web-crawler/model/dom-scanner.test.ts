@@ -120,7 +120,53 @@ describe('virtual desktop mirror scale', () => {
   });
 });
 
+it('targets the visible link instead of an off-canvas menu duplicate', () => {
+  const doc = mirror();
+  const link = doc.querySelector('a');
+  if (!link) throw new Error('Нет ссылки');
+  const offscreen = link.cloneNode(true) as HTMLAnchorElement;
+  link.before(offscreen);
+  Object.defineProperty(offscreen, 'getBoundingClientRect', {
+    value: () => new DOMRect(-800, 0, 120, 20),
+  });
+  expect(
+    findLinkTarget(doc.body, page.url, new URL('/about', page.url).href, { x: 0, y: 0 })?.element,
+  ).toBe(link);
+});
+
+it('reads a formatted phone number in the matching visible text range', () => {
+  const doc = mirror();
+  const p = doc.querySelector('p');
+  if (!p) throw new Error('Нет контактов');
+  p.textContent = 'Телефон +7 (4912) 522-922';
+  const item: CrawlEvidenceItem = {
+    id: 'tel',
+    fieldKey: 'contacts',
+    label: 'Телефон',
+    value: '84912522922',
+    blockId: 'details',
+    pagePath: '/',
+    confidence: 0.9,
+  };
+  const token = matchEvidenceRanges(doc, [item], { strict: false }).get(item.id);
+  expect(token?.text).toBe('+7 (4912) 522-922');
+  expect(token?.element).toBe(p);
+  expect(matchEvidenceRanges(doc, [item]).size).toBe(0);
+});
+
 describe('mirror host stylesheet', () => {
+  it('reveals Tilda records hidden by the script-driven block 360 fade-in', () => {
+    const html =
+      '<body class="t-body"><div id="allrecords" class="t-records"><style>.t-records{opacity:0;}</style>Контакты</div></body>';
+    const doc = new DOMParser().parseFromString(
+      prepareMirrorSrcDoc({ ...page, sanitizedHtml: html }, false),
+      'text/html',
+    );
+    expect(doc.querySelector('[data-crawler-host]')?.textContent).toMatch(
+      /\.t-body \.t-records\s*\{\s*opacity: 1 !important/,
+    );
+    expect(doc.querySelector('#allrecords')).toHaveTextContent('Контакты');
+  });
   it('shows fallback text while downloading fonts and defers distant images', () => {
     const html =
       '<style>@font-face{font-family:Onest;src:url(a.woff);font-display:block}</style>' +

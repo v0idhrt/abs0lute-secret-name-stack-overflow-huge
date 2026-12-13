@@ -594,6 +594,10 @@ describe('route and fact collection', () => {
     ]);
     expect(mirrorFrame().srcdoc).toContain('Компания Север');
     motion.until(() => phase() === 'approach');
+    const previousFrame = mirrorFrame();
+    const incoming = container.querySelector('iframe[data-pending]');
+    expect(incoming).toHaveAttribute('inert');
+    expect(previousFrame).not.toHaveAttribute('data-pending');
     motion.until(() => phase() === 'grip');
     expect(link(doc, 'Услуги')).toHaveClass('crawl-spider-link-arm');
     motion.until(() => phase() === 'press');
@@ -602,7 +606,19 @@ describe('route and fact collection', () => {
     expect(route()).toHaveTextContent('/services');
     expect(screen.getByText('Раздел 2 из 3')).toBeInTheDocument();
     motion.until(() => phase() === 'swap' && mirrorFrame().srcdoc.includes('Раздел услуг'));
+    expect(mirrorFrame()).toBe(incoming);
+    expect(previousFrame).toBeInTheDocument();
+    expect(previousFrame.contentDocument).toBe(doc);
+    expect(previousFrame).not.toHaveAttribute('data-pending');
+    expect(previousFrame).toHaveAttribute('inert');
+    expect(container.querySelector('[data-state="switching"]')).toBeInTheDocument();
+    motion.advance(10);
+    expect(previousFrame).toBeInTheDocument();
     doc = loadMirror();
+    expect(previousFrame).not.toBeInTheDocument();
+    expect(mirrorFrame()).toBe(incoming);
+    expect(mirrorFrame()).not.toHaveAttribute('data-pending');
+    expect(mirrorFrame()).not.toHaveAttribute('inert');
     expect(doc.body).toHaveTextContent('Раздел услуг');
     expect(phase()).toBe('arrive');
     motion.until(() => mirrorFrame().srcdoc.includes('История Север'), 480);
@@ -645,6 +661,7 @@ describe('route and fact collection', () => {
     expect(screen.getByText('Этот раздел вне быстрого обхода')).toBeInTheDocument();
     expect(mirrorFrame().srcdoc).toBe(original);
     fireEvent.click(link(doc, 'О компании'));
+    expect(screen.getByText('Перейду по ссылке после чтения')).toBeVisible();
     motion.until(() => mirrorFrame().srcdoc.includes('История Север'));
     loadMirror();
     expect(route()).toHaveTextContent('/about');
@@ -713,6 +730,24 @@ describe('route and fact collection', () => {
       within(dossier).queryByText('Поставляем оборудование по всей России.'),
     ).not.toBeInTheDocument();
     expect(paragraph).not.toHaveClass('crawl-spider-pinned');
+  });
+
+  it('lets a spider read and pin a Tilda Zero Block text element', () => {
+    const motion = motionFrames();
+    stageWithDossier([mainPageEvent, done]);
+    const doc = loadMirror();
+    const atom = doc.createElement('div');
+    atom.className = 'tn-atom';
+    atom.setAttribute('field', 'tn_text_123');
+    atom.textContent = 'Свяжитесь с нами удобным способом.';
+    doc.body.appendChild(atom);
+    fireEvent.click(atom);
+    motion.until(() => atom.classList.contains('crawl-spider-pinned'));
+    expect(
+      within(screen.getByRole('region', { name: 'Что паук собрал о бизнесе' })).getByText(
+        'Свяжитесь с нами удобным способом.',
+      ),
+    ).toBeVisible();
   });
 
   it('uses immediate reduced-motion hops and deduplicates and caps pinned text', () => {

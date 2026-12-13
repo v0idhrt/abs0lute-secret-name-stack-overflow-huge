@@ -145,6 +145,8 @@ th { background: #efecfa !important; color: #4936af !important; font-weight: 600
 `;
 
 const LIVE_MIRROR_HOST_CSS = `
+/* Tilda block 360 waits for a script to reveal the page. Mirrors never run scripts. */
+.t-body .t-records { opacity: 1 !important; visibility: visible !important; transition: none !important; }
 html, body {
   scrollbar-width: none !important;
   overflow-x: hidden !important;
@@ -265,6 +267,20 @@ export function revealMirrorContent(doc: Document) {
   }
 }
 
+function isRendered(element: Element) {
+  if (element.checkVisibility) {
+    return element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  }
+  const win = element.ownerDocument.defaultView;
+  if (!win) return true;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const style = win.getComputedStyle(node);
+    if (style.opacity === '0' || style.visibility === 'hidden' || style.display === 'none')
+      return false;
+  }
+  return true;
+}
+
 // Check the visible portion, not just the existence of markup. The rest of the
 // document can load in parallel without blocking this shot.
 export function mirrorHasContent(doc: Document) {
@@ -283,6 +299,7 @@ export function mirrorHasContent(doc: Document) {
     const expectedHeight = bounds.height || Number(art?.dataset.fieldHeightValue) || image.height;
     const visible = area({ x: bounds.x, y: bounds.y, width: bounds.width, height: expectedHeight });
     if (visible < width * height * 0.035) continue;
+    if (!isRendered(image)) continue;
     const style = win.getComputedStyle(image);
     if (style.visibility === 'hidden' || (style.opacity && Number(style.opacity) < 0.15)) continue;
     if (!image.complete && image.loading === 'lazy') image.loading = 'eager';
@@ -295,8 +312,7 @@ export function mirrorHasContent(doc: Document) {
     if (!el || node.data.trim().length < 3) continue;
     const box = measureTextRange(doc, node, 0, node.length, 0, 0) ?? el.getBoundingClientRect();
     if (!area(box)) continue;
-    if (el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)
-      continue;
+    if (!isRendered(el)) continue;
     return true;
   }
   return false;
@@ -385,6 +401,18 @@ function measureElementBox(el: Element, offsetX: number, offsetY: number, scale 
   return rectToBox(rect, scale, offsetX, offsetY);
 }
 
+// The camera can scroll vertically only. Ignore hidden copies in drawers and
+// responsive layouts, even when they have nonzero DOM rectangles.
+function reachable(element: Element, box: Box, scale: number) {
+  const width = element.ownerDocument.documentElement.clientWidth;
+  return (
+    box.x + box.width > 0 &&
+    box.y + box.height > 0 &&
+    (!width || box.x < width * scale) &&
+    isRendered(element)
+  );
+}
+
 export function findLinkTarget(
   content: Element | undefined,
   pageUrl: string,
@@ -403,7 +431,7 @@ export function findLinkTarget(
       const resolved = href && !href.startsWith('#') && resolveLink(href, pageUrl);
       if (!resolved || linkKey(resolved) !== expected) return [];
       const box = measureElementBox(element, offset.x, offset.y, scale);
-      return box ? [{ box, element }] : [];
+      return box && reachable(element, box, scale) ? [{ box, element }] : [];
     })
     .sort((a, b) => a.box.y - b.box.y)[0];
 }
@@ -611,6 +639,7 @@ export function matchEvidenceRanges(
     const needle = fact.value.trim();
     if (!needle) continue;
     const lowerNeedle = needle.toLowerCase();
+    const phone = !strict && /^(?:\+7|8)\d{10}$/.test(needle) ? needle.slice(-10) : undefined;
     const shortNeedle = lowerNeedle.length > 36 ? lowerNeedle.slice(0, 36).trim() : lowerNeedle;
     let matchedToken: DomToken | undefined;
 
@@ -619,6 +648,15 @@ export function matchEvidenceRanges(
       const lower = content.toLowerCase();
       let idx = lower.indexOf(lowerNeedle);
       let matchLen = needle.length;
+      if (idx < 0 && phone) {
+        const match = Array.from(
+          content.matchAll(/(?<!\d)(?:\+7|8)(?:[\s()–-]*\d){10}(?!\d)/g),
+        ).find(([value]) => value.replace(/\D/g, '').slice(-10) === phone);
+        if (match) {
+          idx = match.index;
+          matchLen = match[0].length;
+        }
+      }
       if (!strict && idx < 0 && shortNeedle.length >= 4) {
         idx = lower.indexOf(shortNeedle);
         matchLen = shortNeedle.length;
@@ -629,7 +667,7 @@ export function matchEvidenceRanges(
       const wordBox =
         measureTextRange(doc, textNode, idx, idx + matchLen, offsetX, offsetY, scale) ??
         (!strict && parent ? measureElementBox(parent, offsetX, offsetY, scale) : null);
-      if (!wordBox) continue;
+      if (!wordBox || (parent && !reachable(parent, wordBox, scale))) continue;
 
       const parentBox = parent ? measureElementBox(parent, offsetX, offsetY, scale) : null;
       const lineBox: Box = {
@@ -712,7 +750,9 @@ export function scanIframeDocument(
 
   // 2. Scan real DOM elements: links, headings, paragraphs, list items, table cells
   const elements = Array.from(
-    body.querySelectorAll('a[href], a[data-crawl-href], h1, h2, h3, h4, li, p, td, th'),
+    body.querySelectorAll(
+      'a[href], a[data-crawl-href], h1, h2, h3, h4, li, p, td, th, .tn-atom[field^="tn_text_"]',
+    ),
   ).slice(0, 180);
 
   for (const el of elements) {
@@ -722,7 +762,7 @@ export function scanIframeDocument(
     if (rawText.length < 2) continue;
 
     const elBox = measureElementBox(el, offsetX, offsetY, scale);
-    if (!elBox || elBox.y > docHeight + 80) continue;
+    if (!elBox || elBox.y > docHeight + 80 || !reachable(el, elBox, scale)) continue;
 
     if (tag === 'a') {
       const rawHref = readAnchorHref(el);

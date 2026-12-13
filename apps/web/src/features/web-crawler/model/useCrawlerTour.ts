@@ -196,7 +196,6 @@ interface HopView {
   to: string;
   label: string;
   path: string;
-  veil?: 'in' | 'out';
   caption?: string;
 }
 interface Hop extends HopView {
@@ -346,10 +345,28 @@ export function useCrawlerTour({
         : timeline.pageOrder[0]) ?? INITIAL_PAGE;
   const page = timeline.pages.get(pageKey) ?? timeline.brief;
   const useIframe = Boolean(page.sanitizedHtml) && page !== textPage;
-  const preparedSrcDoc = useMemo(
-    () => (page.sanitizedHtml ? prepareMirrorSrcDoc(page, darkHabitat) : ''),
-    [page, darkHabitat],
-  );
+  // Start loading the next section while the leader approaches its link.
+  // Preserve its DOM and render the same srcdoc when the camera switches over.
+  const prepareFrame = useMemo(() => {
+    const cache = new WeakMap<CrawlPreviewPage, { key: string; html: string }>();
+    return (target?: CrawlPreviewPage) => {
+      if (!target?.sanitizedHtml) return;
+      const existing = cache.get(target);
+      if (existing) return existing;
+      const frame = {
+        key: `${getPageKey(target)}:${darkHabitat}`,
+        html: prepareMirrorSrcDoc(target, darkHabitat),
+      };
+      cache.set(target, frame);
+      return frame;
+    };
+  }, [darkHabitat]);
+  const mirror = useIframe ? prepareFrame(page) : undefined;
+  const nextMirror =
+    hopView && hopView.to !== pageKey && !instant
+      ? prepareFrame(timeline.pages.get(hopView.to))
+      : undefined;
+  const preparedSrcDoc = mirror?.html ?? '';
   // A URL is not an invitation to scan the local brief while the server opens the site.
   const waitingForSite = Boolean(
     website?.trim() && page.protocol === 'brief' && !timeline.fallback,
@@ -779,12 +796,11 @@ export function useCrawlerTour({
       hideLoupe();
     }
 
-    function setHopPhase(hop: Hop, phase: HopPhase, veil?: HopView['veil']) {
+    function setHopPhase(hop: Hop, phase: HopPhase) {
       if (phase === 'press') cam.vZoom += CAMERA.pressKick * CAMERA.omegaZoom * 2;
       hop.phase = phase;
       hop.time = 0;
-      hop.veil = veil;
-      setHopView({ phase, to: hop.to, label: hop.label, path: hop.path, veil });
+      setHopView({ phase, to: hop.to, label: hop.label, path: hop.path });
     }
 
     function clearHop() {
@@ -860,7 +876,7 @@ export function useCrawlerTour({
         hop.arriveHeading = spider.heading;
       }
       recordSection(hop.to, hop.label);
-      setHopPhase(hop, 'arrive', 'out');
+      setHopPhase(hop, 'arrive');
     }
 
     function advanceHop(hop: Hop, dt: number, now: number) {
@@ -901,7 +917,7 @@ export function useCrawlerTour({
           }
           break;
         case 'commit':
-          if (hop.time >= 0.1) setHopPhase(hop, 'swap', 'in');
+          if (hop.time >= 0.1) setHopPhase(hop, 'swap');
           break;
         case 'swap':
           if (hop.swapStarted === undefined && hop.time >= 0.14) {
@@ -955,7 +971,10 @@ export function useCrawlerTour({
       if (!target) return;
       const anchor = target.closest(ANCHOR_SELECTOR);
       const element =
-        anchor ?? target.closest('p, li, h1, h2, h3, h4, td, th, [data-crawl-id], span');
+        anchor ??
+        target.closest(
+          'p, li, h1, h2, h3, h4, td, th, [data-crawl-id], span, .tn-atom[field^="tn_text_"]',
+        );
       if (!element) return;
       event.preventDefault();
       if (skipped) return;
@@ -986,6 +1005,7 @@ export function useCrawlerTour({
             if (instant) beginHop(key, element);
             else {
               sim.command = { kind: 'hop', key, element, waited: 0 };
+              setNotice({ text: 'Перейду по ссылке после чтения', tone: 'hint', ms: 1800 });
               resume();
             }
             return;
@@ -1532,7 +1552,8 @@ export function useCrawlerTour({
       draw();
       // SSE can finish several sections ahead of the camera. Keep the dossier
       // collecting until the last reading and workspace verification finish.
-      const checkedPages = !sim.hop && !next && !pending(key) && sim.pageAge >= dwell;
+      const checkedPages =
+        !sim.command && !sim.hop && !next && !pending(key) && sim.pageAge >= dwell;
       const checking = checkedPages && (current.phase === 'extracting' || current.phase === 'done');
       if (checking !== wasVerifying) {
         wasVerifying = checking;
@@ -1788,10 +1809,10 @@ export function useCrawlerTour({
     loupeMetaRef,
     page,
     useIframe,
-    preparedSrcDoc,
+    mirror,
+    nextMirror,
     waitingForSite,
     pageReady,
-    mirrorKey: `${pageKey}:${darkHabitat}`,
     onIframeLoad: openMirror,
     activeBlockId: quickFact?.blockId ?? activeBlock?.id,
     verified: Boolean(quickFact || activeBlock?.verified),

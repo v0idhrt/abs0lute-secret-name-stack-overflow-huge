@@ -459,6 +459,26 @@ export function WebCrawlerStage({
     }
   }, [page, reducedMotion, skipped, tour.hop, website]);
 
+  // Keep the outgoing document mounted (including its exact scroll offset)
+  // until the incoming mirror passes its content check or falls back to text.
+  const [displayed, setDisplayed] = useState<{
+    page: CrawlPreviewPage;
+    mirror: typeof tour.mirror;
+  }>();
+  useLayoutEffect(() => {
+    if (tour.waitingForSite) setDisplayed(undefined);
+    else if (tour.pageReady) setDisplayed({ page, mirror: tour.mirror });
+  }, [page, tour.mirror, tour.pageReady, tour.waitingForSite]);
+  const held =
+    !tour.pageReady &&
+    !tour.waitingForSite &&
+    displayed?.page !== page &&
+    displayed?.page.protocol !== 'brief'
+      ? displayed
+      : undefined;
+  const article =
+    held && !held.mirror ? held.page : !tour.useIframe && !tour.waitingForSite ? page : undefined;
+  const frames = [held?.mirror, tour.mirror, tour.nextMirror];
   const opening = !tour.pageReady && tour.phase === 'connecting';
   const note =
     fallback === 'blocked'
@@ -595,34 +615,44 @@ export function WebCrawlerStage({
         onPointerDown={onInteract}
       >
         <div ref={tour.rigRef} className={styles.cameraRig} data-squad-size={tour.camera.size}>
-          {tour.waitingForSite ? null : tour.useIframe ? (
-            <iframe
-              key={tour.mirrorKey}
-              ref={tour.iframeRef}
-              sandbox="allow-same-origin"
-              srcDoc={tour.preparedSrcDoc}
-              title="Снимок сайта"
-              className={styles.mirrorFrame}
-              onLoad={tour.onIframeLoad}
-            />
-          ) : (
+          {frames.map((frame) => {
+            if (!frame) return null;
+            const active = frame === tour.mirror;
+            const visible = frame === held?.mirror || (active && tour.pageReady);
+            return (
+              <iframe
+                key={frame.key}
+                ref={active ? tour.iframeRef : undefined}
+                sandbox="allow-same-origin"
+                srcDoc={frame.html}
+                title={active ? 'Снимок сайта' : 'Страница раздела'}
+                inert={!active || !visible}
+                aria-hidden={!active || !visible}
+                data-pending={!visible || undefined}
+                className={styles.mirrorFrame}
+                onLoad={active ? tour.onIframeLoad : undefined}
+              />
+            );
+          })}
+          {article && (
             <section
-              ref={tour.scrollerRef}
+              ref={held ? undefined : tour.scrollerRef}
+              inert={!!held}
               className={styles.scroller}
               // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need access to the scrollable preview.
               tabIndex={0}
-              aria-label={page.protocol === 'brief' ? 'Обзор заявки' : 'Фрагмент сайта'}
+              aria-label={article.protocol === 'brief' ? 'Обзор заявки' : 'Фрагмент сайта'}
               onScroll={(event) => {
                 lastScroll.current = event.currentTarget.scrollTop;
               }}
             >
               <article
-                ref={tour.contentRef}
+                ref={held ? undefined : tour.contentRef}
                 className={styles.doc}
-                data-brief={page.protocol === 'brief'}
+                data-brief={article.protocol === 'brief'}
               >
                 <EncyclopedicContent
-                  page={page}
+                  page={article}
                   activeBlockId={tour.activeBlockId}
                   verified={tour.verified}
                 />
@@ -647,7 +677,7 @@ export function WebCrawlerStage({
           )}
 
           <canvas
-            hidden={!tour.pageReady}
+            hidden={!tour.pageReady && !held}
             ref={tour.canvasRef}
             className={styles.canvas}
             aria-hidden="true"
@@ -656,10 +686,10 @@ export function WebCrawlerStage({
         </div>
         <div
           className={styles.hopVeil}
-          data-state={opening ? 'in' : tour.hop?.veil}
+          data-state={held ? 'switching' : opening ? 'in' : undefined}
           aria-hidden="true"
         >
-          {(tour.hop?.caption || opening) && (
+          {(tour.hop?.caption || (opening && !held)) && (
             <span className={styles.veilCaption}>{tour.hop?.caption ?? tour.hudText}</span>
           )}
         </div>
