@@ -461,6 +461,47 @@ describe('route and fact collection', () => {
     expect(onDossierChange.mock.lastCall?.[0].slots[0].values).toEqual(['Компания Север']);
   });
 
+  it('starts at the styled document without waiting for slow images or a frame load event', () => {
+    motionFrames();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    render(<WebCrawlerStage events={[scanning, mainPageEvent, companyFact, done]} />);
+    const doc = mirrorFrame().contentDocument;
+    if (!doc) throw new Error('Нет документа');
+    Object.defineProperty(doc, 'readyState', { value: 'interactive' });
+    doc.head.innerHTML = '<style data-crawler-host></style>';
+    doc.body.innerHTML = '<h1>Компания Север</h1><img src="slow.png">';
+    act(() => vi.advanceTimersByTime(64));
+    expect(screen.getByRole('radiogroup', { name: 'Камера' })).toBeVisible();
+    expect(screen.queryByText('Готово')).toBeNull();
+  });
+
+  it('waits for a large cover and falls back to this page if it never arrives', () => {
+    motionFrames();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    render(
+      <WebCrawlerStage website={home.url} events={[scanning, mainPageEvent, companyFact, done]} />,
+    );
+    const doc = mirrorFrame().contentDocument;
+    if (!doc) throw new Error('Нет документа');
+    doc.head.innerHTML = '<style data-crawler-host></style>';
+    doc.body.innerHTML =
+      '<h1>Меню</h1><div class="tn-elem" data-field-height-value="180"><img src="slow.svg"></div>';
+    const img = doc.querySelector('img');
+    if (!img) throw new Error('Нет обложки');
+    vi.spyOn(img, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 20, 410, 0));
+    Object.defineProperty(img, 'complete', { value: false });
+    fireEvent.load(mirrorFrame());
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(screen.queryByText('Готово')).toBeNull();
+    act(() => vi.advanceTimersByTime(900));
+    expect(screen.getByRole('region', { name: 'Фрагмент сайта' })).toHaveTextContent(
+      'Компания Север',
+    );
+    expect(screen.queryByRole('region', { name: 'Обзор заявки' })).toBeNull();
+    expect(screen.getByRole('radiogroup')).toBeVisible();
+  });
+
   it('defers instant facts until the mirror opens with reduced motion', () => {
     motion(true);
     const onDossierChange = vi.fn();
@@ -645,6 +686,8 @@ describe('route and fact collection', () => {
     const dossierRows = within(dossier).getAllByRole('listitem');
     expect(dossierRows).toHaveLength(5);
     for (const item of dossierRows) expect(item).toBeVisible();
+    expect(screen.queryByText('Не нашли на сайте — уточним в брифе')).toBeNull();
+    motion.until(() => screen.queryByText('Готово') !== null, 460);
     expect(screen.getAllByText('Не нашли на сайте — уточним в брифе')).toHaveLength(4);
     expect(screen.getByRole('button', { name: 'Перейти к брифу' })).toBeEnabled();
   });
@@ -844,7 +887,7 @@ describe('Spider v3.5', () => {
     expect(mirrorFrame().style.transform).toBe('');
     expect(mirrorFrame()).not.toHaveAttribute('data-mirror-scale');
   });
-  it('finishes traversal before profile verification and distinguishes measured site text from open sources', () => {
+  it('finishes traversal after profile verification and distinguishes measured site text from open sources', () => {
     const frames = motionFrames();
     const snapshots: SiteDossierSnapshot[] = [];
     const traversal = vi.fn();
@@ -899,9 +942,11 @@ describe('Spider v3.5', () => {
       range.getClientRects = () => [new DOMRect(50, 80, 120, 18)] as unknown as DOMRectList;
       return range;
     });
-    frames.until(() => traversal.mock.lastCall?.[0] === true, 450);
-    expect(snapshots.at(-1)?.slots).toHaveLength(0);
-    frames.until(() => snapshots.at(-1)?.slots.length === 2, 600);
+    frames.until(() => screen.queryByText('Сверяю факты') !== null, 450);
+    expect(traversal).not.toHaveBeenCalledWith(true);
+    expect(snapshots.at(-1)?.state).toBe('collecting');
+    frames.until(() => traversal.mock.lastCall?.[0] === true, 600);
+    expect(snapshots.at(-1)?.state).toBe('done');
     expect(snapshots.at(-1)?.slots).toEqual([
       { id: 'company', values: ['Компания Север'], sources: ['site'], path: '/' },
       { id: 'industry', values: ['Логистика'], sources: ['synth'] },

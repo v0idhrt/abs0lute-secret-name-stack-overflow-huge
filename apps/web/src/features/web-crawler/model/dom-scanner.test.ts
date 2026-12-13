@@ -6,6 +6,7 @@ import {
   mirrorScaleFor,
   prepareMirrorSrcDoc,
   readClickedFragment,
+  revealMirrorContent,
   scanIframeDocument,
   VIRTUAL_DESKTOP_WIDTH,
 } from './dom-scanner';
@@ -120,6 +121,24 @@ describe('virtual desktop mirror scale', () => {
 });
 
 describe('mirror host stylesheet', () => {
+  it('shows fallback text while downloading fonts and defers distant images', () => {
+    const html =
+      '<style>@font-face{font-family:Onest;src:url(a.woff);font-display:block}</style>' +
+      '<img src="a.jpg">'.repeat(6);
+    const doc = new DOMParser().parseFromString(
+      prepareMirrorSrcDoc({ ...page, sanitizedHtml: html }, false),
+      'text/html',
+    );
+    expect(doc.querySelector('style:not([data-crawler-host])')?.textContent).toContain(
+      'font-display:swap',
+    );
+    expect(doc.querySelector('style:not([data-crawler-host])')?.textContent).not.toContain(
+      'font-display:block',
+    );
+    const images = doc.querySelectorAll('img');
+    expect(images[0]?.getAttribute('loading')).toBe('eager');
+    expect(images[5]?.getAttribute('loading')).toBe('lazy');
+  });
   it('caps responsive media but never flattens SVG and Tilda Zero Block art', () => {
     const css = new DOMParser()
       .parseFromString(
@@ -134,4 +153,28 @@ describe('mirror host stylesheet', () => {
     expect(css).not.toMatch(/(^|[,{}])svg\{/);
     expect(css).not.toContain('svg,video{');
   });
+});
+
+it('removes a blank fixed loading curtain above the site but keeps the header and real content', () => {
+  const frame = document.createElement('iframe');
+  frame.srcdoc = '<!doctype html><body></body>';
+  document.body.appendChild(frame);
+  try {
+    const doc = frame.contentDocument;
+    if (!doc) throw new Error('Нет документа');
+    doc.body.innerHTML =
+      '<style>.cover,header{position:fixed}</style><main>Программа хакатона</main><header>Меню</header><div class="cover"></div>';
+    const [main, header, cover] = doc.querySelectorAll<HTMLElement>('main,header,div');
+    if (!main || !header || !cover) throw new Error('Нет элементов');
+    Object.defineProperty(cover, 'innerText', { value: '' });
+    vi.spyOn(cover, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 72));
+    doc.elementsFromPoint = () => [cover, header, main, doc.body];
+    revealMirrorContent(doc);
+    expect(cover.style.display).toBe('none');
+    expect(header.style.display).toBe('');
+    expect(main.style.display).toBe('');
+  } finally {
+    frame.remove();
+  }
 });

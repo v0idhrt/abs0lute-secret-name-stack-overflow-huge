@@ -28,7 +28,7 @@ function footerText({ snapshot, ready, interactiveHold, autoAdvance }: SiteDossi
     case 'error':
       return 'Автосбор прервался. Детали можно уточнить в брифе.';
     default:
-      return 'Пауки читают сайт — обычно около 25 секунд.';
+      return snapshot?.sections.length ? 'Пауки собирают и сверяют факты…' : 'Открываем страницу…';
   }
 }
 

@@ -817,6 +817,9 @@
   letter-spacing: 0;
   pointer-events: none;
 }
+.hud[hidden] {
+  display: none;
+}
 .hud::before {
   content: "";
   display: inline-block;

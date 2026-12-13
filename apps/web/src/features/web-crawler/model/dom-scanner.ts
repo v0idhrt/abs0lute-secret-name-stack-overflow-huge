@@ -212,11 +212,94 @@ export function prepareMirrorSrcDoc(page: CrawlPreviewPage, darkHabitat: boolean
     anchor.setAttribute('role', 'link');
     anchor.setAttribute('tabindex', '0');
   }
+  // Keep text visible during CDN font downloads, including Tilda's inline faces.
+  for (const style of doc.querySelectorAll('style')) {
+    const css = style.textContent;
+    if (!css || !/@font-face/i.test(css)) continue;
+    style.textContent = css.replace(
+      /@font-face\s*\{([^{}]*)\}/gi,
+      (_, rules: string) =>
+        `@font-face{${rules.replace(/font-display\s*:[^;}]+;?/gi, '')};font-display:swap}`,
+    );
+  }
+  // Prioritize the first screen. Long landing pages can contain hundreds of images.
+  for (const [index, image] of Array.from(doc.querySelectorAll('img')).entries()) {
+    image.setAttribute('decoding', 'async');
+    if (index < 4) image.setAttribute('loading', 'eager');
+    else if (!image.hasAttribute('loading')) image.setAttribute('loading', 'lazy');
+  }
   const style = doc.createElement('style');
   style.setAttribute('data-crawler-host', '');
   style.textContent = injectedCss + INSPECTION_CSS;
   doc.head.append(style);
   return `<!doctype html>${doc.documentElement.outerHTML}`;
+}
+
+// In a scriptless mirror a site's loading curtain can stay above the entire page.
+// Inspect the rendered stack, including fixed positions set by a separate stylesheet.
+export function revealMirrorContent(doc: Document) {
+  const win = doc.defaultView;
+  if (!win || !doc.elementsFromPoint) return;
+  const { innerWidth: width, innerHeight: height } = win;
+  const stack = doc.elementsFromPoint(width / 2, height / 2);
+  for (const [index, element] of stack.entries()) {
+    if (element === doc.body || element === doc.documentElement) break;
+    if (win.getComputedStyle(element).position !== 'fixed') continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width < width * 0.9 || rect.height < height * 0.9) continue;
+    // Keep full-screen site layouts and navigation. Only discard a covering layer
+    // when the mirror actually has a separate document underneath it.
+    if (
+      !stack
+        .slice(index + 1)
+        .some((other) => other !== element && !other.contains(element) && !element.contains(other))
+    )
+      continue;
+    if (
+      element instanceof win.HTMLElement &&
+      // biome-ignore lint/performance/useDomNodeTextContent: inline CSS and hidden labels are not visible content.
+      (!element.innerText.trim() || element.matches('[role="progressbar"],.preloader,.loader'))
+    ) {
+      element.style.setProperty('display', 'none', 'important');
+    }
+  }
+}
+
+// Check the visible portion, not just the existence of markup. The rest of the
+// document can load in parallel without blocking this shot.
+export function mirrorHasContent(doc: Document) {
+  const win = doc.defaultView;
+  const { clientWidth: width, clientHeight: height } = doc.documentElement;
+  if (!win || !width || !height) return true; // no layout while collapsed
+  const area = (box: Box) =>
+    Math.max(0, Math.min(width, box.x + box.width) - Math.max(0, box.x)) *
+    Math.max(0, Math.min(height, box.y + box.height) - Math.max(0, box.y));
+  let hasImage = false;
+  for (const image of doc.querySelectorAll('img')) {
+    const bounds = image.getBoundingClientRect();
+    // A Tilda hero SVG has zero intrinsic height until it downloads. Its parent
+    // records the intended height, so don't mistake it for a tracking pixel.
+    const art = image.closest<HTMLElement>('.tn-elem');
+    const expectedHeight = bounds.height || Number(art?.dataset.fieldHeightValue) || image.height;
+    const visible = area({ x: bounds.x, y: bounds.y, width: bounds.width, height: expectedHeight });
+    if (visible < width * height * 0.035) continue;
+    const style = win.getComputedStyle(image);
+    if (style.visibility === 'hidden' || (style.opacity && Number(style.opacity) < 0.15)) continue;
+    if (!image.complete && image.loading === 'lazy') image.loading = 'eager';
+    if (!image.complete || !image.naturalWidth) return false;
+    hasImage = true;
+  }
+  if (hasImage) return true;
+  for (const node of collectTextNodes(doc.body)) {
+    const el = node.parentElement;
+    if (!el || node.data.trim().length < 3) continue;
+    const box = measureTextRange(doc, node, 0, node.length, 0, 0) ?? el.getBoundingClientRect();
+    if (!area(box)) continue;
+    if (el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)
+      continue;
+    return true;
+  }
+  return false;
 }
 
 function detectLightSurface(

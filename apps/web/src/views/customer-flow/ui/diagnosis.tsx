@@ -35,6 +35,7 @@ import { AttachedBrief } from '@/features/request';
 import {
   type CrawlBrief,
   type CrawlStreamEvent,
+  type CrawlStreamPhase,
   fetchCrawlMirror,
   parseSiteDossier,
   SiteDossier,
@@ -205,18 +206,19 @@ export function CompanyContext() {
   );
 }
 
-const SHOWCASE_MIN_TOTAL_MS = 24_000;
-const SHOWCASE_POST_DONE_MS = 14_000;
-const SHOWCASE_POST_DONE_FLOOR_MS = 8_000;
-const SHOWCASE_MAX_TOTAL_MS = 30_000;
-export function showcaseDelay(elapsed: number) {
-  return Math.max(
-    SHOWCASE_MIN_TOTAL_MS - elapsed,
-    Math.max(
-      SHOWCASE_POST_DONE_FLOOR_MS,
-      Math.min(SHOWCASE_POST_DONE_MS, SHOWCASE_MAX_TOTAL_MS - elapsed),
-    ),
-  );
+const siteStages = [
+  'Заявка получена',
+  'Открываем сайт компании',
+  'Собираем информацию на сайте',
+  'Сверяем факты о компании',
+  'Формируем уточняющие вопросы',
+];
+type TourPhase = CrawlStreamPhase | 'done' | 'error';
+
+// Count only the time since the site first appeared. Leave time to see the
+// final shot without adding another full demo after a long traversal.
+export function showcaseDelay(visibleMs: number) {
+  return Math.max(4000, 12_000 - visibleMs);
 }
 const VIEWER_SHOWCASE_STEP_MS = 2100;
 
@@ -234,7 +236,8 @@ export function Analysis() {
   const [analysisDone, setAnalysisDone] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [interactiveHold, setInteractiveHold] = useState(false);
-  const [traversalDone, setTraversalDone] = useState(false);
+  const [tourPhase, setTourPhase] = useState<TourPhase>('connecting');
+  const traversalDone = tourPhase === 'done' || tourPhase === 'error';
   const [dossier, setDossier] = useState<SiteDossierSnapshot>();
   const [previousDossier] = useState(() => parseSiteDossier(value('siteDossier')));
   const [highlightedPin, setHighlightedPin] = useState<{ text: string; revision: number }>();
@@ -248,7 +251,11 @@ export function Analysis() {
   const saveDossier = useRef(save);
   const hold = useRef(false);
   const crawler = useRef<WebCrawlerStageHandle>(null);
-  const startedAt = useRef(Date.now());
+  const visibleSince = useRef<number | undefined>(undefined);
+  const readPhase = useCallback((phase: TourPhase) => {
+    if (phase === 'scanning' || phase === 'extracting') visibleSince.current ??= Date.now();
+    setTourPhase(phase);
+  }, []);
   const operation = useRef<Promise<void> | null>(null);
   const abortController = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -267,6 +274,22 @@ export function Analysis() {
   );
   const hasStream = crawlEvents.length > 0;
   const hasTraversal = hasStream || reopenedEvents.length > 0;
+  const reading =
+    mode === 'product' && !skipped && !traversalDone && (hasTraversal || !!websiteText);
+  const ready = analysisDone && !reading;
+  const showSite =
+    mode === 'product' &&
+    !!websiteText &&
+    !crawlEvents.some((e) => e.type === 'fallback') &&
+    tourPhase !== 'error';
+  const labels = showSite ? siteStages : stages;
+  let activeStep = step;
+  if (reading && step > 0 && !error) {
+    activeStep = showSite && dossier?.sections.length ? 2 : 1;
+    if (showSite && tourPhase === 'extracting') activeStep = 3;
+  } else if (showSite && traversalDone && step >= 2) {
+    activeStep = labels.length - 1;
+  }
   const snapshot = !hasStream && !dossier?.pins.length ? (previousDossier ?? dossier) : dossier;
   const readDossier = useCallback((snapshot: SiteDossierSnapshot) => {
     latestDossier.current = snapshot;
@@ -471,9 +494,12 @@ export function Analysis() {
       continueToBrief();
       return;
     }
-    if (interactiveHold || (hasTraversal && !traversalDone)) return;
-    const elapsed = Date.now() - startedAt.current;
-    const durationMs = showcaseDelay(elapsed);
+    if (interactiveHold || !ready) {
+      setAutoAdvance(undefined);
+      return;
+    }
+    const durationMs =
+      visibleSince.current === undefined ? 4000 : showcaseDelay(Date.now() - visibleSince.current);
     const deadline = Date.now() + durationMs;
     const updateCountdown = () =>
       setAutoAdvance({
@@ -490,7 +516,16 @@ export function Analysis() {
       clearInterval(interval);
       clearTimeout(timer);
     };
-  }, [analysisDone, continueToBrief, hasTraversal, interactiveHold, mode, skipped, traversalDone]);
+  }, [
+    analysisDone,
+    continueToBrief,
+    hasTraversal,
+    interactiveHold,
+    mode,
+    ready,
+    skipped,
+    traversalDone,
+  ]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -531,10 +566,11 @@ export function Analysis() {
     abortController.current?.abort();
     abortController.current = null;
     operation.current = null;
-    startedAt.current = Date.now();
+    visibleSince.current = undefined;
     setCrawlEvents([]);
     setReopenedEvents([]);
-    setTraversalDone(false);
+    setTourPhase('connecting');
+    setStep(0);
     setAnalysisDone(false);
     setSkipped(false);
     hold.current = false;
@@ -550,11 +586,11 @@ export function Analysis() {
         <div className={s.line}>
           <Illustration subject="layers" size={72} />
           <span>
-            Шаг {step + 1} из {stages.length}
+            Шаг {activeStep + 1} из {labels.length}
           </span>
-          <span className={s.lineStage}>{stages[step]}</span>
+          <span className={s.lineStage}>{labels[activeStep]}</span>
         </div>
-        <progress value={step + 1} max={stages.length} aria-label="Анализ заявки" />
+        <progress value={activeStep + 1} max={labels.length} aria-label="Анализ заявки" />
         <WebCrawlerStage
           events={hasStream ? crawlEvents : reopenedEvents}
           pipeline={
@@ -566,7 +602,7 @@ export function Analysis() {
           keepPatrolling
           ref={crawler}
           onDossierChange={readDossier}
-          onTraversalChange={setTraversalDone}
+          onPhaseChange={readPhase}
           onPinRead={(text) =>
             setHighlightedPin((pin) => ({ text, revision: (pin?.revision ?? 0) + 1 }))
           }
@@ -574,11 +610,11 @@ export function Analysis() {
           onSkip={() => setSkipped(true)}
         />
         <ol aria-live="polite">
-          {stages.map((stage, index) => (
-            <li key={stage} aria-current={index === step ? 'step' : undefined}>
-              {index < step ? (
+          {labels.map((stage, index) => (
+            <li key={stage} aria-current={index === activeStep && !ready ? 'step' : undefined}>
+              {ready || index < activeStep ? (
                 <Check size={19} />
-              ) : index === step && !error ? (
+              ) : index === activeStep && !error ? (
                 <LoaderCircle className={s.spin} size={19} />
               ) : (
                 <span>{index + 1}</span>
@@ -615,9 +651,9 @@ export function Analysis() {
       <div className={s.side}>
         <SiteDossier
           snapshot={snapshot}
-          ready={analysisDone}
+          ready={ready}
           interactiveHold={interactiveHold}
-          autoAdvance={autoAdvance}
+          autoAdvance={ready ? autoAdvance : undefined}
           highlightedPin={highlightedPin}
           onContinue={continueToBrief}
           onInteract={pauseAutoAdvance}

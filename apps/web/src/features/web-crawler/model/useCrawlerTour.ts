@@ -28,11 +28,13 @@ import {
   findLinkTarget,
   localBox,
   matchEvidenceRanges,
+  mirrorHasContent,
   mirrorScaleFor,
   prepareMirrorSrcDoc,
   readAnchorHref,
   readClickedFragment,
   rectToBox,
+  revealMirrorContent,
   type ScannedDocument,
   scanFallbackArticle,
   scanIframeDocument,
@@ -310,6 +312,7 @@ export function useCrawlerTour({
   const [pins, setPins] = useState<SiteDossierPin[]>([]);
   const [sections, setSections] = useState<{ key: string; label: string }[]>([]);
   const [complete, setComplete] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [loupe, setLoupe] = useState<DomToken>();
   const [hopView, setHopView] = useState<HopView>();
   const [freshPath, setFreshPath] = useState(false);
@@ -321,6 +324,7 @@ export function useCrawlerTour({
   const [view, setView] = useState<'initial' | 'collapsed' | 'resumed'>('initial');
   const mobileCollapsed = view === 'collapsed';
   const [darkHabitat, setDarkHabitat] = useState(false);
+  const [textPage, setTextPage] = useState<CrawlPreviewPage>();
   const [loadedSrcDoc, setLoadedSrcDoc] = useState('');
   const [reducedMotion, setReducedMotion] = useState(
     () => window.matchMedia?.(REDUCED_MOTION).matches ?? false,
@@ -341,7 +345,7 @@ export function useCrawlerTour({
         ? currentPageKey
         : timeline.pageOrder[0]) ?? INITIAL_PAGE;
   const page = timeline.pages.get(pageKey) ?? timeline.brief;
-  const useIframe = Boolean(page.sanitizedHtml);
+  const useIframe = Boolean(page.sanitizedHtml) && page !== textPage;
   const preparedSrcDoc = useMemo(
     () => (page.sanitizedHtml ? prepareMirrorSrcDoc(page, darkHabitat) : ''),
     [page, darkHabitat],
@@ -403,6 +407,7 @@ export function useCrawlerTour({
     if (previousMarker.current && previousMarker.current !== marker) {
       simulation.current = startSimulation();
       setLoadedSrcDoc('');
+      setTextPage(undefined);
       setHud(undefined);
       setCurrentPageKey(undefined);
       setActiveBlock(undefined);
@@ -416,6 +421,7 @@ export function useCrawlerTour({
       setSkipped(false);
       setView('initial');
       setComplete(false);
+      setVerifying(false);
       setNavCount(0);
     }
     previousMarker.current = marker;
@@ -485,6 +491,47 @@ export function useCrawlerTour({
     refresh.current?.();
   }, []);
 
+  const openMirror = useCallback(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body?.hasChildNodes() || doc.readyState === 'loading') return false;
+    revealMirrorContent(doc);
+    if (!mirrorHasContent(doc)) return false;
+    setLoadedSrcDoc(preparedSrcDoc);
+    return true;
+  }, [preparedSrcDoc]);
+
+  // The iframe load event waits for every image. Start on the first laid-out
+  // document with its styles applied, while the rest of the media streams in.
+  useLayoutEffect(() => {
+    if (!useIframe || pageReady) return;
+    const iframe = iframeRef.current;
+    // Keep the existing article view as a bounded alternative to a broken
+    // mirror. Its blocks and evidence come from this exact page, never the brief.
+    const fallback = setTimeout(() => setTextPage(page), 2800);
+    const timer = setInterval(() => {
+      const doc = iframe?.contentDocument;
+      if (
+        doc &&
+        doc.readyState !== 'loading' &&
+        doc.head?.querySelector('style[data-crawler-host]')
+      ) {
+        const waiting = Array.from(
+          doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
+        ).some(
+          (link) =>
+            !link.sheet &&
+            !link.disabled &&
+            (!link.media || doc.defaultView?.matchMedia(link.media).matches),
+        );
+        if (!waiting && openMirror()) clearInterval(timer);
+      }
+    }, 48);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(fallback);
+    };
+  }, [useIframe, pageReady, openMirror, page]);
+
   // Frame state lives in the simulation. React receives changes at navigation and read boundaries.
   useLayoutEffect(() => {
     if (waitingForSite) return;
@@ -540,6 +587,7 @@ export function useCrawlerTour({
     let lastHud: string | undefined;
     let actualScroll = 0;
     let wasSettled: boolean | undefined;
+    let wasVerifying: boolean | undefined;
     let measuredEvidence: readonly CrawlEvidenceItem[] | undefined;
 
     // Scroll is stored in stage pixels; the mirror window scrolls in its own (unscaled) pixels.
@@ -787,6 +835,7 @@ export function useCrawlerTour({
       clearMissions();
       sim.verifiedWorkspace = undefined;
       setComplete(false);
+      setVerifying(false);
       const hop: Hop = {
         from: current.pageKey,
         to: key,
@@ -1481,9 +1530,19 @@ export function useCrawlerTour({
       const active = focused()?.active;
       syncReading(active);
       draw();
+      // SSE can finish several sections ahead of the camera. Keep the dossier
+      // collecting until the last reading and workspace verification finish.
+      const checkedPages = !sim.hop && !next && !pending(key) && sim.pageAge >= dwell;
+      const checking = checkedPages && (current.phase === 'extracting' || current.phase === 'done');
+      if (checking !== wasVerifying) {
+        wasVerifying = checking;
+        setVerifying(checking);
+      }
       const settled =
         current.phase === 'error' ||
-        (current.phase === 'done' && !sim.hop && !next && !pending(key) && sim.pageAge >= dwell);
+        (current.phase === 'done' &&
+          checkedPages &&
+          !sim.agents.some((a) => a.active?.facts.length || a.queue.some((m) => m.facts.length)));
       if (
         !sim.hintShown &&
         key === current.pageOrder[0] &&
@@ -1502,14 +1561,14 @@ export function useCrawlerTour({
       }
       updateHud(
         buildHudStatus({
-          phase: settled ? current.phase : current.phase === 'done' ? 'extracting' : current.phase,
+          phase: settled ? current.phase : checking ? 'extracting' : 'scanning',
           brief: activePage.protocol === 'brief' && !!current.fallback,
           facts: sim.harvestedIds.size,
           scan: active ? scanForVisit(active) : undefined,
           section: sim.hop?.label,
           arrived: sim.hop?.phase === 'arrive',
           callsign: sim.director.focus,
-          pipeline,
+          pipeline: settled ? pipeline : undefined,
           final,
           waiting: key === INITIAL_PAGE && !current.fallback && !!website,
           slow: sim.elapsed > 2.5,
@@ -1607,6 +1666,7 @@ export function useCrawlerTour({
           });
     resize?.observe(stage);
     if (content) resize?.observe(content);
+    if (doc?.body) resize?.observe(doc.body);
     const intersection =
       typeof IntersectionObserver === 'undefined'
         ? undefined
@@ -1664,7 +1724,12 @@ export function useCrawlerTour({
       : awaitingPage
         ? 'connecting'
         : timeline.phase;
-  const phase = streamPhase === 'done' && !instant && !complete ? 'extracting' : streamPhase;
+  const phase =
+    !instant && (streamPhase === 'done' || streamPhase === 'extracting') && !complete
+      ? verifying
+        ? 'extracting'
+        : 'scanning'
+      : streamPhase;
   const facts = useMemo(
     () =>
       (instant || view === 'resumed') && !awaitingPage
@@ -1726,10 +1791,8 @@ export function useCrawlerTour({
     preparedSrcDoc,
     waitingForSite,
     pageReady,
-    onIframeLoad: () => {
-      if (iframeRef.current?.contentDocument?.body?.hasChildNodes())
-        setLoadedSrcDoc(preparedSrcDoc);
-    },
+    mirrorKey: `${pageKey}:${darkHabitat}`,
+    onIframeLoad: openMirror,
     activeBlockId: quickFact?.blockId ?? activeBlock?.id,
     verified: Boolean(quickFact || activeBlock?.verified),
     facts,

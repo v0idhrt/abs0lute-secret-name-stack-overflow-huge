@@ -178,11 +178,10 @@ function controlCrawlerFrames() {
 }
 
 it.each([
-  [6, 18],
-  [10, 14],
-  [16, 14],
-  [22, 8],
-  [28, 8],
+  [0, 12],
+  [6, 6],
+  [10, 4],
+  [22, 4],
 ])('budgets the showcase after %i seconds', (elapsed, delay) => {
   expect(showcaseDelay(elapsed * 1000)).toBe(delay * 1000);
 });
@@ -457,18 +456,30 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       if (exit === 'reduced') {
         await screen.findByRole('region', { name: 'Собрано с сайта' });
       } else {
-        const button = await screen.findByRole('button', { name: 'Перейти к брифу' });
+        await waitFor(() => {
+          expect(
+            bridge.calls.some(
+              (call) => call.path === '/api/v1/diagnostic/sessions' && call.status === 201,
+            ),
+          ).toBe(true);
+          expect(
+            screen.getByText('Собираем информацию на сайте', { selector: 'li' }),
+          ).toHaveAttribute('aria-current', 'step');
+        });
+        expect(screen.queryByText('Бриф готов.')).toBeNull();
+        expect(screen.queryByText('Не нашли на сайте — уточним в брифе')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Готовлю бриф…' })).toBeDisabled();
         vi.useFakeTimers({
           toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
         });
+        advanceFrames(1300);
+        const button = screen.getByRole('button', { name: 'Перейти к брифу' });
         expect(button).toBeEnabled();
-        expect(button).not.toHaveAttribute('data-auto');
-        advanceFrames(430);
         const countdown = () => screen.getByText(/Автопереход к брифу через \d+ с/);
         const initialCount = countdown().textContent;
         const delay = Number(initialCount?.match(/(\d+) с/)?.[1]);
-        expect(delay).toBeGreaterThanOrEqual(23);
-        expect(delay).toBeLessThanOrEqual(24);
+        expect(delay).toBeGreaterThanOrEqual(4);
+        expect(delay).toBeLessThanOrEqual(12);
         expect(button).toHaveAttribute('data-auto');
         act(() => vi.advanceTimersByTime(1000));
         expect(countdown().textContent).not.toBe(initialCount);

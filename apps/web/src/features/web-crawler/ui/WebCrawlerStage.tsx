@@ -36,6 +36,7 @@ export interface WebCrawlerStageProps {
   onInteract?: () => void;
   onDossierChange?: (snapshot: SiteDossierSnapshot) => void;
   onTraversalChange?: (complete: boolean) => void;
+  onPhaseChange?: (phase: ReturnType<typeof useCrawlerTour>['phase']) => void;
   onPinRead?: (text: string) => void;
   ref?: Ref<WebCrawlerStageHandle>;
   className?: string;
@@ -366,6 +367,7 @@ export function WebCrawlerStage({
   onInteract,
   onDossierChange,
   onTraversalChange,
+  onPhaseChange,
   onPinRead,
   ref,
   className,
@@ -414,7 +416,7 @@ export function WebCrawlerStage({
         ? 'blocked'
         : fallback
           ? 'fallback'
-          : streamPhase === 'done'
+          : tour.phase === 'done'
             ? 'done'
             : 'collecting';
   const snapshot = useMemo(
@@ -432,6 +434,9 @@ export function WebCrawlerStage({
   useLayoutEffect(() => {
     onDossierChange?.(snapshot);
   }, [onDossierChange, snapshot]);
+  useLayoutEffect(() => {
+    onPhaseChange?.(tour.phase);
+  }, [onPhaseChange, tour.phase]);
   const traversalDone = tour.phase === 'done' || tour.phase === 'error';
   useLayoutEffect(() => {
     onTraversalChange?.(traversalDone);
@@ -454,6 +459,7 @@ export function WebCrawlerStage({
     }
   }, [page, reducedMotion, skipped, tour.hop, website]);
 
+  const opening = !tour.pageReady && tour.phase === 'connecting';
   const note =
     fallback === 'blocked'
       ? page.protocol === 'brief'
@@ -591,6 +597,7 @@ export function WebCrawlerStage({
         <div ref={tour.rigRef} className={styles.cameraRig} data-squad-size={tour.camera.size}>
           {tour.waitingForSite ? null : tour.useIframe ? (
             <iframe
+              key={tour.mirrorKey}
               ref={tour.iframeRef}
               sandbox="allow-same-origin"
               srcDoc={tour.preparedSrcDoc}
@@ -647,8 +654,14 @@ export function WebCrawlerStage({
             tabIndex={-1}
           />
         </div>
-        <div className={styles.hopVeil} data-state={tour.hop?.veil} aria-hidden="true">
-          {tour.hop?.caption && <span className={styles.veilCaption}>{tour.hop.caption}</span>}
+        <div
+          className={styles.hopVeil}
+          data-state={opening ? 'in' : tour.hop?.veil}
+          aria-hidden="true"
+        >
+          {(tour.hop?.caption || opening) && (
+            <span className={styles.veilCaption}>{tour.hop?.caption ?? tour.hudText}</span>
+          )}
         </div>
 
         <div
@@ -694,10 +707,11 @@ export function WebCrawlerStage({
         {tour.pageReady && !reducedMotion && !skipped && <CameraBar tour={tour} />}
         <div
           className={styles.hud}
+          hidden={opening}
           data-tone={tour.hudTone}
           role={tour.hudTone === 'warn' ? 'status' : undefined}
         >
-          {tour.hudText}
+          {!opening && tour.hudText}
         </div>
         {note && <span className={styles.note}>{note}</span>}
       </div>
