@@ -1,0 +1,6 @@
+{
+  "root": false,
+  "extends": ["../../biome.json"],
+  "css": { "parser": { "cssModules": true } },
+  "linter": { "rules": { "a11y": { "useValidAriaRole": "off" } } }
+}

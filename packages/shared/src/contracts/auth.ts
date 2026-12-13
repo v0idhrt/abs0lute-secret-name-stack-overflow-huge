@@ -14,6 +14,27 @@ export const USER_ROLE_LABELS: Record<UserRole, string> = {
 export const ExperienceLevelSchema = z.enum(['junior', 'middle', 'senior', 'studio']);
 export type ExperienceLevel = z.infer<typeof ExperienceLevelSchema>;
 
+export const CustomerPreferencesSchema = z.object({
+  notificationsMuted: z.boolean(),
+  prefillCompany: z.boolean(),
+  favoriteContractorIds: z.array(z.string().min(1).max(160)).max(2000),
+  readNotificationIds: z.array(z.string().min(1).max(160)).max(10000),
+});
+export type CustomerPreferences = z.infer<typeof CustomerPreferencesSchema>;
+export const DEFAULT_CUSTOMER_PREFERENCES: CustomerPreferences = {
+  notificationsMuted: false,
+  prefillCompany: true,
+  favoriteContractorIds: [],
+  readNotificationIds: [],
+};
+
+export const UpdateCustomerAccountRequestSchema = CustomerPreferencesSchema.partial().extend({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  position: z.string().trim().max(120).nullable().optional(),
+  email: z.union([z.string().trim().email().max(254), z.literal(''), z.null()]).optional(),
+});
+export type UpdateCustomerAccountRequest = z.infer<typeof UpdateCustomerAccountRequestSchema>;
+
 export const CustomerProfileSchema = z.object({
   companyName: z.string().min(2).max(120),
   companyWebsite: z.string().max(255).nullable(),
@@ -21,6 +42,8 @@ export const CustomerProfileSchema = z.object({
   position: z.string().max(120).nullable(),
   industry: z.string().max(120).nullable(),
   businessGoal: z.string().max(500).nullable(),
+  preferences: CustomerPreferencesSchema.optional(),
+  contactEmail: z.string().email().nullable().optional(),
 });
 export type CustomerProfile = z.infer<typeof CustomerProfileSchema>;
 
@@ -265,3 +288,29 @@ export const ActivateExecutorRoleRequestSchema = z.object({
   inn: z.string().trim().max(16).optional(),
 });
 export type ActivateExecutorRoleRequest = z.infer<typeof ActivateExecutorRoleRequestSchema>;
+
+export const RequestPhoneOtpSchema = z.object({
+  phone: PhoneNumberSchema.refine((value) => /^\+7\d{10}$/.test(value)),
+  role: SwitchableAccountRoleSchema,
+});
+export type RequestPhoneOtp = z.infer<typeof RequestPhoneOtpSchema>;
+
+export const PhoneOtpChallengeSchema = z.object({
+  requestId: z.string().uuid(),
+  phone: z.string(),
+  retryAfterSeconds: z.number().int(),
+  expiresAt: z.string().datetime(),
+  existingUser: z.boolean(),
+  devCode: z.string().optional(),
+});
+export const VerifyPhoneOtpSchema = RequestPhoneOtpSchema.extend({
+  code: z.string().regex(/^\d{4}$/),
+});
+export type VerifyPhoneOtp = z.infer<typeof VerifyPhoneOtpSchema>;
+export const CompletePhoneRegistrationSchema = z.object({
+  role: SwitchableAccountRoleSchema,
+  verificationToken: z.string().uuid(),
+  fullName: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(254).optional(),
+});
+export type CompletePhoneRegistration = z.infer<typeof CompletePhoneRegistrationSchema>;

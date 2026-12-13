@@ -1,0 +1,33 @@
+.editor {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.editor form {
+  gap: 20px;
+}
+
+.editor legend,
+.editor label {
+  font-size: 14px;
+}
+
+.editor legend {
+  margin-bottom: 10px;
+}
+
+.editor label:has(input[type="checkbox"]) {
+  min-height: 40px;
+  padding-inline: 12px;
+}
+
+@container (min-width: 700px) {
+  .editor form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .editor fieldset > :is(fieldset, div, p),
+  .editor label:has(textarea, input[name="suggestion"]) {
+    grid-column: 1 / -1;
+  }
+}

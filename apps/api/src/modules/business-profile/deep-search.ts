@@ -1,10 +1,15 @@
 import { lookup } from 'node:dns/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
 import { config } from '@api/core/config';
 import { AppError } from '@api/core/errors';
 import { llmGateway } from '@api/core/llm';
 import {
   type BusinessModel,
+  type CrawlBrief,
+  type CrawlStreamEvent,
   type DeepSearchSummary,
   type FieldSource,
   type LegalEntityType,
@@ -13,9 +18,11 @@ import {
   type TrackedStringField,
   type TrackedStringListField,
 } from '@app/shared';
+import { buildBriefFallbackPreview, extractCrawlPreview } from './crawl-preview';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const WEBSITE_TIMEOUT_MS = 4_000;
+const CRAWL_TIMEOUT_MS = 9_000;
 const SEARCH_TIMEOUT_MS = 3_500;
 const MAX_HTML_BYTES = 256 * 1024;
 const MAX_REDIRECTS = 2;
@@ -56,14 +63,18 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
     return true;
   }
 
-  const [a, b] = parts as [number, number, number, number];
+  const [a, b, c] = parts as [number, number, number, number];
   if (a === 0) return true; // 0.0.0.0/8
   if (a === 10) return true; // 10.0.0.0/8
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
   if (a === 127) return true; // 127.0.0.0/8 (loopback)
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF assignments and TEST-NET-1
+  if (a === 192 && b === 168) return true; // RFC 1918
+  if (a === 192 && b === 88 && c === 99) return true; // Deprecated 6to4 relay
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
   if (a >= 224) return true; // multicast & reserved
   return false;
@@ -72,43 +83,16 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
 function isPrivateOrReservedIpv6(ip: string): boolean {
   const normalized = ip.toLowerCase().split('%')[0] ?? '';
 
-  if (normalized === '::' || normalized === '::1') {
-    return true;
-  }
-
-  if (normalized.startsWith('::ffff:')) {
-    const mapped = normalized.slice('::ffff:'.length);
-    if (isIP(mapped) === 4) {
-      return isPrivateOrReservedIpv4(mapped);
-    }
-    const hexParts = mapped.split(':');
-    if (hexParts.length === 2) {
-      const hi = Number.parseInt(hexParts[0] ?? '', 16);
-      const lo = Number.parseInt(hexParts[1] ?? '', 16);
-      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-        const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-        return isPrivateOrReservedIpv4(ipv4);
-      }
-    }
-    return true;
-  }
-
-  // fc00::/7 (Unique Local Addresses)
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) {
-    return true;
-  }
-
-  // fe80::/10 (Link-local)
-  if (/^fe[89ab]/i.test(normalized)) {
-    return true;
-  }
-
-  // ff00::/8 (Multicast)
-  if (normalized.startsWith('ff')) {
-    return true;
-  }
-
-  return false;
+  // Accept native global unicast addresses only. Exclude IETF assignments,
+  // documentation prefixes and 6to4, which can wrap IPv4 destinations.
+  if (!/^[23][0-9a-f]{3}:/i.test(normalized)) return true;
+  const [first, second = '0'] = normalized.split(':');
+  const subnet = Number.parseInt(second || '0', 16);
+  return (
+    first === '2002' ||
+    (first === '2001' && (subnet <= 0x1ff || subnet === 0xdb8)) ||
+    (first === '3fff' && subnet <= 0x0fff)
+  );
 }
 
 function isPrivateOrReservedIp(ip: string): boolean {
@@ -183,19 +167,34 @@ export async function validateSafePublicUrl(
     throw unsafeUrlError();
   }
 
-  if (!options?.skipDnsLookup && ipFamily === 0) {
-    const addresses = await lookup(hostname, { all: true });
-    if (addresses.length === 0) {
-      throw unsafeUrlError();
-    }
-    for (const addr of addresses) {
-      if (isPrivateOrReservedIp(addr.address)) {
-        throw unsafeUrlError();
-      }
-    }
-  }
-
+  if (!options?.skipDnsLookup) await resolvePublicAddress(parsed);
   return parsed;
+}
+
+async function awaitWithAbort<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort: () => void = () => {};
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        abort = () => reject(signal.reason);
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+async function resolvePublicAddress(url: URL, signal?: AbortSignal): Promise<string> {
+  if (isIP(url.hostname)) return url.hostname;
+  const request = lookup(url.hostname, { all: true });
+  const addresses = signal ? await awaitWithAbort(request, signal) : await request;
+  if (!addresses[0] || addresses.some(({ address }) => isPrivateOrReservedIp(address))) {
+    throw unsafeUrlError();
+  }
+  return addresses.find(({ family }) => family === 4)?.address ?? addresses[0].address;
 }
 
 interface ParsedHtmlPage {
@@ -225,7 +224,7 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&#(\d+);/g, (_, code: string) => {
       const num = Number.parseInt(code, 10);
-      return Number.isNaN(num) ? '' : String.fromCodePoint(num);
+      return num > 0 && num <= 0x10ffff ? String.fromCodePoint(num) : '�';
     });
 }
 
@@ -262,14 +261,15 @@ function collectJsonLdFields(
   names: string[],
   descriptions: string[],
   addresses: string[],
+  depth = 0,
 ): void {
-  if (!node || typeof node !== 'object') {
+  if (depth > 24 || !node || typeof node !== 'object') {
     return;
   }
 
   if (Array.isArray(node)) {
     for (const item of node) {
-      collectJsonLdFields(item, names, descriptions, addresses);
+      collectJsonLdFields(item, names, descriptions, addresses, depth + 1);
     }
     return;
   }
@@ -294,7 +294,7 @@ function collectJsonLdFields(
     }
   }
   if (record['@graph']) {
-    collectJsonLdFields(record['@graph'], names, descriptions, addresses);
+    collectJsonLdFields(record['@graph'], names, descriptions, addresses, depth + 1);
   }
 }
 
@@ -416,45 +416,84 @@ async function readResponseTextBounded(res: Response, maxBytes: number): Promise
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
+const CRAWL_HEADERS = {
+  'user-agent': 'PlatformDeepSearchBot/1.0 (+https://platform.local)',
+  accept: 'text/html,application/xhtml+xml,text/plain',
+};
+
+async function fetchPinnedWebsite(url: URL, signal: AbortSignal): Promise<Response> {
+  const address = await resolvePublicAddress(url, signal);
+  signal.throwIfAborted();
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    // Use the checked address for the connection and the original host for TLS and HTTP.
+    const req = request(
+      {
+        hostname: address,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        path: url.pathname + url.search,
+        servername: isIP(url.hostname) ? '' : url.hostname,
+        headers: { ...CRAWL_HEADERS, host: url.host, 'accept-encoding': 'identity' },
+        agent: false,
+        signal,
+      },
+      (message) => {
+        const status = message.statusCode ?? 502;
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(message.headers)) {
+          if (value) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+        }
+        const encoding = headers.get('content-encoding')?.toLowerCase();
+        const hasBody = status === 200 && (!encoding || encoding === 'identity');
+        if (!hasBody) message.destroy();
+        resolve(
+          new Response(hasBody ? (Readable.toWeb(message) as ReadableStream<Uint8Array>) : null, {
+            status: status < 200 || status > 599 ? 502 : status,
+            headers,
+          }),
+        );
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 async function fetchHtmlWithSafeRedirects(
   initialUrl: URL,
-  fetchImpl: FetchLike,
-  skipDnsLookup: boolean,
+  fetchImpl: FetchLike | undefined,
+  crawlSignal: AbortSignal,
 ): Promise<{ url: URL; html: string } | null> {
+  const signal = AbortSignal.any([crawlSignal, AbortSignal.timeout(WEBSITE_TIMEOUT_MS)]);
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetchImpl(currentUrl.toString(), {
-      method: 'GET',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(WEBSITE_TIMEOUT_MS),
-      headers: {
-        'user-agent': 'PlatformDeepSearchBot/1.0 (+https://platform.local)',
-        accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-      },
-    });
+    signal.throwIfAborted();
+    const res = fetchImpl
+      ? await fetchImpl(currentUrl.href, {
+          method: 'GET',
+          redirect: 'manual',
+          signal,
+          headers: CRAWL_HEADERS,
+        })
+      : await fetchPinnedWebsite(currentUrl, signal);
 
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel();
       const location = res.headers.get('location');
-      if (!location || hop === MAX_REDIRECTS) {
-        return null;
-      }
+      if (!location || hop === MAX_REDIRECTS) return null;
       const nextUrl = new URL(location, currentUrl);
-      currentUrl = await validateSafePublicUrl(nextUrl.toString(), { skipDnsLookup });
+      currentUrl = await validateSafePublicUrl(nextUrl.href, { skipDnsLookup: true });
       continue;
-    }
-
-    if (!res.ok) {
-      return null;
     }
 
     const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
     if (
-      contentType &&
-      !contentType.includes('text/html') &&
-      !contentType.includes('text/plain') &&
-      !contentType.includes('xhtml')
+      !res.ok ||
+      res.headers.get('cf-mitigated') === 'challenge' ||
+      (contentType && !/text\/(?:html|plain)|application\/xhtml/.test(contentType))
     ) {
+      await res.body?.cancel();
       return null;
     }
 
@@ -472,61 +511,62 @@ interface WebsiteCrawlResult {
 
 async function crawlWebsite(
   validatedUrl: URL,
-  fetchImpl: FetchLike,
-  skipDnsLookup: boolean,
+  options?: DeepSearchOptions,
 ): Promise<WebsiteCrawlResult> {
   const notes: string[] = [];
+  const deadline = AbortSignal.timeout(CRAWL_TIMEOUT_MS);
+  const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const visited = new Set<string>();
+  const onProgress = options?.onProgress;
+  let previewSent = false;
 
-  if (!skipDnsLookup) {
-    try {
-      await validateSafePublicUrl(validatedUrl.toString(), { skipDnsLookup: false });
-    } catch (error) {
-      if (error instanceof AppError) {
-        throw error;
+  function parsePage(fetched: { url: URL; html: string }): ParsedHtmlPage {
+    const parsed = parseHtmlPage(fetched.html, fetched.url);
+    if (onProgress && !visited.has(fetched.url.href) && !signal.aborted) {
+      visited.add(fetched.url.href);
+      const snapshot = extractCrawlPreview(fetched.html, fetched.url);
+      if (snapshot.page.status === 'ok') {
+        if (!previewSent) onProgress({ type: 'status', phase: 'scanning' });
+        previewSent = true;
+        onProgress({ type: 'page', page: snapshot.page });
+        for (const evidence of snapshot.evidence) onProgress({ type: 'evidence', evidence });
       }
-      notes.push(`Не удалось выполнить DNS-запрос для ${validatedUrl.hostname}`);
-      return { pages: [], notes };
     }
+    return parsed;
   }
 
   let mainResponse: { url: URL; html: string } | null = null;
   try {
-    mainResponse = await fetchHtmlWithSafeRedirects(validatedUrl, fetchImpl, skipDnsLookup);
+    mainResponse = await fetchHtmlWithSafeRedirects(validatedUrl, options?.fetchImpl, signal);
   } catch (error) {
-    if (error instanceof AppError) {
-      throw error;
-    }
-    notes.push(
-      `Сайт ${validatedUrl.hostname} не ответил вовремя, использованы остальные источники`,
-    );
-    return { pages: [], notes };
+    options?.signal?.throwIfAborted();
+    if (error instanceof AppError) throw error;
+    notes.push(`Сайт ${validatedUrl.hostname} не ответил, использованы остальные источники`);
   }
 
   if (!mainResponse) {
-    notes.push(`Сайт ${validatedUrl.hostname} вернул пустой или недоступный ответ`);
-    return { pages: [], notes };
+    return {
+      pages: [],
+      notes: notes.length
+        ? notes
+        : [`Сайт ${validatedUrl.hostname} вернул пустой или недоступный ответ`],
+    };
   }
 
-  const mainPage = parseHtmlPage(mainResponse.html, mainResponse.url);
-  const pages: ParsedHtmlPage[] = [mainPage];
+  const mainPage = parsePage(mainResponse);
+  const subResults = await Promise.allSettled(
+    mainPage.internalLinks.slice(0, MAX_INTERNAL_LINKS).map(async (link) => {
+      const subUrl = await validateSafePublicUrl(link, { skipDnsLookup: true });
+      const fetched = await fetchHtmlWithSafeRedirects(subUrl, options?.fetchImpl, signal);
+      return fetched ? parsePage(fetched) : null;
+    }),
+  );
+  options?.signal?.throwIfAborted();
 
-  if (mainPage.internalLinks.length > 0) {
-    const subResults = await Promise.allSettled(
-      mainPage.internalLinks.slice(0, MAX_INTERNAL_LINKS).map(async (link) => {
-        const subUrl = await validateSafePublicUrl(link, { skipDnsLookup });
-        const fetched = await fetchHtmlWithSafeRedirects(subUrl, fetchImpl, skipDnsLookup);
-        if (!fetched) return null;
-        return parseHtmlPage(fetched.html, fetched.url);
-      }),
-    );
-
-    for (const outcome of subResults) {
-      if (outcome.status === 'fulfilled' && outcome.value) {
-        pages.push(outcome.value);
-      }
-    }
+  const pages = [mainPage];
+  for (const outcome of subResults) {
+    if (outcome.status === 'fulfilled' && outcome.value) pages.push(outcome.value);
   }
-
   notes.push(`Изучено страниц сайта: ${pages.length} (${mainResponse.url.hostname})`);
   return { pages, notes };
 }
@@ -541,7 +581,12 @@ interface WebSearchResult {
 async function collectOpenWebEvidence(
   params: { inn: ParsedRussianInn | null; companyName?: string; websiteHost?: string },
   fetchImpl: FetchLike,
+  signal?: AbortSignal,
 ): Promise<WebSearchResult> {
+  const timeout = () => {
+    const deadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  };
   const snippets: string[] = [];
   const notes: string[] = [];
   let dadataCompanyName: string | null = null;
@@ -553,7 +598,8 @@ async function collectOpenWebEvidence(
         'https://suggestions.dadata.ru/suggestions/api/4_1/rs/findById/party',
         {
           method: 'POST',
-          signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+          redirect: 'error',
+          signal: timeout(),
           headers: {
             'content-type': 'application/json',
             accept: 'application/json',
@@ -598,7 +644,7 @@ async function collectOpenWebEvidence(
       const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(queryParts.join(' '))}`;
       const res = await fetchImpl(searchUrl, {
         method: 'GET',
-        signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+        signal: timeout(),
         headers: {
           'user-agent': 'PlatformDeepSearchBot/1.0 (+https://platform.local)',
           accept: 'text/html',
@@ -794,6 +840,9 @@ export interface DeepSearchInput {
 export interface DeepSearchOptions {
   fetchImpl?: FetchLike;
   enableNetwork?: boolean;
+  onProgress?: (event: CrawlStreamEvent) => void;
+  brief?: CrawlBrief;
+  signal?: AbortSignal;
 }
 
 export interface DeepSearchOutput {
@@ -843,16 +892,39 @@ export async function runAgenticCompanyDeepSearch(
   const fetchImpl = options?.fetchImpl ?? fetch;
 
   // Layer 2: Website crawl (SSRF-safe, multi-page)
+  let previewSent = false;
+  const onProgress = options?.onProgress;
+  options?.signal?.throwIfAborted();
+  onProgress?.({ type: 'status', phase: 'connecting' });
   let crawledPages: ParsedHtmlPage[] = [];
   if (validatedUrl && networkEnabled) {
     sourcesChecked.push('website_crawl');
-    const crawlResult = await crawlWebsite(validatedUrl, fetchImpl, Boolean(options?.fetchImpl));
+    const crawlResult = await crawlWebsite(validatedUrl, {
+      ...options,
+      onProgress:
+        onProgress &&
+        ((event) => {
+          if (event.type === 'page') previewSent = true;
+          onProgress(event);
+        }),
+    });
     crawledPages = crawlResult.pages;
     notes.push(...crawlResult.notes);
   } else if (validatedUrl) {
     notes.push(
       `URL сайта ${validatedUrl.hostname} проверен (сетевой обход отключён в текущем режиме)`,
     );
+  }
+
+  if (onProgress && !previewSent) {
+    onProgress({
+      type: 'fallback',
+      reason: !validatedUrl ? 'no_website' : networkEnabled ? 'blocked' : 'network_disabled',
+      page: buildBriefFallbackPreview(
+        options?.brief ?? { problem: input.descriptionHint },
+        validatedUrl,
+      ),
+    });
   }
 
   // Layer 3: Open-web search / optional DaData free tier
@@ -871,6 +943,7 @@ export async function runAgenticCompanyDeepSearch(
         websiteHost: validatedUrl?.hostname,
       },
       fetchImpl,
+      options?.signal,
     );
     notes.push(...webSearch.notes);
   }
@@ -889,6 +962,8 @@ export async function runAgenticCompanyDeepSearch(
   const websiteTextCorpus = crawledPages.map((p) => p.visibleText).join('\n');
 
   // Layer 4: LLM Gateway synthesis with deterministic heuristic fallback
+  options?.signal?.throwIfAborted();
+  onProgress?.({ type: 'status', phase: 'extracting' });
   sourcesChecked.push('llm_synthesis');
   const promptContext = [
     input.companyName ? `Название от пользователя: ${input.companyName}` : null,
@@ -909,7 +984,7 @@ export async function runAgenticCompanyDeepSearch(
     .filter(Boolean)
     .join('\n');
 
-  const llmOutput = await llmGateway.complete({
+  const completion = llmGateway.complete({
     operation: 'business_profile.deep_search',
     temperature: 0.2,
     messages: [
@@ -925,6 +1000,9 @@ export async function runAgenticCompanyDeepSearch(
     ],
   });
 
+  const llmOutput = options?.signal
+    ? await awaitWithAbort(completion, options.signal)
+    : await completion;
   const llmParsed = parseLlmJsonOutput(llmOutput.content);
 
   const hasWebsiteEvidence = crawledPages.length > 0;

@@ -9,6 +9,7 @@ import {
   CustomerSelectCollaborationFormatRequestSchema,
   MarkExternalCollaborationMilestoneRequestSchema,
   ProjectCollaborationOverviewResponseSchema,
+  ReopenAgreementRequestSchema,
   ResumeProjectSearchRequestSchema,
   SuggestSafeDealInThreadRequestSchema,
   ThreadCollaborationStateResponseSchema,
@@ -20,6 +21,7 @@ import {
   getProjectCollaboration,
   getThreadCollaboration,
   markExternalCollaborationMilestone,
+  reopenUnfundedAgreement,
   respondToCollaborationFormat,
   resumeProjectSearch,
   reviewCommercialProposal,
@@ -93,7 +95,7 @@ const createProposalRoute = createRoute({
   method: 'post',
   path: '/threads/{threadId}/proposals',
   tags: ['Collaboration'],
-  summary: 'Verified executor sends a new versioned commercial proposal',
+  summary: 'Send a versioned commercial proposal or bilateral agreement offer',
   request: {
     params: ThreadIdParamSchema,
     body: {
@@ -354,7 +356,12 @@ export const collaborationRoutes = new OpenAPIHono({
   .openapi(reviewProposalRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     const { proposalId } = c.req.valid('param');
-    const result = await reviewCommercialProposal(user, proposalId, c.req.valid('json'));
+    const result = await reviewCommercialProposal(
+      user,
+      proposalId,
+      c.req.valid('json'),
+      c.req.header('authorization'),
+    );
     return c.json(result, 200);
   })
   .openapi(suggestSafeDealRoute, async (c) => {
@@ -381,6 +388,42 @@ export const collaborationRoutes = new OpenAPIHono({
     const result = await markExternalCollaborationMilestone(user, threadId, c.req.valid('json'));
     return c.json(result, 200);
   })
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/threads/{threadId}/reopen-agreement',
+      tags: ['Collaboration'],
+      request: {
+        params: ThreadIdParamSchema,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: ReopenAgreementRequestSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Переговоры по офферу',
+          content: { 'application/json': { schema: ThreadCollaborationStateResponseSchema } },
+        },
+        400: validationError,
+        401: unauthorizedError,
+        403: forbiddenError,
+        404: notFoundError,
+        409: conflictError,
+      },
+    }),
+    async (c) => {
+      const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+      return c.json(
+        await reopenUnfundedAgreement(
+          user,
+          c.req.valid('param').threadId,
+          c.req.valid('json').reason,
+        ),
+        200,
+      );
+    },
+  )
   .openapi(resumeSearchRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     const { sessionId } = c.req.valid('param');

@@ -1,0 +1,74 @@
+.select {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+}
+.select.select select {
+  appearance: none;
+  width: 100%;
+  margin: 0;
+  padding-inline-end: 40px !important;
+}
+@supports (appearance: base-select) {
+  .select.select select {
+    appearance: base-select;
+    display: flex;
+    align-items: center;
+  }
+  .select select::picker-icon {
+    content: none;
+    display: none;
+  }
+}
+.select > svg {
+  pointer-events: none;
+  position: absolute;
+  right: 14px;
+  color: #464350;
+  transition: transform 0.15s;
+}
+.select select:open + svg {
+  transform: rotate(180deg);
+}
+.code {
+  display: grid;
+  position: relative;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  width: min(100%, 336px);
+}
+.code input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  height: 100%;
+  cursor: text;
+  z-index: 1;
+}
+.code span {
+  display: grid;
+  place-items: center;
+  height: 72px;
+  font: 550 30px / 1 var(--pd-font);
+  border: 1px solid #d8d6e1;
+  background: #faf9fc;
+  border-radius: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.code span:empty::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #b5b2c3;
+}
+.code:focus-within span[data-active="true"] {
+  background: white;
+  border-color: #624dcc;
+  box-shadow: 0 0 0 3px #624dcc20;
+}
+.code input[aria-invalid="true"] ~ span {
+  border-color: #af3651;
+}

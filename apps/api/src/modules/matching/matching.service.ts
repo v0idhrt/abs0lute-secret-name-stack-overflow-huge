@@ -1,12 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { emitMatchingInvalidation } from '@api/core/matching-invalidation';
 import { recordDomainEvent } from '@api/core/metrics';
-import { getCurrentUserFromHeader } from '@api/modules/auth';
+import { objectStorage } from '@api/core/storage';
+import {
+  downloadCustomerAttachment,
+  putCustomerAttachment,
+} from '@api/core/storage/customer-attachment';
+import { appendMyReadNotificationIds, getCurrentUserFromHeader } from '@api/modules/auth';
 import {
   getCustomerWorkspaceForDiagnostic,
   getCustomerWorkspaceSnapshotByUserId,
 } from '@api/modules/business-profile';
+import { listProjectCollaborationEvents } from '@api/modules/collaboration';
 import {
   findContractorFullProfileById,
   findContractorFullProfileByOwnerUserId,
@@ -14,7 +20,12 @@ import {
   listAllContractorFullProfiles,
   listPublicVerifiedContractors,
 } from '@api/modules/contractor';
-import { getMyDiagnosticSession } from '@api/modules/diagnostic';
+import { listProjectDeals } from '@api/modules/deals';
+import {
+  findDiagnosticSessionTzInfo,
+  getMyDiagnosticSession,
+  listMyDiagnosticSessions,
+} from '@api/modules/diagnostic';
 import {
   assertNoCounterpartySelfDealing,
   checkCounterpartySelfDealing,
@@ -24,8 +35,11 @@ import {
   type AllowedDealFormat,
   type AuthUser,
   type CatalogueSortBy,
+  COLLABORATION_PROPOSAL_STATUS_LABELS,
   CONTRACTOR_AVAILABILITY_LABELS,
+  CONTRACTOR_ORGANIZATION_FORMAT_LABELS,
   CONTRACTOR_VERIFICATION_LABELS,
+  CONTRACTOR_WORK_FORMAT_LABELS,
   CORE_MATCHER_EMBEDDING_DIM,
   type CollaborationProposal,
   type CollaborationProposalTzSnapshot,
@@ -37,8 +51,10 @@ import {
   type ContractorVerificationLifecycleStatus,
   type ContractorVerificationStatus,
   type CustomerDecideBidRequest,
+  type CustomerNotification,
   type CustomerProjectMarketplaceState,
   computeNeutralCatalogueRotationHash,
+  DEFAULT_CUSTOMER_PREFERENCES,
   DESIRED_TIMELINE_LABELS,
   type DemoEvaluateMatchingRequest,
   type DemoEvaluateMatchingResponse,
@@ -47,6 +63,7 @@ import {
   type DiagnosticFinalResult,
   type DiagnosticSession,
   type EstimatedBudgetRange,
+  EXTERNAL_DEAL_STATUS_LABELS,
   type ExecutorProposalInboxItem,
   type FullTzAccessMode,
   type GrantFullTzAccessRequest,
@@ -67,6 +84,7 @@ import {
   type MatchingRun,
   type MatchingRunDetailResponse,
   matchDictionaryTermOrSynonym,
+  ORDER_BID_STATUS_LABELS,
   type OrderBid,
   type OrderBidCostType,
   type OrderBudgetMode,
@@ -80,6 +98,7 @@ import {
   type PublishMarketplaceOrderRequest,
   type ReputationSnapshot,
   type RespondCollaborationProposalRequest,
+  SAFE_DEAL_STATUS_LABELS,
   type SendCollaborationProposalsRequest,
   type SendCollaborationProposalsResponse,
   type SendOrderChatMessageRequest,
@@ -96,7 +115,7 @@ import {
   type WithdrawCollaborationProposalRequest,
 } from '@app/shared';
 import { hasContractorFullTzAccess } from './collaboration-bridge';
-import { activeBid, evaluateCatalogue } from './core-matcher-bridge';
+import { activeBid, evaluateCatalogue, rankingScore } from './core-matcher-bridge';
 import {
   buildEngineContractorRecord,
   buildMatchedContractorItemFromCandidate,
@@ -927,6 +946,16 @@ function matchesContractorCatalogueQuery(
 ): { matched: boolean; budgetNeedsClarification: boolean; queryScore: number } {
   const contractor = record.summary;
   const snapshot = record.reputationSnapshot;
+  if (
+    query.skill &&
+    !contractor.competencies.some((skill) => textMatches(skill, query.skill ?? ''))
+  ) {
+    return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+  }
+  const lead = contractor.matcherProfileMeta?.typicalLeadDays;
+  if (query.weeks !== undefined && (!lead || lead > query.weeks * 7)) {
+    return { matched: false, budgetNeedsClarification: false, queryScore: 0 };
+  }
 
   let queryScore = 0;
   if (query.q?.trim()) {
@@ -1409,7 +1438,16 @@ export async function listContractorCatalogue(
 ): Promise<ListContractorCatalogueResponse> {
   const user = await resolveOptionalUser(authHeader);
   const allRecords = await loadMergedEngineContractors();
-  const admittedRecords = allRecords.filter(isPubliclyAdmittedContractor);
+  if (query.favoriteOnly && user?.role !== 'customer') {
+    throw new AppError('FORBIDDEN_ROLE', 'Избранное доступно заказчикам', 403);
+  }
+  const favorites =
+    user?.role === 'customer' ? user.customerProfile.preferences?.favoriteContractorIds : undefined;
+  const admittedRecords = allRecords.filter(
+    (record) =>
+      isPubliclyAdmittedContractor(record) &&
+      (!query.favoriteOnly || favorites?.includes(record.id)),
+  );
 
   const matchedEntries = admittedRecords
     .map((record) => ({
@@ -1887,50 +1925,74 @@ export async function sendCollaborationProposals(
   const approvedTz = buildApprovedTechnicalSpec(session, result);
   const repository = getMatchingRepository();
 
-  const contractorIds = Array.from(new Set(input.contractorIds));
-  const engineContractors = await loadMergedEngineContractors();
-  const engineById = new Map(engineContractors.map((record) => [record.id, record]));
-  const selectedContractors = contractorIds.map((contractorId) => {
-    const record = engineById.get(contractorId);
-    if (!record) {
-      throw contractorNotFoundError();
-    }
-    if (record.lifecycleStatus !== 'approved') {
-      throw new AppError(
-        'CONTRACTOR_NOT_ELIGIBLE',
-        'Нельзя отправить приглашение неверифицированному или приостановленному исполнителю',
-        409,
-      );
-    }
-    if (record.reputationSnapshot.transactional.hasActiveBlockingRestriction) {
-      throw new AppError(
-        'CONTRACTOR_RESTRICTED',
-        'У исполнителя действует блокирующее ограничение на получение новых приглашений',
-        409,
-      );
-    }
-    return record.summary;
-  });
-
-  for (const contractor of selectedContractors) {
-    const contractorProfile = await findContractorFullProfileById(contractor.id);
-    await assertNoCounterpartySelfDealing({
-      customer: {
-        userId: user.id,
-        businessProfileId: workspace.profile.id,
-        organizationId: workspace.profile.organizationId ?? null,
-        inn: workspace.profile.inn,
-      },
-      contractor: {
-        contractorId: contractor.id,
-        ownerUserId: contractorProfile?.ownerUserId ?? getContractorOwnerUserId(contractor.id),
-        organizationId: contractorProfile?.organizationId ?? null,
-        inn: contractorProfile?.legalProfile.inn ?? null,
-      },
-    });
+  if (
+    (input.tzVersion !== undefined && input.tzVersion !== approvedTz.version) ||
+    (input.tzSnapshot && input.tzSnapshot.version !== approvedTz.version)
+  ) {
+    throw new AppError(
+      'STALE_TZ_VERSION',
+      'ТЗ изменилось. Проверьте актуальную версию перед отправкой',
+      409,
+    );
   }
 
-  const existingOrder = await repository.findMarketplaceOrderBySessionId(session.id);
+  const contractorIds = [...new Set(input.contractorIds)];
+  const [engineContractors, existingOrder] = await Promise.all([
+    loadMergedEngineContractors(),
+    repository.findMarketplaceOrderBySessionId(session.id),
+  ]);
+  if (session.tzDocument && existingOrder?.status === 'contractor_selected') {
+    throw new AppError('PRIMARY_CONTRACTOR_ALREADY_SELECTED', 'Исполнитель уже выбран', 409);
+  }
+  const engineById = new Map(engineContractors.map((record) => [record.id, record]));
+  const selectedContractors: ContractorSummary[] = [];
+  const failed: NonNullable<SendCollaborationProposalsResponse['failed']> = [];
+  for (const contractorId of contractorIds) {
+    try {
+      const record = engineById.get(contractorId);
+      if (!record) throw contractorNotFoundError();
+      if (record.lifecycleStatus !== 'approved') {
+        throw new AppError(
+          'CONTRACTOR_NOT_ELIGIBLE',
+          'Профиль исполнителя не верифицирован или приостановлен',
+          409,
+        );
+      }
+      if (record.reputationSnapshot.transactional.hasActiveBlockingRestriction) {
+        throw new AppError(
+          'CONTRACTOR_RESTRICTED',
+          'У исполнителя действует ограничение на получение приглашений',
+          409,
+        );
+      }
+      const profile = await findContractorFullProfileById(contractorId);
+      await assertNoCounterpartySelfDealing({
+        customer: {
+          userId: user.id,
+          businessProfileId: workspace.profile.id,
+          organizationId: workspace.profile.organizationId ?? null,
+          inn: workspace.profile.inn,
+        },
+        contractor: {
+          contractorId,
+          ownerUserId: profile?.ownerUserId ?? getContractorOwnerUserId(contractorId),
+          organizationId: profile?.organizationId ?? null,
+          inn: profile?.legalProfile.inn ?? null,
+        },
+      });
+      selectedContractors.push(record.summary);
+    } catch (error) {
+      if (
+        !session.tzDocument ||
+        contractorIds.length === 1 ||
+        !(error instanceof AppError) ||
+        error.statusCode >= 500
+      )
+        throw error;
+      failed.push({ contractorId, code: error.code, message: error.message });
+    }
+  }
+
   const industry =
     workspace.profile.industry.value ?? session.classification.industry ?? 'Не указана';
   const publicCompanyLabel = existingOrder?.publicCompanyLabel ?? workspace.profile.companyName;
@@ -1943,7 +2005,8 @@ export async function sendCollaborationProposals(
     approvedTz.estimatedBudgetRange.formattedLabel,
   );
   const approvedTzSnapshot = buildTzSnapshot(approvedTz);
-  const customerNote = result.customerNote ?? null;
+  const customerNote =
+    input.notes === undefined ? (result.customerNote ?? null) : input.notes || null;
   const coverLetter = input.coverLetter?.trim() || null;
   const createdProposals: CollaborationProposal[] = [];
   const nowIso = new Date().toISOString();
@@ -2101,9 +2164,8 @@ export async function sendCollaborationProposals(
 
   const allProposals = await repository.listProposalsBySessionId(workspace.profile.id, session.id);
 
-  recordDomainEvent('matching', 'send_proposals', 'ok');
-
-  return { createdProposals, allProposals };
+  recordDomainEvent('matching', 'send_proposals', failed.length ? 'partial' : 'ok');
+  return { createdProposals, allProposals, ...(failed.length ? { failed } : {}) };
 }
 
 export async function launchFastTrackCollaboration(
@@ -2298,6 +2360,7 @@ function buildChatMessage(input: {
   body: string;
   isSystem?: boolean;
   attachmentNames?: string[];
+  attachment?: OrderChatMessage['attachment'];
   createdAt: string;
 }): OrderChatMessage {
   return {
@@ -2311,6 +2374,7 @@ function buildChatMessage(input: {
     ...(input.attachmentNames && input.attachmentNames.length > 0
       ? { attachmentNames: input.attachmentNames }
       : {}),
+    ...(input.attachment ? { attachment: input.attachment } : {}),
     createdAt: input.createdAt,
   };
 }
@@ -2599,12 +2663,14 @@ export async function getExecutorMarketplaceOrders(
     isOrderOpenForMarketplace(order),
   );
   const projectedOrders = await Promise.all(
-    openOrders.map((order) =>
-      projectOrderForViewer(order, { role: 'executor', contractorId: executor.contractorId }),
+    openOrders.map(async (order) =>
+      (await isCurrentMarketplaceTz(order))
+        ? projectOrderForViewer(order, { role: 'executor', contractorId: executor.contractorId })
+        : null,
     ),
   );
   const orders = projectedOrders
-    .filter((order) => matchesFilter(order, filter))
+    .filter((order): order is MarketplaceOrder => order !== null && matchesFilter(order, filter))
     .sort((left, right) => right.publishedAt.localeCompare(left.publishedAt));
 
   const demoResponseQuota = await computeDemoResponseQuota(executor.contractorId);
@@ -2665,6 +2731,16 @@ async function rankMarketplaceBids(
   return [...bids].sort((a, b) => rank(a) - rank(b));
 }
 
+async function isCurrentMarketplaceTz(order: MarketplaceOrder): Promise<boolean> {
+  if (!order.requiresCurrentTz) return true;
+  const spec = await findDiagnosticSessionTzInfo(order.sessionId);
+  return Boolean(
+    spec?.approvedAt &&
+      spec.tzVersion === order.approvedTzSnapshot.version &&
+      (!order.tzApprovedAt || order.tzApprovedAt === spec.approvedAt),
+  );
+}
+
 export async function getCustomerProjectMarketplace(
   authHeader: string | undefined,
   sessionId: string,
@@ -2673,7 +2749,14 @@ export async function getCustomerProjectMarketplace(
   const session = await getMyDiagnosticSession(authHeader, sessionId);
   const repository = getMatchingRepository();
   const rawOrder = await repository.findMarketplaceOrderBySessionId(session.id);
-  const order = rawOrder ? await projectOrderForViewer(rawOrder, { role: 'customer' }) : null;
+  const order = rawOrder
+    ? await projectOrderForViewer(
+        (await isCurrentMarketplaceTz(rawOrder))
+          ? rawOrder
+          : { ...rawOrder, publicationLifecycle: 'paused', status: 'paused' },
+        { role: 'customer' },
+      )
+    : null;
   const bids = order
     ? await repository.listOrderBidsByOrderId(order.id)
     : await repository.listOrderBidsBySessionId(session.id);
@@ -2840,6 +2923,18 @@ export async function publishMarketplaceOrder(
   const existing = await repository.findMarketplaceOrderBySessionId(session.id);
   const nowIso = new Date().toISOString();
 
+  const document = session.tzDocument;
+  if (document) {
+    const hasBudget = document.budgetMin !== null || document.budgetMax !== null;
+    input = {
+      ...input,
+      budgetMode: input.budgetMode ?? (hasBudget ? 'range' : 'negotiable'),
+      budgetMinRub: input.budgetMinRub === undefined ? document.budgetMin : input.budgetMinRub,
+      budgetMaxRub: input.budgetMaxRub === undefined ? document.budgetMax : input.budgetMaxRub,
+      timelineMode: input.timelineMode ?? 'duration_days',
+      durationDays: input.durationDays ?? document.weeksMax * 7,
+    };
+  }
   const industry =
     workspace.profile.industry.value ?? session.classification.industry ?? 'Не указана';
   const publicCompanyLabel = input.hideCompanyName
@@ -2880,11 +2975,32 @@ export async function publishMarketplaceOrder(
 
   const solutionType =
     input.solutionType?.trim() || SOLUTION_APPROACH_LABELS[approvedTz.recommendedApproach];
-  const approvedTzSnapshot = buildTzSnapshot(approvedTz);
+  const company = session.companyContext?.company || workspace.profile.companyName;
+  const website = session.companyContext?.website || workspace.profile.website;
+  const confidential = [
+    input.hideCompanyName ? company : null,
+    input.hideWebsite ? website : null,
+    input.hideWebsite && website && URL.canParse(website) ? new URL(website).host : null,
+  ].filter((value): value is string => Boolean(value));
+  const publicText = (value: string) =>
+    confidential.reduce((text, item) => text.replaceAll(item, '[скрыто]'), value);
+  const snapshot = buildTzSnapshot(approvedTz);
+  const approvedTzSnapshot = {
+    title: publicText(snapshot.title),
+    version: snapshot.version,
+    executiveSummary: publicText(snapshot.executiveSummary),
+    sections: snapshot.sections.map((section) => ({
+      ...section,
+      content:
+        document && section.id === 'context' && (input.hideCompanyName || input.hideWebsite)
+          ? [industry, session.companyContext?.scale].filter(Boolean).join(' · ')
+          : publicText(section.content),
+    })),
+  };
   const shortBrief = buildOrderShortBrief({
     industry,
     publicCompanyLabel,
-    businessProblem: result.taskCard.confirmedProblem,
+    businessProblem: publicText(result.taskCard.confirmedProblem),
     solutionType,
     sections: approvedTzSnapshot.sections,
     budgetLabel: budget.budgetLabel,
@@ -2910,17 +3026,18 @@ export async function publishMarketplaceOrder(
   }
 
   const order: MarketplaceOrder = {
+    ...(document ? { requiresCurrentTz: true, tzApprovedAt: approvedTz.approvedAt } : {}),
     id: existing?.id ?? `order-${randomUUID()}`,
     sessionId: session.id,
     businessProfileId: workspace.profile.id,
     businessRequestId: session.businessRequestId,
     createdByUserId: user.id,
-    title: input.title?.trim() || existing?.title || projectTitleFor(result),
+    title: publicText(input.title?.trim() || existing?.title || projectTitleFor(result)),
     publicCompanyLabel,
     companyWebsite: input.hideWebsite ? null : workspace.profile.website,
     industry,
-    businessProblem: result.taskCard.confirmedProblem,
-    proposedSolutionSummary: approvedTz.executiveSummary,
+    businessProblem: publicText(result.taskCard.confirmedProblem),
+    proposedSolutionSummary: publicText(approvedTz.executiveSummary),
     recommendedApproach: approvedTz.recommendedApproach,
     isAiNeeded: approvedTz.isAiNeeded,
     solutionType,
@@ -3136,6 +3253,13 @@ export async function updateMarketplaceOrderLifecycle(
     );
   }
 
+  if (
+    (input.action === 'resume' || input.action === 'publish') &&
+    !(await isCurrentMarketplaceTz(order))
+  ) {
+    throw new AppError('STALE_TZ_VERSION', 'Опубликуйте актуальную версию ТЗ', 409);
+  }
+
   const nowIso = new Date().toISOString();
   let nextStatus: MarketplaceOrder['status'] = order.status;
   let nextLifecycle: OrderPublicationLifecycle = order.publicationLifecycle ?? 'published';
@@ -3202,7 +3326,7 @@ export async function submitOrderBid(
       inn: bidContractorProfile?.legalProfile.inn ?? null,
     },
   });
-  if (!isOrderOpenForMarketplace(order)) {
+  if (!isOrderOpenForMarketplace(order) || !(await isCurrentMarketplaceTz(order))) {
     throw new AppError('ORDER_NOT_OPEN', 'Заказ уже не принимает новые отклики', 409);
   }
   if (!executor.isApproved && executor.lifecycleStatus !== 'approved') {
@@ -3371,6 +3495,7 @@ export async function submitOrderBid(
   });
 
   const bid: OrderBid = {
+    tzVersion: order.approvedTzSnapshot.version,
     id: bidId,
     orderId: order.id,
     sessionId: order.sessionId,
@@ -3739,26 +3864,40 @@ export async function decideOrderBid(
     throw orderNotFoundError();
   }
 
+  const decision = input.decision === 'in_review' ? 'under_review' : input.decision;
   const nowIso = new Date().toISOString();
+  if (bid.status === decision) return bid;
+  if (
+    !['sent', 'under_review', 'in_discussion'].includes(bid.status) ||
+    (bid.tzVersion !== undefined && bid.tzVersion !== order.approvedTzSnapshot.version)
+  ) {
+    throw new AppError(
+      'INVALID_BID_TRANSITION',
+      'Отклик закрыт или относится к прошлой версии ТЗ',
+      409,
+    );
+  }
+  if (
+    decision === 'selected' &&
+    (!isOrderOpenForMarketplace(order) || !(await isCurrentMarketplaceTz(order)))
+  ) {
+    throw new AppError(
+      'ORDER_NOT_OPEN',
+      'Выбор исполнителя доступен для актуальной публикации',
+      409,
+    );
+  }
   const terminationReason =
-    input.decision === 'rejected'
+    decision === 'rejected'
       ? input.reason?.trim() || input.message?.trim() || 'Отклонено заказчиком'
       : (bid.terminationReason ?? null);
-  const savedBid = await repository.saveOrderBid({
-    ...bid,
-    status: input.decision,
-    terminationReason,
-    updatedAt: nowIso,
-  });
+  const nextBid: OrderBid = { ...bid, status: decision, terminationReason, updatedAt: nowIso };
+  const savedBid =
+    decision === 'selected'
+      ? await repository.selectOrderBid(nextBid, order.approvedTzSnapshot.version)
+      : await repository.saveOrderBid(nextBid);
 
-  if (input.decision === 'selected') {
-    await repository.saveMarketplaceOrder({
-      ...order,
-      status: 'contractor_selected',
-      publicationLifecycle: 'paused',
-      updatedAt: nowIso,
-    });
-  } else if (input.decision === 'in_discussion' && order.status === 'open') {
+  if (decision === 'in_discussion' && order.status === 'open') {
     await repository.saveMarketplaceOrder({
       ...order,
       status: 'in_negotiation',
@@ -3786,7 +3925,7 @@ export async function decideOrderBid(
     );
   }
 
-  recordDomainEvent('matching', 'decide_bid', input.decision);
+  recordDomainEvent('matching', 'decide_bid', decision);
   return savedBid;
 }
 
@@ -3839,11 +3978,7 @@ function canAccessThread(
   return false;
 }
 
-export async function sendOrderThreadMessage(
-  authHeader: string | undefined,
-  threadId: string,
-  input: SendOrderChatMessageRequest,
-): Promise<OrderChatThread> {
+async function requireAccessibleThread(authHeader: string | undefined, threadId: string) {
   const user = await requireAnyRole(authHeader, ['customer', 'executor', 'curator']);
   const repository = getMatchingRepository();
   const thread = await repository.findOrderThreadById(threadId);
@@ -3855,10 +3990,19 @@ export async function sendOrderThreadMessage(
     throw new AppError('THREAD_ACCESS_DENIED', 'Нет доступа к этой переписке', 403);
   }
 
+  return { user, thread, repository };
+}
+
+export async function sendOrderThreadMessage(
+  authHeader: string | undefined,
+  threadId: string,
+  input: SendOrderChatMessageRequest,
+): Promise<OrderChatThread> {
+  const { user, thread, repository } = await requireAccessibleThread(authHeader, threadId);
   const senderRole: OrderChatMessage['senderRole'] =
     user.role === 'customer' ? 'customer' : user.role === 'curator' ? 'curator' : 'executor';
-  const updated = appendThreadMessage(
-    thread,
+  const saved = await repository.appendOrderThreadMessage(
+    thread.id,
     buildChatMessage({
       threadId: thread.id,
       senderUserId: user.id,
@@ -3866,10 +4010,304 @@ export async function sendOrderThreadMessage(
       senderName: user.fullName,
       body: input.body,
       attachmentNames: input.attachmentNames,
+      attachment: input.attachment,
       createdAt: new Date().toISOString(),
     }),
   );
-  const saved = await repository.saveOrderThread(updated);
   recordDomainEvent('matching', 'send_thread_message', senderRole);
   return toPublicThread(saved);
+}
+
+export async function sendOrderThreadAttachment(
+  authHeader: string | undefined,
+  threadId: string,
+  body: string,
+  rawFile: unknown,
+) {
+  await requireAccessibleThread(authHeader, threadId);
+  const { attachment, key } = await putCustomerAttachment(
+    `order-threads/${threadId}`,
+    rawFile,
+    false,
+  );
+  try {
+    return await sendOrderThreadMessage(authHeader, threadId, { body, attachment });
+  } catch (error) {
+    await objectStorage.deleteObject(key).catch(() => {});
+    throw error;
+  }
+}
+
+export async function downloadOrderThreadAttachment(
+  authHeader: string | undefined,
+  threadId: string,
+  attachmentId: string,
+) {
+  const { thread } = await requireAccessibleThread(authHeader, threadId);
+  const attachment = thread.messages.find(
+    (item) => item.attachment?.id === attachmentId,
+  )?.attachment;
+  if (!attachment) throw new AppError('ATTACHMENT_NOT_FOUND', 'Файл не найден', 404);
+  return downloadCustomerAttachment(`order-threads/${threadId}`, attachment);
+}
+
+export async function getCustomerRecommendations(
+  authHeader: string | undefined,
+  sessionId: string,
+  withHistory: boolean,
+) {
+  const repository = getMatchingRepository();
+  const current = await triggerProjectMatching(authHeader, sessionId);
+  const run = current.candidates.some((candidate) => candidate.rankPosition && !candidate.baseRank)
+    ? await triggerProjectMatching(authHeader, sessionId, {
+        forceRecalculate: true,
+        rotationSeed: current.run.rotationKey,
+      })
+    : current;
+  const bids = await repository.listOrderBidsBySessionId(sessionId);
+  const list = [
+    ...run.topRecommendations,
+    ...run.otherSuitableCandidates,
+    ...run.conditionalCandidates,
+    ...run.riskSeparatedCandidates,
+  ];
+  const candidates = new Map(
+    run.candidates.map((candidate) => [candidate.contractorId, candidate]),
+  );
+  const contracts = list.map((item, index) => {
+    const { contractor, coreMatcherAnalytics: analytics } = item;
+    const candidate = candidates.get(contractor.id);
+    const demo =
+      contractor.isDemoSyntheticData ?? contractor.reputationSnapshot?.isDemoSyntheticData ?? false;
+    const verifiedCases = contractor.cases
+      .filter(
+        (entry) =>
+          !entry.isNda &&
+          (entry.verificationLevel === 'verified' ||
+            (!entry.verificationLevel && Boolean(entry.verifiedResultKpi))),
+      )
+      .map((entry) => ({
+        ...entry,
+        summary: entry.solutionDelivered,
+        outcome: entry.verifiedResultKpi,
+        demo,
+      }));
+    const details = [
+      contractor.organizationFormat
+        ? CONTRACTOR_ORGANIZATION_FORMAT_LABELS[contractor.organizationFormat]
+        : null,
+      contractor.workFormat ? CONTRACTOR_WORK_FORMAT_LABELS[contractor.workFormat] : null,
+      contractor.city,
+      ...contractor.industries,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const results =
+      contractor.reputationSnapshot?.verifiedImplementationResults
+        .filter((result) => result.isPubliclyDisclosed)
+        .map((metric) => ({
+          ...metric,
+          title: metric.metricName,
+          summary:
+            metric.contextNote ?? metric.measurementPeriodLabel ?? metric.verificationStatusLabel,
+          outcome: `${metric.beforeValueLabel} → ${metric.afterValueLabel} ${metric.unit}`,
+          delivery: metric.verificationStatusLabel,
+          impact:
+            metric.effectState === 'positive' ? 1 : metric.effectState === 'negative' ? -1 : 0,
+          verified: true,
+          demo,
+        })) ?? [];
+    const bid = bids.find((entry) => entry.contractorId === contractor.id && activeBid(entry));
+    const price = bid?.proposedCostRub ?? bid?.proposedCostMaxRub ?? contractor.minBudgetRub;
+    const days = bid?.proposedTimelineDays ?? contractor.matcherProfileMeta?.typicalLeadDays;
+    const historyRank = candidate?.rankPosition ?? index + 1;
+    const baseRank = candidate?.baseRank ?? historyRank;
+    return {
+      id: contractor.id,
+      name: contractor.name,
+      about: contractor.description,
+      level:
+        TRANSACTIONAL_RELIABILITY_LABELS[
+          contractor.transactionalReputation?.level ?? 'no_safe_deals'
+        ],
+      directions: contractor.services,
+      technologies: contractor.systemsStack,
+      skills: contractor.competencies,
+      details,
+      profile: contractor,
+      verified: true,
+      compatibility: analytics ? Math.round(analytics.similarity * 100) : item.relevanceScore,
+      score: analytics ? Math.round(rankingScore(analytics) * 100) : item.relevanceScore,
+      baseRank,
+      historyRank,
+      historyAdjustment: baseRank - historyRank,
+      reasons: item.matchArguments,
+      verifiedCases,
+      results,
+      demo,
+      quoteEstimate: price != null && days ? { price, weeks: Math.ceil(days / 7) } : undefined,
+      industry: item.relevantCases[0]?.clientIndustry ?? contractor.industries[0] ?? null,
+      kind: item.relevantCases[0]?.solutionTypes?.[0] ?? contractor.solutionTypes?.[0] ?? null,
+    };
+  });
+  const rankKey = withHistory ? 'historyRank' : 'baseRank';
+  recordDomainEvent('matching', 'customer_recommendations', 'ok');
+  return {
+    withHistory,
+    tzVersion: run.run.specificationVersionNumber,
+    contractors: contracts.sort((left, right) => left[rankKey] - right[rankKey]),
+  };
+}
+
+export async function getCustomerProjectActivity(user: Extract<AuthUser, { role: 'customer' }>) {
+  const repository = getMatchingRepository();
+  const [allOrders, allBids, { deals }] = await Promise.all([
+    repository.listMarketplaceOrders(),
+    repository.listOrderBids(),
+    listProjectDeals(user, {}),
+  ]);
+  const orders = allOrders.filter((order) => order.createdByUserId === user.id);
+  const orderIds = new Set(orders.map((order) => order.id));
+  return { orders, bids: allBids.filter((bid) => orderIds.has(bid.orderId)), deals };
+}
+
+async function buildCustomerNotifications(authHeader: string | undefined) {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const repository = getMatchingRepository();
+  const [{ sessions }, { bids, deals }, { threads }] = await Promise.all([
+    listMyDiagnosticSessions(authHeader),
+    getCustomerProjectActivity(user),
+    listOrderThreads(authHeader),
+  ]);
+  const sessionIds = new Set(sessions.map((item) => item.id));
+  const [proposalLists, eventLists] = await Promise.all([
+    Promise.all(
+      sessions.map((session) =>
+        repository.listProposalsBySessionId(workspace.profile.id, session.id),
+      ),
+    ),
+    Promise.all(sessions.map((session) => listProjectCollaborationEvents(session.id))),
+  ]);
+  const preferences = user.customerProfile.preferences ?? DEFAULT_CUSTOMER_PREFERENCES;
+  const read = new Set(preferences.readNotificationIds);
+  const notifications: CustomerNotification[] = [];
+  const add = (key: string, event: Omit<CustomerNotification, 'id' | 'read'>) => {
+    const id = createHash('sha256').update(`${event.kind}:${key}`).digest('hex');
+    notifications.push({ ...event, id, read: read.has(id) });
+  };
+  const threadByProposal = new Map(threads.map((thread) => [thread.proposalId, thread]));
+  for (const proposal of proposalLists.flat()) {
+    for (const history of proposal.statusHistory ?? []) {
+      if (history.status === 'sent' || history.status === 'withdrawn') continue;
+      const at = new Date(history.at).toISOString();
+      add([proposal.id, at, history.status, history.tzVersion].join(':'), {
+        kind: 'invitation',
+        sessionId: proposal.sessionId,
+        threadId: threadByProposal.get(proposal.id)?.id ?? null,
+        contractorId: proposal.contractorId,
+        title: `${proposal.contractorName} · ${COLLABORATION_PROPOSAL_STATUS_LABELS[history.status]}`,
+        detail: proposal.approvedTzSnapshot.title,
+        createdAt: at,
+      });
+    }
+  }
+  for (const bid of bids) {
+    const entries = (bid.statusHistory ?? []).filter(
+      (entry, index) => index === 0 || entry.status === 'sent' || entry.status === 'withdrawn',
+    );
+    for (const entry of entries) {
+      add(`${bid.id}:${entry.at}:${entry.status}`, {
+        kind: 'reply',
+        sessionId: bid.sessionId,
+        threadId: bid.threadId,
+        contractorId: bid.contractorId,
+        title: `${bid.contractorName} · ${ORDER_BID_STATUS_LABELS[entry.status]}`,
+        detail: bid.orderTitle,
+        createdAt: entry.at,
+      });
+    }
+  }
+  for (const thread of threads) {
+    for (const message of thread.messages) {
+      if (message.senderRole !== 'executor' && message.senderRole !== 'curator') continue;
+      add(message.id, {
+        kind: 'chat',
+        sessionId: thread.sessionId,
+        threadId: thread.id,
+        contractorId: thread.contractorId,
+        title: `${message.senderName} · Новое сообщение`,
+        detail: (message.body || message.attachment?.name || '').slice(0, 200),
+        createdAt: message.createdAt,
+      });
+    }
+  }
+  for (const event of eventLists.flat()) {
+    if (event.actorRole === 'customer') continue;
+    add(event.id, {
+      kind: 'agreement',
+      sessionId: event.sessionId,
+      threadId: event.threadId,
+      contractorId: event.contractorId,
+      title: 'Согласование условий',
+      detail: event.summary,
+      createdAt: event.createdAt,
+    });
+  }
+  for (const deal of deals) {
+    const status = deal.safeDealStatus
+      ? SAFE_DEAL_STATUS_LABELS[deal.safeDealStatus]
+      : deal.externalStatus
+        ? EXTERNAL_DEAL_STATUS_LABELS[deal.externalStatus]
+        : 'Сделка';
+    add(`${deal.id}:${deal.updatedAt}`, {
+      kind: 'deal',
+      sessionId: deal.sessionId,
+      threadId: deal.threadId,
+      contractorId: deal.contractorId,
+      title: `${deal.contractorName} · ${status}`,
+      detail: deal.projectTitle,
+      createdAt: deal.updatedAt,
+    });
+    if (deal.acceptedAt)
+      add(`${deal.id}:${deal.acceptedAt}`, {
+        kind: 'result',
+        sessionId: deal.sessionId,
+        threadId: deal.threadId,
+        contractorId: deal.contractorId,
+        title: 'Результат принят',
+        detail: deal.projectTitle,
+        createdAt: deal.acceptedAt,
+      });
+  }
+  // Deal seeds can predate a persisted diagnostic session.
+  const visible = notifications.filter(
+    (item) => sessionIds.has(item.sessionId) || item.kind === 'deal' || item.kind === 'result',
+  );
+  return {
+    preferences,
+    notifications: visible.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+  };
+}
+
+export async function getMyCustomerNotifications(authHeader: string | undefined) {
+  const { preferences, notifications } = await buildCustomerNotifications(authHeader);
+  return {
+    notifications,
+    notificationsMuted: preferences.notificationsMuted,
+    unreadCount: notifications.filter((item) => !item.read).length,
+  };
+}
+
+export async function markMyCustomerNotificationsRead(
+  authHeader: string | undefined,
+  ids: string[],
+) {
+  const { notifications } = await buildCustomerNotifications(authHeader);
+  const visibleIds = new Set(notifications.map((item) => item.id));
+  await appendMyReadNotificationIds(
+    authHeader,
+    ids.filter((id) => visibleIds.has(id)),
+  );
+  recordDomainEvent('matching', 'customer_notifications_read', 'ok');
+  return getMyCustomerNotifications(authHeader);
 }

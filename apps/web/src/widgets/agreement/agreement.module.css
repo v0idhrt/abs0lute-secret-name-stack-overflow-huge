@@ -1,0 +1,112 @@
+.panel,
+.groups,
+.editor,
+.panel label,
+.panel section,
+.status {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.panel {
+  padding: clamp(16px, 2vw, 28px);
+  border-radius: 24px;
+  border: 1px solid var(--pd-line, #e6e4ed);
+  background: white;
+}
+.panel h3,
+.panel h4,
+.panel p,
+.panel dl,
+.panel dd {
+  margin: 0;
+}
+.panel p,
+.panel dd {
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.panel h3 {
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.panel label {
+  gap: 6px;
+  font-size: 15px;
+}
+.panel :is(input, textarea, select) {
+  font: inherit;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid #dedce8;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  background: #faf9fd;
+}
+.panel summary {
+  cursor: pointer;
+  color: #5441ae;
+  padding: 6px 0;
+}
+.panel details details {
+  padding: 8px 12px;
+  border-bottom: 1px solid #eee;
+}
+.panel fieldset,
+.panel section {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 16px 0;
+  border-top: 1px solid #e6e4ed;
+}
+.panel legend,
+.panel h4 {
+  font-size: 18px;
+  font-weight: 600;
+  padding: 0 10px 0 0;
+}
+.panel dt,
+.panel fieldset p {
+  color: #605e70;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.panel .editor {
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+.wide {
+  grid-column: 1 / -1;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.panel button {
+  justify-self: start;
+}
+.panel button[data-variant="primary"] {
+  background: #604aca;
+  color: white;
+}
+.panel [role="alert"] {
+  color: #a02446;
+}
+.status {
+  padding: 18px;
+  gap: 6px;
+  background: #f0edff;
+  border-radius: 18px;
+  color: #3a3076;
+}

@@ -5,6 +5,7 @@ import { getCustomerWorkspaceSnapshotByUserId } from '@api/modules/business-prof
 import { findContractorFullProfileById } from '@api/modules/contractor';
 import {
   cancelUnstartedDealForSearchResumption,
+  completeExternalProjectDeal,
   createDealFromAgreedCollaboration,
 } from '@api/modules/deals';
 import { type DiagnosticSessionTzInfo, findDiagnosticSessionTzInfo } from '@api/modules/diagnostic';
@@ -299,7 +300,7 @@ function resolveUnifiedStatus(input: {
 
 async function requireSession(sessionId: string): Promise<DiagnosticSessionTzInfo> {
   const session = await findDiagnosticSessionTzInfo(sessionId);
-  if (!session) {
+  if (!session || (session.requiresExplicitApproval && !session.approvedAt)) {
     throw new AppError(
       'COLLABORATION_TZ_NOT_APPROVED',
       'Сотрудничество доступно только после завершения диагностики и утверждения ТЗ',
@@ -823,23 +824,33 @@ export async function createCommercialProposal(
   const thread = await requireThread(threadId);
   const session = await requireSession(thread.sessionId);
   const role = await resolveParticipantRole(thread, session, user);
-  if (role !== 'executor') {
+  if (role !== 'executor' && (role !== 'customer' || !input.agreement)) {
     throw new AppError('EXECUTOR_ONLY', 'КП формирует только исполнитель', 403);
   }
-  const executor = await resolveExecutorContext(user);
-  if (executor.contractorId !== thread.contractorId && thread.contractorOwnerUserId !== user.id) {
-    throw new AppError(
-      'COLLABORATION_NOT_PARTICIPANT',
-      'КП можно отправить только от имени исполнителя этой переписки',
-      403,
-    );
+  if (role === 'customer') {
+    await requireCustomerOwnsSession(user, session);
+  } else {
+    const executor = await resolveExecutorContext(user);
+    if (!executor.isApproved) {
+      throw new AppError(
+        'CONTRACTOR_NOT_VERIFIED',
+        'Создание КП доступно только верифицированному исполнителю',
+        403,
+      );
+    }
   }
-  if (!executor.isApproved) {
-    throw new AppError(
-      'CONTRACTOR_NOT_VERIFIED',
-      'Создание КП доступно только верифицированному исполнителю',
-      403,
-    );
+  if (input.agreement?.format === 'safe_deal') {
+    const { startDate, metrics } = input.agreement;
+    if (
+      metrics.some((metric) => metric.measurementDate <= startDate) ||
+      new Set(metrics.map((metric) => metric.name.toLowerCase())).size !== metrics.length
+    ) {
+      throw new AppError(
+        'INVALID_AGREEMENT_METRICS',
+        'Укажите разные показатели и даты замеров после начала работ',
+        400,
+      );
+    }
   }
   await assertNoSelfDealingForCollaboration(thread, session);
   if (input.startConditions.includes('custom') && !input.customStartCondition?.trim()) {
@@ -853,6 +864,28 @@ export async function createCommercialProposal(
   const repository = getCollaborationRepository();
   const existing = await repository.listProposalsByThreadId(thread.id);
   const maxVersion = existing.reduce((max, proposal) => Math.max(max, proposal.version), 0);
+  if (input.expectedVersion !== undefined && input.expectedVersion !== maxVersion) {
+    throw new AppError(
+      'PROPOSAL_VERSION_OUTDATED',
+      'Условия изменились. Откройте актуальную версию',
+      409,
+    );
+  }
+  const proposalFormat = input.agreement?.format;
+  if (
+    proposalFormat === 'external' &&
+    (await resolveProjectAllowedDealFormat(
+      session.businessProfileId,
+      session.sessionId,
+      thread.contractorId,
+    )) === 'safe_deal_only'
+  ) {
+    throw new AppError(
+      'SAFE_DEAL_ONLY_RESTRICTION',
+      'Для проекта разрешена только безопасная сделка',
+      409,
+    );
+  }
   const version = maxVersion + 1;
   const proposalGroupId = existing[0]?.proposalGroupId ?? `proposal-group-${randomUUID()}`;
   const now = nowIso();
@@ -860,6 +893,7 @@ export async function createCommercialProposal(
   const proposal: CommercialProposalVersion = {
     id: `commercial-proposal-${randomUUID()}`,
     proposalGroupId,
+    ...(input.agreement ? { agreement: input.agreement, proposedByRole: role } : {}),
     version,
     sessionId: thread.sessionId,
     threadId: thread.id,
@@ -890,6 +924,13 @@ export async function createCommercialProposal(
 
   const negotiation = await resolveNegotiation(thread, session);
   const dealAlreadyCreated = negotiation.linkedDealId !== null;
+  if (input.agreement && dealAlreadyCreated) {
+    throw new AppError(
+      'AGREEMENT_ALREADY_CONCLUDED',
+      'Изменения согласованной сделки подаются в её карточке',
+      409,
+    );
+  }
 
   const superseded: CommercialProposalVersion[] = [];
   if (!dealAlreadyCreated) {
@@ -927,13 +968,13 @@ export async function createCommercialProposal(
     threadId: thread.id,
     contractorId: thread.contractorId,
     user,
-    actorRole: 'executor',
+    actorRole: role,
     actorName: user.fullName,
     eventType: version > 1 ? 'proposal_version_sent' : 'proposal_sent',
     summary:
       version > 1
-        ? `Исполнитель отправил новую версию КП v${version}; предыдущая версия заменена`
-        : `Исполнитель отправил КП v${version}`,
+        ? `${SYSTEM_PARTY[role]} отправил новую версию КП v${version}; предыдущая версия заменена`
+        : `${SYSTEM_PARTY[role]} отправил КП v${version}`,
     tzVersion: proposal.tzVersion,
     proposalVersion: proposal.version,
     costRub: proposal.costRub,
@@ -946,7 +987,7 @@ export async function createCommercialProposal(
       : '';
   await postSystemMessage(
     thread.id,
-    `Исполнитель отправил коммерческое предложение v${version}: ${formatRub(proposal.costRub)}, ${proposal.timelineDays} дн.${supersededNote}`,
+    `${SYSTEM_PARTY[role]} отправил коммерческое предложение v${version}: ${formatRub(proposal.costRub)}, ${proposal.timelineDays} дн.${supersededNote}`,
   );
   recordDomainEvent('collaboration', 'create_proposal', version > 1 ? 'versioned' : 'ok');
   return proposal;
@@ -1031,6 +1072,7 @@ export async function reviewCommercialProposal(
   user: AuthUser,
   proposalId: string,
   input: CustomerReviewCommercialProposalRequest,
+  authHeader?: string,
 ): Promise<ThreadCollaborationStateResponse> {
   const repository = getCollaborationRepository();
   const proposal = await repository.findProposalById(proposalId);
@@ -1040,10 +1082,11 @@ export async function reviewCommercialProposal(
   const thread = await requireThread(proposal.threadId);
   const session = await requireSession(thread.sessionId);
   const role = await resolveParticipantRole(thread, session, user);
-  if (role !== 'customer') {
-    throw new AppError('CUSTOMER_ONLY', 'КП согласует только заказчик проекта', 403);
+  const proposer = proposal.proposedByRole ?? 'executor';
+  if (role === 'curator' || role === proposer) {
+    throw new AppError('CUSTOMER_ONLY', 'Предложение согласует другая сторона', 403);
   }
-  await requireCustomerOwnsSession(user, session);
+  if (role === 'customer') await requireCustomerOwnsSession(user, session);
 
   if (proposal.status !== 'sent') {
     throw new AppError(
@@ -1067,6 +1110,28 @@ export async function reviewCommercialProposal(
         'Исполнитель потерял статус верификации — оформление сотрудничества невозможно',
         409,
       );
+    }
+
+    if (proposal.agreement) {
+      await concludeCollaboration(
+        user,
+        role,
+        thread,
+        session,
+        {
+          ...negotiation,
+          selectedFormat: proposal.agreement.format,
+          customerConfirmedFormat: true,
+          contractorConfirmedFormat: true,
+          acceptedProposalVersionId: proposal.id,
+          acceptedProposalVersion: proposal.version,
+        },
+        proposal,
+        input.comment,
+        authHeader,
+      );
+      await repository.saveProposal({ ...proposal, status: 'accepted', updatedAt: nowIso() });
+      return buildThreadState(thread, session);
     }
 
     await assertNoOtherPrimaryCollaboration(session.sessionId, thread.id);
@@ -1132,10 +1197,10 @@ export async function reviewCommercialProposal(
       threadId: thread.id,
       contractorId: thread.contractorId,
       user,
-      actorRole: 'customer',
+      actorRole: role,
       actorName: user.fullName,
       eventType: 'proposal_changes_requested',
-      summary: `Заказчик запросил изменения КП v${proposal.version}`,
+      summary: `${SYSTEM_PARTY[role]} запросил изменения КП v${proposal.version}`,
       tzVersion: proposal.tzVersion,
       proposalVersion: proposal.version,
       costRub: proposal.costRub,
@@ -1144,7 +1209,7 @@ export async function reviewCommercialProposal(
     });
     await postSystemMessage(
       thread.id,
-      `Заказчик запросил изменения по КП v${proposal.version}${input.comment ? `: ${input.comment}` : '.'}`,
+      `${SYSTEM_PARTY[role]} запросил изменения по КП v${proposal.version}${input.comment ? `: ${input.comment}` : '.'}`,
     );
     recordDomainEvent('collaboration', 'review_proposal', 'changes_requested');
     return buildThreadState(thread, session);
@@ -1153,7 +1218,8 @@ export async function reviewCommercialProposal(
   await repository.saveProposal({
     ...proposal,
     status: 'rejected',
-    rejectionOrWithdrawReason: input.comment?.trim() || 'Заказчик отклонил предложение',
+    rejectionOrWithdrawReason:
+      input.comment?.trim() || `${SYSTEM_PARTY[role]} отклонил предложение`,
     updatedAt: nowIso(),
   });
   await saveNegotiation(
@@ -1170,10 +1236,10 @@ export async function reviewCommercialProposal(
     threadId: thread.id,
     contractorId: thread.contractorId,
     user,
-    actorRole: 'customer',
+    actorRole: role,
     actorName: user.fullName,
     eventType: 'proposal_rejected',
-    summary: `Заказчик отклонил КП v${proposal.version}`,
+    summary: `${SYSTEM_PARTY[role]} отклонил КП v${proposal.version}`,
     tzVersion: proposal.tzVersion,
     proposalVersion: proposal.version,
     costRub: proposal.costRub,
@@ -1182,7 +1248,7 @@ export async function reviewCommercialProposal(
   });
   await postSystemMessage(
     thread.id,
-    `Заказчик отклонил КП v${proposal.version}${input.comment ? `: ${input.comment}` : '.'}`,
+    `${SYSTEM_PARTY[role]} отклонил КП v${proposal.version}${input.comment ? `: ${input.comment}` : '.'}`,
   );
   recordDomainEvent('collaboration', 'review_proposal', 'rejected');
   return buildThreadState(thread, session);
@@ -1318,6 +1384,104 @@ export async function selectCollaborationFormat(
   return buildThreadState(thread, session);
 }
 
+async function concludeCollaboration(
+  user: AuthUser,
+  role: 'customer' | 'executor',
+  thread: StoredOrderThread,
+  session: DiagnosticSessionTzInfo,
+  negotiation: CollaborationFormatNegotiation,
+  acceptedProposal: CommercialProposalVersion,
+  note?: string,
+  authHeader?: string,
+): Promise<void> {
+  if (!negotiation.selectedFormat || negotiation.linkedDealId) {
+    throw new AppError('AGREEMENT_ALREADY_CONCLUDED', 'Проверьте актуальные условия сделки', 409);
+  }
+  const projectFormat = await resolveProjectAllowedDealFormat(
+    session.businessProfileId,
+    session.sessionId,
+    thread.contractorId,
+  );
+  if (
+    negotiation.selectedFormat === 'external' &&
+    projectFormat === 'safe_deal_only' &&
+    negotiation.allowedDealFormat !== 'any'
+  ) {
+    throw new AppError(
+      'SAFE_DEAL_ONLY_RESTRICTION',
+      'Для заказа задан формат только безопасной сделки; явно снимите ограничение перед выбором внешней сделки',
+      409,
+    );
+  }
+
+  await assertNoOtherPrimaryCollaboration(session.sessionId, thread.id);
+
+  const deal = await createDealFromAgreedCollaboration({
+    actingUser: user,
+    authHeader,
+    sessionId: thread.sessionId,
+    contractorId: thread.contractorId,
+    threadId: thread.id,
+    sourceOrderId: thread.orderId,
+    sourceProposalId: thread.proposalId,
+    sourceBidId: thread.bidId,
+    format: negotiation.selectedFormat,
+    commercialProposal: acceptedProposal,
+  });
+
+  const lifecycleStatus: CollaborationLifecycleStatus =
+    negotiation.selectedFormat === 'safe_deal'
+      ? 'safe_deal_onboarding'
+      : 'external_collaboration_agreed';
+
+  await saveNegotiation(
+    {
+      ...negotiation,
+      contractorConfirmedFormat: true,
+      linkedDealId: deal.id,
+      lifecycleStatus,
+      cancellationReason: null,
+    },
+    session,
+  );
+
+  await applyPrimaryContractorSelectionOnMatching({
+    businessProfileId: session.businessProfileId,
+    sessionId: session.sessionId,
+    primaryContractorId: thread.contractorId,
+    closeOrder: true,
+    dealId: deal.id,
+    threadId: thread.id,
+  });
+
+  await appendStatusHistory({
+    session,
+    threadId: thread.id,
+    contractorId: thread.contractorId,
+    user,
+    actorRole: role,
+    actorName: user.fullName,
+    eventType: 'format_confirmed',
+    summary: `${SYSTEM_PARTY[role]} подтвердил формат «${DEAL_FORMAT_LABELS[negotiation.selectedFormat]}»; сделка ${deal.id} оформлена`,
+    tzVersion: session.tzVersion,
+    proposalVersion: acceptedProposal.version,
+    costRub: acceptedProposal.costRub,
+    timelineDays: acceptedProposal.timelineDays,
+    dealFormat: negotiation.selectedFormat,
+    reason: note?.trim() || null,
+  });
+  await postSystemMessage(
+    thread.id,
+    `${SYSTEM_PARTY[role]} подтвердил формат «${DEAL_FORMAT_LABELS[negotiation.selectedFormat]}». Условия КП перенесены в сделку ${deal.id}, публикация заказа закрыта.`,
+    deal.id,
+  );
+  recordDomainEvent(
+    'collaboration',
+    'confirm_format',
+    negotiation.selectedFormat === 'safe_deal' ? 'safe_deal' : 'external',
+  );
+}
+
 export async function respondToCollaborationFormat(
   user: AuthUser,
   threadId: string,
@@ -1363,87 +1527,14 @@ export async function respondToCollaborationFormat(
       throw new AppError('PROPOSAL_TZ_OUTDATED', 'ТЗ обновилось, требуется новая версия КП', 409);
     }
 
-    const projectFormat = await resolveProjectAllowedDealFormat(
-      session.businessProfileId,
-      session.sessionId,
-      thread.contractorId,
-    );
-    if (
-      negotiation.selectedFormat === 'external' &&
-      projectFormat === 'safe_deal_only' &&
-      negotiation.allowedDealFormat !== 'any'
-    ) {
-      throw new AppError(
-        'SAFE_DEAL_ONLY_RESTRICTION',
-        'Для заказа задан формат только безопасной сделки; явно снимите ограничение перед выбором внешней сделки',
-        409,
-      );
-    }
-
-    await assertNoOtherPrimaryCollaboration(session.sessionId, thread.id);
-
-    const deal = await createDealFromAgreedCollaboration({
-      actingUser: user,
-      sessionId: thread.sessionId,
-      contractorId: thread.contractorId,
-      threadId: thread.id,
-      sourceOrderId: thread.orderId,
-      sourceProposalId: thread.proposalId,
-      sourceBidId: thread.bidId,
-      format: negotiation.selectedFormat,
-      commercialProposal: acceptedProposal,
-    });
-
-    const lifecycleStatus: CollaborationLifecycleStatus =
-      negotiation.selectedFormat === 'safe_deal'
-        ? 'safe_deal_onboarding'
-        : 'external_collaboration_agreed';
-
-    await saveNegotiation(
-      {
-        ...negotiation,
-        contractorConfirmedFormat: true,
-        linkedDealId: deal.id,
-        lifecycleStatus,
-        cancellationReason: null,
-      },
-      session,
-    );
-
-    await applyPrimaryContractorSelectionOnMatching({
-      businessProfileId: session.businessProfileId,
-      sessionId: session.sessionId,
-      primaryContractorId: thread.contractorId,
-      closeOrder: true,
-      dealId: deal.id,
-      threadId: thread.id,
-    });
-
-    await appendStatusHistory({
-      session,
-      threadId: thread.id,
-      contractorId: thread.contractorId,
+    await concludeCollaboration(
       user,
-      actorRole: 'executor',
-      actorName: user.fullName,
-      eventType: 'format_confirmed',
-      summary: `Исполнитель подтвердил формат «${DEAL_FORMAT_LABELS[negotiation.selectedFormat]}»; сделка ${deal.id} оформлена`,
-      tzVersion: session.tzVersion,
-      proposalVersion: acceptedProposal.version,
-      costRub: acceptedProposal.costRub,
-      timelineDays: acceptedProposal.timelineDays,
-      dealFormat: negotiation.selectedFormat,
-      reason: input.note?.trim() || null,
-    });
-    await postSystemMessage(
-      thread.id,
-      `Исполнитель подтвердил формат «${DEAL_FORMAT_LABELS[negotiation.selectedFormat]}». Условия КП перенесены в сделку ${deal.id}, публикация заказа закрыта.`,
-      deal.id,
-    );
-    recordDomainEvent(
-      'collaboration',
-      'confirm_format',
-      negotiation.selectedFormat === 'safe_deal' ? 'safe_deal' : 'external',
+      'executor',
+      thread,
+      session,
+      negotiation,
+      acceptedProposal,
+      input.note,
     );
     return buildThreadState(thread, session);
   }
@@ -1566,6 +1657,73 @@ export async function respondToCollaborationFormat(
   return buildThreadState(thread, session);
 }
 
+export async function reopenUnfundedAgreement(
+  user: AuthUser,
+  threadId: string,
+  reason: string,
+): Promise<ThreadCollaborationStateResponse> {
+  const thread = await requireThread(threadId);
+  const session = await requireSession(thread.sessionId);
+  const role = await resolveParticipantRole(thread, session, user);
+  if (role === 'curator') {
+    throw new AppError(
+      'COLLABORATION_NOT_PARTICIPANT',
+      'Пересогласование доступно сторонам сделки',
+      403,
+    );
+  }
+  const negotiation = await resolveNegotiation(thread, session);
+  if (negotiation.lifecycleStatus !== 'safe_deal_onboarding' || !negotiation.linkedDealId) {
+    throw new AppError(
+      'AGREEMENT_NOT_REOPENABLE',
+      'Пересогласование доступно до резервирования средств',
+      409,
+    );
+  }
+  const repository = getCollaborationRepository();
+  const proposal = negotiation.acceptedProposalVersionId
+    ? await repository.findProposalById(negotiation.acceptedProposalVersionId)
+    : null;
+  if (!proposal?.agreement) {
+    throw new AppError('AGREEMENT_NOT_REOPENABLE', 'Согласованный оффер не найден', 409);
+  }
+  await cancelUnstartedDealForSearchResumption(negotiation.linkedDealId);
+  await repository.saveProposal({
+    ...proposal,
+    status: 'changes_requested',
+    customerFeedback: reason,
+    updatedAt: nowIso(),
+  });
+  await saveNegotiation(
+    {
+      ...negotiation,
+      linkedDealId: null,
+      acceptedProposalVersionId: null,
+      acceptedProposalVersion: null,
+      customerConfirmedFormat: false,
+      contractorConfirmedFormat: false,
+      selectedFormat: null,
+      lifecycleStatus: 'negotiating',
+    },
+    session,
+  );
+  await appendStatusHistory({
+    session,
+    threadId,
+    contractorId: thread.contractorId,
+    user,
+    actorRole: role,
+    actorName: user.fullName,
+    eventType: 'agreement_reopened',
+    summary: 'Оффер возвращён на пересогласование',
+    tzVersion: session.tzVersion,
+    proposalVersion: proposal.version,
+    reason,
+  });
+  recordDomainEvent('collaboration', 'reopen_agreement', 'ok');
+  return buildThreadState(thread, session);
+}
+
 export async function markExternalCollaborationMilestone(
   user: AuthUser,
   threadId: string,
@@ -1594,6 +1752,47 @@ export async function markExternalCollaborationMilestone(
       'Согласованная внешняя сделка не найдена',
       409,
     );
+  }
+
+  if (input.milestone === 'request_completion' || input.milestone === 'confirm_completion') {
+    if (negotiation.externalWorkCompletedAt) return buildThreadState(thread, session);
+    const requester = negotiation.externalCompletionRequestedBy;
+    if (input.milestone === 'confirm_completion' && (!requester || requester === role)) {
+      throw new AppError(
+        'EXTERNAL_COMPLETION_NOT_PENDING',
+        'Завершение подтверждает другая сторона',
+        409,
+      );
+    }
+    if (input.milestone === 'request_completion' && requester)
+      return buildThreadState(thread, session);
+    const completed = input.milestone === 'confirm_completion';
+    const now = nowIso();
+    if (completed) await completeExternalProjectDeal(user, negotiation.linkedDealId);
+    await saveNegotiation(
+      {
+        ...negotiation,
+        externalCompletionRequestedBy: completed ? null : role,
+        externalWorkCompletedAt: completed ? now : null,
+      },
+      session,
+    );
+    await appendStatusHistory({
+      session,
+      threadId,
+      contractorId: thread.contractorId,
+      user,
+      actorRole: role,
+      actorName: user.fullName,
+      eventType: completed ? 'external_work_completed' : 'external_completion_requested',
+      summary: completed
+        ? 'Завершение внешней сделки подтверждено'
+        : 'Запрошено завершение внешней сделки',
+      tzVersion: session.tzVersion,
+      dealFormat: 'external',
+      reason: input.note,
+    });
+    return buildThreadState(thread, session);
   }
 
   const now = nowIso();
@@ -1742,4 +1941,9 @@ export async function resumeProjectSearch(
   );
   recordDomainEvent('collaboration', 'resume_search', 'ok');
   return buildOverview(session);
+}
+
+// Session ownership is checked by the customer dashboard before loading its events.
+export function listProjectCollaborationEvents(sessionId: string) {
+  return getCollaborationRepository().listStatusHistoryBySessionId(sessionId);
 }

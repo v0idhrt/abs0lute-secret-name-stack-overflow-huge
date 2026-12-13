@@ -5,14 +5,18 @@ import {
   ConfirmDiagnosticProblemRequestSchema,
   CreateFastTrackProjectRequestSchema,
   CreateFastTrackProjectResponseSchema,
+  CustomerDiagnosticBriefSchema,
   DiagnosticSessionSchema,
   FocusMixedPainRequestSchema,
   ListDiagnosticSessionsResponseSchema,
+  RefineCustomerDiagnosisResponseSchema,
+  RefineCustomerDiagnosisSchema,
   RequestExpertReviewInputSchema,
   ResolveExpertReviewInputSchema,
   StartDiagnosticSessionRequestSchema,
   SubmitDiagnosticAnswerRequestSchema,
   SubmitFastTrackClarificationRequestSchema,
+  UpdateCustomerDiagnosticReviewSchema,
   UpdateDiagnosticConfirmationDraftRequestSchema,
   UpdateDiagnosticCustomerNoteRequestSchema,
 } from '@app/shared';
@@ -22,14 +26,18 @@ import {
   confirmMyDiagnosticProblem,
   createMyFastTrackProject,
   focusMyDiagnosticPain,
+  generateMyCustomerTz,
   getMyDiagnosticSession,
   listMyDiagnosticSessions,
+  refineMyCustomerDiagnosis,
   reopenMyDiagnosticConfirmation,
   requestMyExpertReview,
   resolveMyExpertReview,
   startMyDiagnosticSession,
+  submitMyCustomerBrief,
   submitMyDiagnosticAnswer,
   submitMyFastTrackClarification,
+  updateMyCustomerDiagnosticReview,
   updateMyDiagnosticConfirmationDraft,
   updateMyDiagnosticNote,
 } from './diagnostic.service';
@@ -395,6 +403,98 @@ export const diagnosticRoutes = new OpenAPIHono({
     async (c) =>
       c.json(
         await approveMyTechnicalSpec(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/brief',
+      tags: ['Diagnostic'],
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: CustomerDiagnosticBriefSchema } },
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) =>
+      c.json(
+        await submitMyCustomerBrief(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'patch',
+      path: '/sessions/{sessionId}/review',
+      tags: ['Diagnostic'],
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: UpdateCustomerDiagnosticReviewSchema } },
+        },
+      },
+      responses: sessionResponses,
+    }),
+    async (c) =>
+      c.json(
+        await updateMyCustomerDiagnosticReview(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/generate-tz',
+      tags: ['Diagnostic'],
+      request: { params: SessionIdParamSchema },
+      responses: sessionResponses,
+    }),
+    async (c) =>
+      c.json(
+        await generateMyCustomerTz(c.req.header('authorization'), c.req.valid('param').sessionId),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/sessions/{sessionId}/refine',
+      tags: ['Diagnostic'],
+      request: {
+        params: SessionIdParamSchema,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: RefineCustomerDiagnosisSchema } },
+        },
+      },
+      responses: {
+        ...sessionResponses,
+        200: {
+          description: 'Уточнение диагноза',
+          content: { 'application/json': { schema: RefineCustomerDiagnosisResponseSchema } },
+        },
+      },
+    }),
+    async (c) =>
+      c.json(
+        await refineMyCustomerDiagnosis(
           c.req.header('authorization'),
           c.req.valid('param').sessionId,
           c.req.valid('json'),

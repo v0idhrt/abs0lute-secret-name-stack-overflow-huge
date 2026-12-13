@@ -229,6 +229,15 @@ export const CollaborationProposalSchema = z.object({
   contractorVerificationStatus: ContractorVerificationStatusSchema,
   status: CollaborationProposalStatusSchema,
   approvedTzSnapshot: CollaborationProposalTzSnapshotSchema,
+  statusHistory: z
+    .array(
+      z.object({
+        status: CollaborationProposalStatusSchema,
+        at: z.string(),
+        tzVersion: z.number().int().positive(),
+      }),
+    )
+    .optional(),
   customerNote: z.string().nullable(),
   desiredTimeline: DesiredTimelineSchema,
   desiredTimelineLabel: z.string(),
@@ -293,6 +302,9 @@ export type ContractorProfileDetailResponse = z.infer<typeof ContractorProfileDe
 
 export const SendCollaborationProposalsRequestSchema = z.object({
   contractorIds: z.array(z.string().trim().min(1)).min(1).max(10),
+  tzVersion: z.number().int().positive().optional(),
+  tzSnapshot: CollaborationProposalTzSnapshotSchema.optional(),
+  notes: z.string().trim().max(2000).optional(),
   coverLetter: z.string().trim().max(2000).optional(),
   desiredTimeline: DesiredTimelineSchema.optional(),
   definedBudgetRub: z.number().int().nonnegative().nullable().optional(),
@@ -354,6 +366,9 @@ export const ContractorCatalogueQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   sessionId: z.string().uuid().optional(),
+  skill: z.string().trim().max(160).optional(),
+  weeks: z.coerce.number().int().positive().optional(),
+  favoriteOnly: OptionalBoolQueryParam,
 });
 export type ContractorCatalogueQuery = z.infer<typeof ContractorCatalogueQuerySchema>;
 
@@ -393,6 +408,9 @@ export type ListPublicContractorCasesResponse = z.infer<
 export const SendCollaborationProposalsResponseSchema = z.object({
   createdProposals: z.array(CollaborationProposalSchema),
   allProposals: z.array(CollaborationProposalSchema),
+  failed: z
+    .array(z.object({ contractorId: z.string(), code: z.string(), message: z.string() }))
+    .optional(),
 });
 export type SendCollaborationProposalsResponse = z.infer<
   typeof SendCollaborationProposalsResponseSchema
@@ -498,6 +516,8 @@ export const MarketplaceOrderSchema = z.object({
   shortBrief: ProjectShortBriefSchema.optional(),
   hasFullTzAccess: z.boolean().optional(),
   attachedDocumentIds: z.array(z.string()).optional(),
+  requiresCurrentTz: z.boolean().optional(),
+  tzApprovedAt: z.string().nullable().optional(),
   bidsCount: z.number().int().nonnegative(),
   publishedAt: z.string(),
   updatedAt: z.string(),
@@ -627,6 +647,22 @@ export const OrderBidSchema = z.object({
   clarificationQuestions: z.string().nullable(),
   attachedCaseIds: z.array(z.string()),
   status: OrderBidStatusSchema,
+  tzVersion: z.number().int().positive().optional(),
+  statusHistory: z
+    .array(
+      z.object({
+        status: OrderBidStatusSchema,
+        at: z.string(),
+        tzVersion: z.number().int().positive().optional(),
+        coverLetter: z.string().nullable(),
+        proposedCostRub: z.number().nullable(),
+        proposedCostMinRub: z.number().nullable().optional(),
+        proposedCostMaxRub: z.number().nullable().optional(),
+        proposedTimelineDays: z.number().nullable(),
+        attachedCaseIds: z.array(z.string()),
+      }),
+    )
+    .optional(),
   terminationReason: z.string().nullable().optional(),
   threadId: z.string(),
   createdAt: z.string(),
@@ -660,7 +696,7 @@ export const UpdateOrderBidEstimateRequestSchema = z.object({
 export type UpdateOrderBidEstimateRequest = z.infer<typeof UpdateOrderBidEstimateRequestSchema>;
 
 export const CustomerDecideBidRequestSchema = z.object({
-  decision: z.enum(['under_review', 'in_discussion', 'selected', 'rejected']),
+  decision: z.enum(['under_review', 'in_review', 'in_discussion', 'selected', 'rejected']),
   message: z.string().trim().max(2000).optional(),
   reason: z.string().trim().max(1000).optional(),
 });
@@ -722,6 +758,17 @@ export const NegotiationContextKindSchema = z.enum([
 ]);
 export type NegotiationContextKind = z.infer<typeof NegotiationContextKindSchema>;
 
+export const ChatAttachmentSchema = z.object({
+  id: z.string().trim().min(1).max(160),
+  name: z.string().trim().min(1).max(200),
+  size: z
+    .number()
+    .int()
+    .positive()
+    .max(10 * 1024 * 1024),
+});
+export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
+
 export const OrderChatMessageSchema = z.object({
   id: z.string(),
   threadId: z.string(),
@@ -731,6 +778,7 @@ export const OrderChatMessageSchema = z.object({
   body: z.string(),
   isSystem: z.boolean().optional(),
   attachmentNames: z.array(z.string()).optional(),
+  attachment: ChatAttachmentSchema.optional(),
   createdAt: z.string(),
 });
 export type OrderChatMessage = z.infer<typeof OrderChatMessageSchema>;
@@ -758,10 +806,16 @@ export const ListOrderChatThreadsResponseSchema = z.object({
 });
 export type ListOrderChatThreadsResponse = z.infer<typeof ListOrderChatThreadsResponseSchema>;
 
-export const SendOrderChatMessageRequestSchema = z.object({
-  body: z.string().trim().min(1).max(4000),
-  attachmentNames: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
-});
+export const SendOrderChatMessageRequestSchema = z
+  .object({
+    body: z.string().trim().max(4000).default(''),
+    attachment: ChatAttachmentSchema.optional(),
+    attachmentNames: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
+  })
+  .refine(
+    (message) =>
+      message.body.length > 0 || Boolean(message.attachment || message.attachmentNames?.length),
+  );
 export type SendOrderChatMessageRequest = z.infer<typeof SendOrderChatMessageRequestSchema>;
 
 export const CustomerProjectMarketplaceStateSchema = z.object({
@@ -770,3 +824,73 @@ export const CustomerProjectMarketplaceStateSchema = z.object({
   threads: z.array(OrderChatThreadSchema),
 });
 export type CustomerProjectMarketplaceState = z.infer<typeof CustomerProjectMarketplaceStateSchema>;
+
+export const RecommendationQuerySchema = z.object({ withHistory: OptionalBoolQueryParam });
+export const CustomerRecommendationSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  about: z.string(),
+  level: z.string(),
+  directions: z.array(z.string()),
+  technologies: z.array(z.string()),
+  skills: z.array(z.string()),
+  details: z.string(),
+  profile: ContractorSummarySchema,
+  verified: z.boolean(),
+  compatibility: z.number().min(0).max(100),
+  score: z.number().min(0).max(100),
+  baseRank: z.number().int().positive(),
+  historyRank: z.number().int().positive(),
+  historyAdjustment: z.number().int(),
+  reasons: z.array(z.string()),
+  verifiedCases: z.array(
+    ContractorCaseStudySchema.extend({
+      summary: z.string(),
+      outcome: z.string(),
+      demo: z.boolean(),
+    }),
+  ),
+  results: z.array(
+    VerifiedImplementationMetricPublicSchema.extend({
+      title: z.string(),
+      summary: z.string(),
+      outcome: z.string(),
+      delivery: z.string(),
+      impact: z.number().int().min(-1).max(1),
+      verified: z.boolean(),
+      demo: z.boolean(),
+    }),
+  ),
+  demo: z.boolean(),
+  quoteEstimate: z
+    .object({ price: z.number().nonnegative(), weeks: z.number().positive() })
+    .optional(),
+  industry: z.string().nullable(),
+  kind: z.string().nullable(),
+});
+export const CustomerRecommendationsSchema = z.object({
+  withHistory: z.boolean(),
+  tzVersion: z.number().int().positive(),
+  contractors: z.array(CustomerRecommendationSchema),
+});
+
+export const CustomerNotificationSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['invitation', 'reply', 'chat', 'agreement', 'deal', 'result']),
+  sessionId: z.string().uuid(),
+  threadId: z.string().nullable(),
+  contractorId: z.string().nullable(),
+  title: z.string(),
+  detail: z.string(),
+  createdAt: z.string(),
+  read: z.boolean(),
+});
+export type CustomerNotification = z.infer<typeof CustomerNotificationSchema>;
+export const CustomerNotificationsSchema = z.object({
+  notifications: z.array(CustomerNotificationSchema),
+  unreadCount: z.number().int().nonnegative(),
+  notificationsMuted: z.boolean(),
+});
+export const ReadCustomerNotificationsSchema = z.object({
+  ids: z.array(z.string().min(1).max(160)).min(1).max(500),
+});

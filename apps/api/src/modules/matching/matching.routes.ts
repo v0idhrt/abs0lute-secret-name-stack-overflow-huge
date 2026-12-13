@@ -5,7 +5,9 @@ import {
   ContractorCatalogueQuerySchema,
   ContractorProfileDetailResponseSchema,
   CustomerDecideBidRequestSchema,
+  CustomerNotificationsSchema,
   CustomerProjectMarketplaceStateSchema,
+  CustomerRecommendationsSchema,
   DemoEvaluateMatchingRequestSchema,
   DemoEvaluateMatchingResponseSchema,
   ExecutorProposalInboxItemSchema,
@@ -28,6 +30,8 @@ import {
   ProjectMatchingResponseSchema,
   PublicPortfolioCaseDetailSchema,
   PublishMarketplaceOrderRequestSchema,
+  ReadCustomerNotificationsSchema,
+  RecommendationQuerySchema,
   ReputationSnapshotSchema,
   RespondCollaborationProposalRequestSchema,
   SendCollaborationProposalsRequestSchema,
@@ -42,14 +46,17 @@ import {
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import {
   decideOrderBid,
+  downloadOrderThreadAttachment,
   evaluateMatchingPreview,
   getContractorProfile,
   getCustomerProjectMarketplace,
+  getCustomerRecommendations,
   getExecutorMarketplaceOrders,
   getLatestProjectMatchingRun,
   getManualInviteCompatibility,
   getMarketplaceOrder,
   getMatchingRunById,
+  getMyCustomerNotifications,
   getProjectMatching,
   getPublicCaseDetail,
   getPublicContractorReputation,
@@ -60,9 +67,11 @@ import {
   listMyOrderBids,
   listOrderThreads,
   listPublicContractorCases,
+  markMyCustomerNotificationsRead,
   publishMarketplaceOrder,
   respondToCollaborationProposal,
   sendCollaborationProposals,
+  sendOrderThreadAttachment,
   sendOrderThreadMessage,
   setContractorFullTzAccess,
   submitOrderBid,
@@ -829,6 +838,129 @@ export const matchingRoutes = new OpenAPIHono({
     );
   },
 })
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/projects/{sessionId}/recommendations',
+      tags: ['Matching'],
+      request: { params: SessionIdParamSchema, query: RecommendationQuerySchema },
+      responses: {
+        200: {
+          description: 'Рекомендации исполнителей',
+          content: { 'application/json': { schema: CustomerRecommendationsSchema } },
+        },
+      },
+    }),
+    async (c) =>
+      c.json(
+        await getCustomerRecommendations(
+          c.req.header('authorization'),
+          c.req.valid('param').sessionId,
+          c.req.valid('query').withHistory ?? true,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/notifications',
+      tags: ['Matching'],
+      responses: {
+        200: {
+          description: 'Уведомления заказчика',
+          content: { 'application/json': { schema: CustomerNotificationsSchema } },
+        },
+      },
+    }),
+    async (c) => c.json(await getMyCustomerNotifications(c.req.header('authorization')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/notifications/read',
+      tags: ['Matching'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: ReadCustomerNotificationsSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Уведомления заказчика',
+          content: { 'application/json': { schema: CustomerNotificationsSchema } },
+        },
+      },
+    }),
+    async (c) =>
+      c.json(
+        await markMyCustomerNotificationsRead(
+          c.req.header('authorization'),
+          c.req.valid('json').ids,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/threads/{threadId}/attachments',
+      tags: ['Matching'],
+      request: {
+        params: ThreadIdParamSchema,
+        body: {
+          required: true,
+          content: {
+            'multipart/form-data': {
+              schema: z.object({
+                body: z.string().trim().max(4000).optional(),
+                file: z.any().openapi({ type: 'string', format: 'binary' }),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Сообщение с файлом',
+          content: { 'application/json': { schema: OrderChatThreadSchema } },
+        },
+      },
+    }),
+    async (c) => {
+      const { body, file } = c.req.valid('form');
+      return c.json(
+        await sendOrderThreadAttachment(
+          c.req.header('authorization'),
+          c.req.valid('param').threadId,
+          body ?? '',
+          file,
+        ),
+        200,
+      );
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/threads/{threadId}/attachments/{attachmentId}',
+      tags: ['Matching'],
+      request: { params: ThreadIdParamSchema.extend({ attachmentId: z.string().uuid() }) },
+      responses: {
+        200: {
+          description: 'Файл переписки',
+          content: {
+            'application/octet-stream': { schema: z.string().openapi({ format: 'binary' }) },
+          },
+        },
+      },
+    }),
+    async (c) => {
+      const { threadId, attachmentId } = c.req.valid('param');
+      return downloadOrderThreadAttachment(c.req.header('authorization'), threadId, attachmentId);
+    },
+  )
   .openapi(evaluatePreviewRoute, async (c) =>
     c.json(await evaluateMatchingPreview(c.req.valid('json')), 200),
   )

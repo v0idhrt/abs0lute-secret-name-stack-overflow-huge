@@ -992,6 +992,7 @@ export const MatchingCandidateSchema = z.object({
   contractorId: z.string(),
   category: MatchingCandidateCategorySchema,
   rankPosition: z.number().int().positive().nullable(),
+  baseRank: z.number().int().positive().nullable().optional(),
   hasRiskWarningSeparation: z.boolean(),
   mandatoryChecks: z.array(MandatoryRequirementCheckSchema),
   preferredMatches: z.array(PreferredRequirementMatchSchema),

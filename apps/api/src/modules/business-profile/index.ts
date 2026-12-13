@@ -16,6 +16,8 @@ export {
   listProfileDocumentsForDiagnostic,
   type SyncDiagnosticOutcomeInput,
   syncDiagnosticOutcomeToBusinessProfile,
+  toCustomerCompanyScale,
+  updateMyCustomerCompany,
 } from './business-profile.service';
 export {
   assertDeepSearchQuota,

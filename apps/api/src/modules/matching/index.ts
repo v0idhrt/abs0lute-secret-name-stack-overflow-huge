@@ -33,6 +33,7 @@ export {
   findMarketplaceOrderBySessionId,
   findProposalDealContextForExecutor,
   getContractorOwnerUserId,
+  getCustomerProjectActivity,
   type MatchingContext,
   type ResolvedExecutor,
   resolveExecutorContext,

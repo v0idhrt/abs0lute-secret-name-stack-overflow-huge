@@ -1,4 +1,5 @@
 import { createApp } from '@api/app';
+import { config } from '@api/core/config';
 import {
   findExecutorById,
   findExpertById,
@@ -16,9 +17,13 @@ import { resetOrganizationsRepository } from '@api/modules/organizations';
 import {
   AuthSessionResponseSchema,
   AuthUserSchema,
+  ContractorFullProfileSchema,
   CustomerPhoneVerifyResponseSchema,
   DemoAccountsResponseSchema,
   ExecutorPhoneVerifyResponseSchema,
+  PhoneOtpChallengeSchema,
+  PhoneOtpSessionSchema,
+  PhoneOtpVerificationSchema,
   SendCustomerPhoneCodeResponseSchema,
 } from '@app/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -784,4 +789,154 @@ describe('auth module', () => {
       'Приостановка допуска на время проверки документов',
     );
   });
+});
+
+it('registers a customer only after verifying the PoDelu OTP', async () => {
+  const app = createApp();
+  const phone = '8 (999) 123-45-90';
+  const role = 'customer';
+  const send = () =>
+    requestJson(app, '/api/v1/auth/otp/request', { method: 'POST', body: { phone, role } });
+  const issued = await send();
+  expect(issued.status).toBe(200);
+  const challenge = PhoneOtpChallengeSchema.parse(await issued.json());
+  expect(challenge).toMatchObject({
+    phone: '+79991234590',
+    existingUser: false,
+    retryAfterSeconds: 30,
+  });
+  expect((await send()).status).toBe(429);
+
+  const verify = () =>
+    requestJson(app, '/api/v1/auth/otp/verify', {
+      method: 'POST',
+      body: { phone, role, code: challenge.devCode },
+    });
+  const verified = await verify();
+  expect(verified.status).toBe(200);
+  const registration = PhoneOtpVerificationSchema.parse(await verified.json());
+  if (registration.status !== 'registration_required') throw new Error('Expected registration');
+  expect(registration.status).toBe('registration_required');
+  expect((await verify()).status).toBe(400);
+  const complete = () =>
+    requestJson(app, '/api/v1/auth/otp/complete-registration', {
+      method: 'POST',
+      body: { role, verificationToken: registration.verificationToken, fullName: 'Анна Сергеева' },
+    });
+  const completed = await complete();
+  expect(completed.status).toBe(200);
+  const session = PhoneOtpSessionSchema.parse(await completed.json());
+  expect(session.businessProfile?.organizationId).toBeTruthy();
+  expect((await complete()).status).toBe(400);
+
+  const patch = await requestJson(app, '/api/v1/auth/me', {
+    method: 'PATCH',
+    token: session.token,
+    body: {
+      fullName: 'Анна Волкова',
+      position: 'Директор',
+      email: 'anna@example.com',
+      notificationsMuted: true,
+    },
+  });
+  expect(patch.status).toBe(200);
+  const me = await requestJson(app, '/api/v1/auth/me', { token: session.token });
+  expect(await me.json()).toMatchObject({
+    fullName: 'Анна Волкова',
+    customerProfile: {
+      position: 'Директор',
+      preferences: { notificationsMuted: true, prefillCompany: true },
+    },
+  });
+});
+
+it('logs the seeded demo executor in through the PoDelu OTP gate', async () => {
+  const app = createApp();
+  const phone = '+79000000001';
+  const role = 'executor';
+  const issued = await requestJson(app, '/api/v1/auth/otp/request', {
+    method: 'POST',
+    body: { phone, role },
+  });
+  expect(issued.status).toBe(200);
+  const challenge = PhoneOtpChallengeSchema.parse(await issued.json());
+  expect(challenge).toMatchObject({ existingUser: true, devCode: '1234' });
+
+  const verified = await requestJson(app, '/api/v1/auth/otp/verify', {
+    method: 'POST',
+    body: { phone, role, code: '1234' },
+  });
+  expect(verified.status).toBe(200);
+  const session = PhoneOtpSessionSchema.parse(await verified.json());
+  expect(session.user).toMatchObject({ role: 'executor', phone });
+
+  const profile = await requestJson(app, '/api/v1/contractor/me', { token: session.token });
+  expect(profile.status).toBe(200);
+  const body = ContractorFullProfileSchema.parse(await profile.json());
+  expect(body).toMatchObject({
+    id: 'contractor-demo-maria-kovaleva',
+    ownerUserId: session.user.id,
+    verificationStatus: 'approved',
+  });
+  expect(body.cases.length).toBeGreaterThan(0);
+});
+
+it('allows repeated demo OTP login in production while blocking non-demo phones with a Russian message', async () => {
+  const originalEnv = config.NODE_ENV;
+  config.NODE_ENV = 'production';
+  try {
+    resetAuthRepository();
+    const app = createApp();
+
+    // Demo customer and demo executor can log in back-to-back without hitting a 30s cooldown.
+    for (const { phone, role } of [
+      { phone: '+79000000000', role: 'customer' },
+      { phone: '+79000000000', role: 'customer' },
+      { phone: '+79000000001', role: 'executor' },
+      { phone: '+79000000001', role: 'executor' },
+    ] as const) {
+      const issued = await requestJson(app, '/api/v1/auth/otp/request', {
+        method: 'POST',
+        body: { phone, role },
+      });
+      expect(issued.status).toBe(200);
+      const challenge = PhoneOtpChallengeSchema.parse(await issued.json());
+      expect(challenge).toMatchObject({ existingUser: true, devCode: '1234' });
+
+      const verified = await requestJson(app, '/api/v1/auth/otp/verify', {
+        method: 'POST',
+        body: { phone, role, code: '1234' },
+      });
+      expect(verified.status).toBe(200);
+      const session = PhoneOtpSessionSchema.parse(await verified.json());
+      expect(session.user.role).toBe(role);
+    }
+
+    // Non-demo phone numbers in production receive 503 SMS_UNAVAILABLE with demo hint in Russian.
+    const blockedCustomer = await requestJson(app, '/api/v1/auth/otp/request', {
+      method: 'POST',
+      body: { phone: '+79995556677', role: 'customer' },
+    });
+    expect(blockedCustomer.status).toBe(503);
+    expect(await blockedCustomer.json()).toMatchObject({
+      error: {
+        code: 'SMS_UNAVAILABLE',
+        message: expect.stringContaining('+7 900 000-00-00'),
+      },
+    });
+
+    const blockedExecutor = await requestJson(app, '/api/v1/auth/otp/request', {
+      method: 'POST',
+      body: { phone: '+79995556678', role: 'executor' },
+    });
+    expect(blockedExecutor.status).toBe(503);
+    expect(await blockedExecutor.json()).toMatchObject({
+      error: {
+        code: 'SMS_UNAVAILABLE',
+        message: expect.stringContaining('+7 900 000-00-01'),
+      },
+    });
+  } finally {
+    config.NODE_ENV = originalEnv;
+  }
 });

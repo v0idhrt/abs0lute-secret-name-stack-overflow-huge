@@ -10,31 +10,55 @@ import {
   getCustomerWorkspaceForDiagnostic,
   listProfileDocumentsForDiagnostic,
   syncDiagnosticOutcomeToBusinessProfile,
+  toCustomerCompanyScale,
+  updateMyCustomerCompany,
   validateSafePublicUrl,
 } from '@api/modules/business-profile';
 import { findContractorFullProfileById } from '@api/modules/contractor';
+import { getCustomerProjectActivity } from '@api/modules/matching';
 import { assertNoCounterpartySelfDealing } from '@api/modules/organizations';
 import type {
   ApproveTechnicalSpecRequest,
   ConfirmDiagnosticProblemRequest,
   CreateFastTrackProjectRequest,
   CreateFastTrackProjectResponse,
+  CustomerCompanyContext,
+  CustomerDiagnosticBrief,
+  CustomerTzDocument,
   DesiredTimeline,
   DiagnosticQuestion,
   DiagnosticSession,
   FocusMixedPainRequest,
   InheritedProjectContextSummary,
   ListDiagnosticSessionsResponse,
+  RefineCustomerDiagnosis,
   RequestExpertReviewInput,
   ResolveExpertReviewInput,
   StartDiagnosticSessionRequest,
   SubmitDiagnosticAnswerRequest,
   SubmitFastTrackClarificationRequest,
   TechnicalSpecification,
+  UpdateCustomerDiagnosticReview,
   UpdateDiagnosticConfirmationDraftRequest,
   UpdateDiagnosticCustomerNoteRequest,
 } from '@app/shared';
-import { DIAGNOSTIC_FUNCTION_L0_LABELS, SOLUTION_APPROACH_LABELS } from '@app/shared';
+import {
+  DIAGNOSTIC_FUNCTION_L0_LABELS,
+  EXTERNAL_DEAL_STATUS_LABELS,
+  SAFE_DEAL_STATUS_LABELS,
+  SOLUTION_APPROACH_LABELS,
+} from '@app/shared';
+import {
+  type CustomerDiagnosticState,
+  describeRefinement,
+  estimateCustomerDiagnosis,
+  invalidateCustomerTz,
+  issueRefinementPreview,
+  proposeCustomerRefinement,
+  readRefinementPreview,
+  renderCustomerTz,
+  synthesizeCustomerDiagnosis,
+} from './customer-diagnostic';
 import {
   buildDiagnosticRequestSyncSummary,
   buildVersionedSpecification,
@@ -122,13 +146,44 @@ export async function listMyDiagnosticSessions(
   authHeader: string | undefined,
   businessRequestId?: string,
 ): Promise<ListDiagnosticSessionsResponse> {
-  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
-  const sessions = await getDiagnosticRepository().listSessionsByProfileId(
-    workspace.profile.id,
-    businessRequestId,
-  );
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const [sessions, { orders, bids, deals }] = await Promise.all([
+    getDiagnosticRepository().listSessionsByProfileId(workspace.profile.id, businessRequestId),
+    getCustomerProjectActivity(user),
+  ]);
+  const summary = sessions.map((session) => {
+    const deal = deals.find((item) => item.sessionId === session.id);
+    const order = orders.find((item) => item.sessionId === session.id);
+    const bid = bids.find(
+      (item) =>
+        item.sessionId === session.id &&
+        (item.status === 'selected' || item.status === 'converted_to_project'),
+    );
+    const chosenContractorId = deal?.contractorId ?? bid?.contractorId ?? null;
+    const published =
+      order?.publicationLifecycle === 'published' &&
+      (!order.requiresCurrentTz ||
+        (session.tzApproved &&
+          session.tzVersion === order.approvedTzSnapshot.version &&
+          (!order.tzApprovedAt || session.tzApprovedAt === order.tzApprovedAt)));
+    const dealStatus = deal?.safeDealStatus
+      ? SAFE_DEAL_STATUS_LABELS[deal.safeDealStatus]
+      : deal?.externalStatus
+        ? EXTERNAL_DEAL_STATUS_LABELS[deal.externalStatus]
+        : null;
+    const projectStatus =
+      dealStatus ??
+      (chosenContractorId
+        ? 'Исполнитель выбран'
+        : published
+          ? 'На бирже'
+          : session.tzApproved
+            ? 'Подбор исполнителя'
+            : 'Черновик');
+    return { ...session, chosenContractorId, projectStatus, dealId: deal?.id ?? null };
+  });
   recordDomainEvent('diagnostic', 'list_sessions', 'ok');
-  return { sessions };
+  return { sessions: summary };
 }
 
 export async function startMyDiagnosticSession(
@@ -137,7 +192,8 @@ export async function startMyDiagnosticSession(
 ): Promise<DiagnosticSession> {
   const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
 
-  let validatedWebsiteUrl = workspace.profile.website;
+  const usePrefill = user.customerProfile.preferences?.prefillCompany !== false;
+  let validatedWebsiteUrl = usePrefill ? workspace.profile.website : null;
   if (input.websiteUrl && input.websiteUrl.trim().length > 0) {
     const parsedUrl = await validateSafePublicUrl(input.websiteUrl.trim(), {
       skipDnsLookup: true,
@@ -147,22 +203,36 @@ export async function startMyDiagnosticSession(
 
   const attachedDocuments = await resolveSelectedProfileDocuments(user.id, input.documentIds);
 
+  const rawQuery =
+    input.rawQuery ||
+    attachedDocuments[0]?.extractedText?.slice(0, 4000) ||
+    `Диагностика по ТЗ «${attachedDocuments[0]?.originalName ?? 'документ'}»`;
   const businessRequest = await ensureDiagnosticBusinessRequest({
     userId: user.id,
     profileId: workspace.profile.id,
     businessRequestId: input.businessRequestId,
     requestType: input.requestType,
-    rawQuery: input.rawQuery,
+    rawQuery: rawQuery,
   });
 
   const snapshot = await initializeDiagnosticSession({
     businessDescription: input.businessDescription,
-    ragRetrieval: await retrieveCases(input.rawQuery),
-    profile: workspace.profile,
-    systems: workspace.systems,
+    ragRetrieval: await retrieveCases(rawQuery),
+    profile: usePrefill
+      ? workspace.profile
+      : {
+          ...workspace.profile,
+          companyName: '',
+          website: null,
+          industry: { ...workspace.profile.industry, value: null },
+          businessDescription: { ...workspace.profile.businessDescription, value: null },
+          activities: { ...workspace.profile.activities, value: [] },
+          employeeRange: null,
+        },
+    systems: usePrefill ? workspace.systems : [],
     documents: attachedDocuments,
     requestType: input.requestType,
-    rawQuery: input.rawQuery,
+    rawQuery: rawQuery,
     websiteUrl: validatedWebsiteUrl,
   });
 
@@ -172,7 +242,7 @@ export async function startMyDiagnosticSession(
     createdByUserId: user.id,
     kbVersion: snapshot.kbVersion,
     requestType: input.requestType,
-    rawQuery: input.rawQuery,
+    rawQuery: rawQuery,
     websiteUrl: validatedWebsiteUrl,
     attachedDocumentIds: attachedDocuments.map((d) => d.id),
     status: snapshot.status,
@@ -406,21 +476,73 @@ export async function approveMyTechnicalSpec(
   const spec =
     session.result.technicalSpec ??
     buildVersionedSpecification(workspace.profile, session.engineState, session.result);
-  const customerNote =
-    input.customerNote === undefined
+  if (input.version !== undefined && input.version !== spec.version) {
+    throw new AppError('STALE_TZ_VERSION', 'Утвердить можно только текущую версию ТЗ', 409);
+  }
+  const state = session.engineState.customerDiagnostic;
+  const document = state?.tzDocument;
+  if (state && (!document?.confirmed || input.version !== document.version)) {
+    throw new AppError('STALE_TZ_VERSION', 'Укажите текущую версию сформированного ТЗ', 409);
+  }
+  const tzDocument = document ? approveCustomerTzDocument(document, input) : null;
+  const customerNote = tzDocument
+    ? tzDocument.notes || null
+    : input.customerNote === undefined
       ? session.result.customerNote
       : input.customerNote.trim() || null;
   const terms = {
     desiredTimeline: input.desiredTimeline ?? spec.desiredTimeline,
-    definedBudgetRub:
-      input.definedBudgetRub === undefined ? spec.definedBudgetRub : input.definedBudgetRub,
+    definedBudgetRub: tzDocument
+      ? tzDocument.budgetMax
+      : input.definedBudgetRub === undefined
+        ? spec.definedBudgetRub
+        : input.definedBudgetRub,
   };
+  if (
+    tzDocument &&
+    document?.approvedVersion === spec.version &&
+    JSON.stringify(tzDocument) === JSON.stringify(document) &&
+    terms.desiredTimeline === spec.desiredTimeline &&
+    terms.definedBudgetRub === spec.definedBudgetRub
+  ) {
+    return toPublicDiagnosticSession(session);
+  }
   const technicalSpec = approveTechnicalSpecification(spec, terms);
-  const updated = await getDiagnosticRepository().updateSession(sessionId, {
-    engineState: { ...session.engineState, ...terms, customerNote, tzVersion: spec.version },
-    problemProposal: session.problemProposal ? { ...session.problemProposal, ...terms } : null,
-    result: { ...session.result, technicalSpec, customerNote },
-  });
+  if (tzDocument && spec.approvedAt) {
+    technicalSpec.approvedAt = new Date(
+      Math.max(Date.now(), Date.parse(spec.approvedAt) + 1),
+    ).toISOString();
+  }
+  if (tzDocument) {
+    technicalSpec.sections = technicalSpec.sections.map((section) =>
+      section.id === 'timeline_budget'
+        ? { ...section, content: describeCustomerTzTerms(tzDocument) }
+        : section,
+    );
+  }
+  const updated = await getDiagnosticRepository().updateSession(
+    sessionId,
+    {
+      engineState: {
+        ...session.engineState,
+        ...terms,
+        customerNote,
+        tzVersion: spec.version,
+        ...(state && tzDocument
+          ? {
+              customerDiagnostic: {
+                ...state,
+                tzDocument,
+                deadline: { weeksMin: tzDocument.weeksMin, weeksMax: tzDocument.weeksMax },
+              },
+            }
+          : {}),
+      },
+      problemProposal: session.problemProposal ? { ...session.problemProposal, ...terms } : null,
+      result: { ...session.result, technicalSpec, customerNote },
+    },
+    session.updatedAt,
+  );
   await syncDiagnosticOutcomeToBusinessProfile({
     userId: user.id,
     profileId: workspace.profile.id,
@@ -752,6 +874,7 @@ export interface DiagnosticSessionTzInfo {
   projectTitle: string;
   tzVersion: number;
   approvedAt: string | null;
+  requiresExplicitApproval?: boolean;
   sourceProjectId: string | null;
   preselectedContractorId: string | null;
   isFastTrack: boolean;
@@ -776,6 +899,7 @@ export async function findDiagnosticSessionTzInfo(
       'Проект автоматизации',
     tzVersion,
     approvedAt: spec?.approvedAt ?? null,
+    requiresExplicitApproval: Boolean(session.engineState.customerDiagnostic),
     sourceProjectId: session.sourceProjectId ?? null,
     preselectedContractorId: session.preselectedContractorId ?? null,
     isFastTrack: session.isFastTrack ?? false,
@@ -1246,5 +1370,311 @@ export async function submitMyFastTrackClarification(
   });
 
   recordDomainEvent('diagnostic', 'fast_track_clarified', 'ok');
+  return toPublicDiagnosticSession(updated);
+}
+
+function requireStructuredBrief(session: StoredDiagnosticSession): CustomerDiagnosticState {
+  const state = session.engineState.customerDiagnostic;
+  if (!state) throw new AppError('CUSTOMER_BRIEF_REQUIRED', 'Сначала заполните бриф', 409);
+  return state;
+}
+
+function describeCustomerTzTerms(document: CustomerTzDocument): string {
+  const budget =
+    document.budgetMin !== null || document.budgetMax !== null
+      ? `${[document.budgetMin, document.budgetMax].filter((item) => item !== null).join('–')} ₽`
+      : 'не указан';
+  return `Срок: ${document.timeline}. Бюджет заказчика: ${budget}.`;
+}
+
+function approveCustomerTzDocument(
+  document: CustomerTzDocument,
+  input: ApproveTechnicalSpecRequest,
+): CustomerTzDocument {
+  const budgetMin = input.budgetMin === undefined ? document.budgetMin : input.budgetMin;
+  const budgetMax = input.budgetMax === undefined ? document.budgetMax : input.budgetMax;
+  const weeksMin = input.weeksMin ?? document.weeksMin;
+  const weeksMax = input.weeksMax ?? document.weeksMax;
+  if (weeksMin > weeksMax || (budgetMin !== null && budgetMax !== null && budgetMin > budgetMax)) {
+    throw new AppError('INVALID_TZ_TERMS', 'Проверьте диапазоны бюджета и срока', 400);
+  }
+  return {
+    ...document,
+    budgetMin,
+    budgetMax,
+    weeksMin,
+    weeksMax,
+    timeline: `${weeksMin}–${weeksMax} нед.`,
+    notes: input.notes ?? input.customerNote ?? document.notes,
+    approvedVersion: document.version,
+  };
+}
+
+async function saveCustomerDiagnosticDraft(
+  session: StoredDiagnosticSession,
+  state: CustomerDiagnosticState,
+  contextPatch: Pick<StoredDiagnosticSession, 'websiteUrl'> = { websiteUrl: session.websiteUrl },
+  rag = session.engineState.ragRetrieval,
+): Promise<DiagnosticSession> {
+  const updated = await getDiagnosticRepository().updateSession(
+    session.id,
+    {
+      ...contextPatch,
+      status: 'awaiting_confirmation',
+      currentQuestion: null,
+      result: null,
+      engineState: {
+        ...session.engineState,
+        customerDiagnostic: invalidateCustomerTz(state),
+        expertReview: null,
+        ragRetrieval: rag,
+      },
+    },
+    session.updatedAt,
+  );
+  if (session.result?.technicalSpec) {
+    await emitMatchingInvalidation({
+      trigger: 'SpecificationVersionChanged',
+      sessionId: session.id,
+      reason: 'Данные диагностики изменились, ТЗ требуется пересобрать',
+    });
+  }
+  return toPublicDiagnosticSession(updated);
+}
+
+export async function submitMyCustomerBrief(
+  authHeader: string | undefined,
+  sessionId: string,
+  brief: CustomerDiagnosticBrief,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const previous = session.engineState.customerDiagnostic;
+  const prefill = user.customerProfile.preferences?.prefillCompany !== false;
+  const { profile, systems } = workspace;
+  const context: CustomerCompanyContext = {
+    company:
+      brief.company ?? previous?.companyContext.company ?? (prefill ? profile.companyName : ''),
+    website: brief.website ?? previous?.companyContext.website ?? session.websiteUrl ?? '',
+    business:
+      brief.business ??
+      previous?.companyContext.business ??
+      session.engineState.businessDescription ??
+      (prefill ? (profile.businessDescription.value ?? '') : ''),
+    industry: brief.industry,
+    scale:
+      brief.scale ??
+      previous?.companyContext.scale ??
+      (prefill ? toCustomerCompanyScale(profile.employeeRange) : ''),
+    software: brief.system === 'Да' ? brief.software : '',
+    areas: brief.areas,
+  };
+  const docs = (await listProfileDocumentsForDiagnostic(user.id)).filter((doc) =>
+    session.attachedDocumentIds.includes(doc.id),
+  );
+  const excerpts = docs
+    .map((doc) => doc.extractedText)
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 8000);
+  const rag = await retrieveCases(
+    [session.rawQuery, brief.expected, brief.additional, excerpts].join('\n'),
+    session.engineState,
+  );
+  const pairs = await synthesizeCustomerDiagnosis({
+    rawQuery: session.rawQuery,
+    problems: session.engineState.detectedPains.map((pain) => pain.fragment),
+    brief,
+    context,
+    documentExcerpts: excerpts,
+    rag,
+  });
+  const updatedWorkspace = await updateMyCustomerCompany(authHeader, {
+    industry: brief.industry,
+    company: brief.company,
+    website: brief.website ?? session.websiteUrl ?? undefined,
+    business: brief.business ?? (context.business || undefined),
+    scale: brief.scale,
+    areas: brief.areas,
+    software: brief.system === 'Не знаю' && systems.length ? undefined : context.software,
+  });
+  if (context.website) context.website = updatedWorkspace.profile?.website ?? '';
+  const updated = await saveCustomerDiagnosticDraft(
+    session,
+    {
+      brief,
+      companyContext: context,
+      diagnosisPairs: pairs,
+      estimate: estimateCustomerDiagnosis(pairs, context),
+      deadline: previous?.deadline ?? null,
+      tzDocument: previous?.tzDocument ?? null,
+      refinementHistory: [],
+    },
+    { websiteUrl: context.website || null },
+    rag,
+  );
+  recordDomainEvent('diagnostic', 'customer_brief', 'ok');
+  return updated;
+}
+
+export async function updateMyCustomerDiagnosticReview(
+  authHeader: string | undefined,
+  sessionId: string,
+  { weeksMin, weeksMax, ...company }: UpdateCustomerDiagnosticReview,
+): Promise<DiagnosticSession> {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const state = requireStructuredBrief(session);
+  const context = { ...state.companyContext, ...company };
+  if (Object.keys(company).length) {
+    const updated = await updateMyCustomerCompany(authHeader, company);
+    if (company.website !== undefined) context.website = updated.profile?.website ?? '';
+  }
+  const updated = await saveCustomerDiagnosticDraft(
+    session,
+    {
+      ...state,
+      companyContext: context,
+      estimate: estimateCustomerDiagnosis(state.diagnosisPairs, context),
+      deadline:
+        weeksMin !== undefined && weeksMax !== undefined ? { weeksMin, weeksMax } : state.deadline,
+    },
+    { websiteUrl: context.website || null },
+  );
+  recordDomainEvent('diagnostic', 'customer_review', 'ok');
+  return updated;
+}
+
+export async function refineMyCustomerDiagnosis(
+  authHeader: string | undefined,
+  sessionId: string,
+  input: RefineCustomerDiagnosis,
+) {
+  const { workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const state = requireStructuredBrief(session);
+  const pair = state.diagnosisPairs[input.pairIndex];
+  if (!pair) throw new AppError('DIAGNOSIS_PAIR_NOT_FOUND', 'Задача не найдена', 404);
+  const context = JSON.stringify([
+    session.id,
+    session.updatedAt,
+    pair.id,
+    input.mode,
+    input.prompt,
+  ]);
+  const proposedPair =
+    input.apply && input.previewToken
+      ? readRefinementPreview(context, input.previewToken)
+      : await proposeCustomerRefinement(
+          pair,
+          state.companyContext,
+          input,
+          await retrieveCases(`${pair.problem} ${input.prompt}`, session.engineState),
+        );
+  const changes = describeRefinement(pair, proposedPair);
+  if (!input.apply)
+    return { proposedPair, changes, previewToken: issueRefinementPreview(context, proposedPair) };
+  const pairs = state.diagnosisPairs.map((item) => (item.id === pair.id ? proposedPair : item));
+  const updated = await saveCustomerDiagnosticDraft(session, {
+    ...state,
+    diagnosisPairs: pairs,
+    estimate: estimateCustomerDiagnosis(pairs, state.companyContext),
+    refinementHistory: [
+      ...state.refinementHistory,
+      {
+        proposedPair,
+        changes,
+        mode: input.mode,
+        prompt: input.prompt,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+  recordDomainEvent('diagnostic', 'customer_refinement_applied', 'ok');
+  return { proposedPair, changes, session: updated };
+}
+
+export async function generateMyCustomerTz(
+  authHeader: string | undefined,
+  sessionId: string,
+): Promise<DiagnosticSession> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  const session = await getOwnedSessionOrThrow(workspace.profile.id, sessionId);
+  const state = requireStructuredBrief(session);
+  if (state.tzDocument?.confirmed && session.result?.technicalSpec)
+    return toPublicDiagnosticSession(session);
+  const { diagnosisPairs: pairs, companyContext: context } = state;
+  const query = { requestType: session.requestType, rawQuery: session.rawQuery };
+  const draft = recalculateDiagnosticConfirmationDraft(
+    session,
+    query,
+    {
+      ...workspace.profile,
+      companyName: context.company,
+      website: context.website || null,
+      industry: { ...workspace.profile.industry, value: context.industry },
+      businessDescription: { ...workspace.profile.businessDescription, value: context.business },
+      activities: { ...workspace.profile.activities, value: context.areas },
+    },
+    {
+      problemStatement: pairs.map((pair) => pair.problem).join('\n'),
+      expectedOutcome: pairs.map((pair) => pair.target).join('\n'),
+      primaryCauses: pairs.map((pair) => pair.cause),
+    },
+  );
+  const rag = await retrieveCases(
+    pairs.map((pair) => `${pair.problem} ${pair.solution}`).join('\n'),
+    draft.engineState,
+  );
+  draft.engineState.ragRetrieval = rag;
+  const next = await processDiagnosticConfirmation({
+    ...query,
+    current: { ...session, ...draft, status: 'awaiting_confirmation' },
+    profile: workspace.profile,
+    decision: 'confirm',
+    turnsCount: session.turns.length,
+  });
+  const result = next.result;
+  const spec = result?.technicalSpec;
+  if (!result || !spec) throw new Error('Technical specification generation failed');
+  const document = await renderCustomerTz(state, spec.version, rag);
+  const sections = [
+    ['context', 'Контекст компании', document.context],
+    ['goal', 'Цель проекта', document.goal],
+    ['scope', 'Объём работ', document.scope],
+    ['acceptance', 'Критерии приёмки', document.acceptance],
+    ['requirements', 'Функциональные требования', document.requirements],
+    ['deliverables', 'Результаты поставки', document.deliverables],
+    ['timeline_budget', 'Сроки и бюджет', describeCustomerTzTerms(document)],
+    ['risks', 'Риски', document.risks],
+  ];
+  spec.sections = sections.map(([id, title, content]) => ({
+    id: id ?? '',
+    title: title ?? '',
+    content: content ?? '',
+  }));
+  spec.estimatedBudgetRange = {
+    ...spec.estimatedBudgetRange,
+    minRub: state.estimate.priceMin,
+    maxRub: state.estimate.priceMax,
+    formattedLabel: `${state.estimate.priceMin}–${state.estimate.priceMax} ₽`,
+  };
+  next.engineState.customerDiagnostic = { ...state, tzDocument: document };
+  const updated = await getDiagnosticRepository().updateSession(sessionId, next, session.updatedAt);
+  await syncDiagnosticOutcomeToBusinessProfile({
+    userId: user.id,
+    profileId: workspace.profile.id,
+    businessRequestId: session.businessRequestId,
+    actionType: 'diagnostic_completed',
+    summary: `Сформировано ТЗ версии ${document.version}`,
+    payload: { sessionId, version: document.version },
+    requestPatch: { status: 'diagnosing', ...buildDiagnosticRequestSyncSummary(result) },
+  });
+  await emitMatchingInvalidation({
+    trigger: 'SpecificationVersionChanged',
+    sessionId,
+    reason: `Сформирована версия ТЗ ${document.version}`,
+  });
+  recordDomainEvent('diagnostic', 'customer_generate_tz', 'ok');
   return toPublicDiagnosticSession(updated);
 }

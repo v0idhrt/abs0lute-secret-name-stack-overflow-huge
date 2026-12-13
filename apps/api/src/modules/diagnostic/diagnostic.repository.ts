@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
+import { AppError } from '@api/core/errors';
 import type {
   ActiveScenarioSummary,
   DiagnosticAnswerFormat,
@@ -120,12 +121,14 @@ export interface DiagnosticRepository {
   updateSession(
     sessionId: string,
     patch: UpdateDiagnosticSessionRecordPatch,
+    expectedUpdatedAt?: string,
   ): Promise<StoredDiagnosticSession>;
   appendTurn(input: CreateDiagnosticTurnRecordInput): Promise<DiagnosticTurnRecord>;
 }
 
 function projectEngineState(state: DiagnosticEngineInternalState) {
   return {
+    ...state.customerDiagnostic,
     detectedPains: state.detectedPains ?? [],
     focusedPainId: state.focusedPainId ?? null,
     deferredRequestIds: state.deferredRequestIds ?? [],
@@ -219,6 +222,8 @@ function toSummary(
   turnsCount: number,
 ): DiagnosticSessionSummary {
   const completedResult = session.status === 'completed' ? session.result : null;
+  const document = session.engineState.customerDiagnostic?.tzDocument;
+  const spec = completedResult?.technicalSpec;
   return {
     id: session.id,
     businessRequestId: session.businessRequestId,
@@ -226,6 +231,12 @@ function toSummary(
     rawQuery: session.rawQuery,
     status: session.status,
     sufficiencyScore: session.sufficiencyScore,
+    title: session.fastTrackTitle ?? spec?.title ?? session.rawQuery.slice(0, 120),
+    tzVersion: document?.version ?? spec?.version ?? session.engineState.tzVersion ?? null,
+    budgetMin: document ? document.budgetMin : (spec?.definedBudgetRub ?? null),
+    budgetMax: document ? document.budgetMax : (spec?.definedBudgetRub ?? null),
+    tzApproved: Boolean(spec?.approvedAt),
+    tzApprovedAt: spec?.approvedAt ?? null,
     turnsCount,
     ragCoverage: session.engineState.ragRetrieval?.coverage,
     expertReviewStatus: session.engineState.expertReview?.status ?? null,
@@ -365,19 +376,29 @@ export class DrizzleDiagnosticRepository implements DiagnosticRepository {
   async updateSession(
     sessionId: string,
     patch: UpdateDiagnosticSessionRecordPatch,
+    expectedUpdatedAt?: string,
   ): Promise<StoredDiagnosticSession> {
     const db = getDb();
     const [row] = await db
       .update(diagnosticSessions)
       .set({
         ...patch,
-        updatedAt: new Date(),
+        updatedAt: new Date(
+          Math.max(Date.now(), expectedUpdatedAt ? Date.parse(expectedUpdatedAt) + 1 : 0),
+        ),
       })
-      .where(eq(diagnosticSessions.id, sessionId))
+      .where(
+        and(
+          eq(diagnosticSessions.id, sessionId),
+          expectedUpdatedAt
+            ? eq(diagnosticSessions.updatedAt, new Date(expectedUpdatedAt))
+            : undefined,
+        ),
+      )
       .returning();
 
     if (!row) {
-      throw new Error('Diagnostic session not found');
+      throw new AppError('DIAGNOSTIC_SESSION_CHANGED', 'Сессия диагностики изменилась', 409);
     }
 
     const turnRows = await db
@@ -504,12 +525,16 @@ export class InMemoryDiagnosticRepository implements DiagnosticRepository {
   async updateSession(
     sessionId: string,
     patch: UpdateDiagnosticSessionRecordPatch,
+    expectedUpdatedAt?: string,
   ): Promise<StoredDiagnosticSession> {
     const existing = this.sessionsById.get(sessionId);
     if (!existing) {
       throw new Error('Diagnostic session not found');
     }
 
+    if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
+      throw new AppError('DIAGNOSTIC_SESSION_CHANGED', 'Сессия диагностики изменилась', 409);
+    }
     const nextStatus = patch.status ?? existing.status;
     const updated: StoredDiagnosticSession = {
       ...existing,
@@ -518,7 +543,7 @@ export class InMemoryDiagnosticRepository implements DiagnosticRepository {
         nextStatus === 'completed'
           ? structuredClone(patch.result !== undefined ? patch.result : existing.result)
           : null,
-      updatedAt: new Date().toISOString(),
+      updatedAt: new Date(Math.max(Date.now(), Date.parse(existing.updatedAt) + 1)).toISOString(),
     };
 
     this.sessionsById.set(sessionId, structuredClone(updated));

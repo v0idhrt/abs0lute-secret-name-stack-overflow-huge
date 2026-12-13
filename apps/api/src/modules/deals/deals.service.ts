@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
+import { objectStorage } from '@api/core/storage';
+import {
+  downloadCustomerAttachment,
+  putCustomerAttachment,
+} from '@api/core/storage/customer-attachment';
 import {
   getCustomerWorkspaceForDiagnostic,
   getCustomerWorkspaceSnapshotByUserId,
@@ -36,11 +41,13 @@ import {
   type CuratorReviewDealCheckpointRequest,
   type CuratorValidateMetricsRequest,
   type CuratorWorkspaceResponse,
+  type CustomerDealAssessmentInput,
   type CustomerReviewDeliveryRequest,
   computeFactualFinancialEvaluation,
   type DeadlineChangeRecord,
   type DealEfficiencyMetric,
   type DealFormat,
+  type DealMaterial,
   type DealMilestone,
   type DelayFaultParty,
   type DeliverDealWorkRequest,
@@ -103,7 +110,7 @@ function computeAchievedTarget(metric: DealEfficiencyMetric): boolean | null {
   if (metric.targetValue === null || metric.measuredAfterValue === null) {
     return null;
   }
-  return isLowerBetter(metric.name)
+  return (metric.direction ? metric.direction === 'decrease' : isLowerBetter(metric.name))
     ? metric.measuredAfterValue <= metric.targetValue
     : metric.measuredAfterValue >= metric.targetValue;
 }
@@ -191,6 +198,8 @@ interface SafeDealMetricInput {
   name: string;
   definition: string;
   unit: string;
+  direction?: DealEfficiencyMetric['direction'];
+  measurementDate?: string;
   baselineValue?: number | null;
   baselineUnknownNote?: string | null;
   baselinePeriodLabel?: string;
@@ -228,6 +237,8 @@ function buildDealMetrics(
       definition: metric.definition,
       unit: metric.unit,
       baselineValue,
+      direction: metric.direction,
+      measurementDate: metric.measurementDate,
       baselineUnknownNote:
         baselineValue === null
           ? (metric.baselineUnknownNote ?? 'Требуется стартовый замер до запуска в эксплуатацию')
@@ -1284,6 +1295,7 @@ function buildEvidenceFromMeasurement(
     kind: measurement.evidenceKind,
     title: measurement.evidenceTitle,
     referenceOrSummary: measurement.evidenceSummary,
+    materialId: measurement.materialId,
     submittedByRole: user.role === 'executor' ? 'executor' : 'customer',
     submittedAt: nowIso(),
   };
@@ -1305,6 +1317,16 @@ export async function submitEfficiencyMetrics(
     input.measurements.map((measurement) => [measurement.metricId, measurement]),
   );
 
+  for (const measurement of input.measurements) {
+    if (
+      measurement.materialId &&
+      !deal.materials?.some(
+        (item) => item.id === measurement.materialId && item.purpose === 'measurement',
+      )
+    ) {
+      throw new AppError('ATTACHMENT_NOT_FOUND', 'Файл замера не найден', 404);
+    }
+  }
   const metrics = deal.metrics.map((metric) => {
     const measurement = measurementsById.get(metric.id);
     if (!measurement) {
@@ -1333,7 +1355,8 @@ export async function submitEfficiencyMetrics(
   }
 
   const financialEvaluation = computeFactualFinancialEvaluation({
-    actualDevelopmentCostRub: deal.agreedCostRub,
+    actualDevelopmentCostRub:
+      input.actualCostRub ?? deal.implementationAssessment?.actualCostRub ?? deal.agreedCostRub,
     additionalImplementationCostRub: deal.hidden.additionalImplementationCostRub,
     monthlyOperatingCostRub:
       input.monthlyOperatingCostRub ?? deal.financialEvaluation?.monthlyOperatingCostRub ?? null,
@@ -1345,6 +1368,18 @@ export async function submitEfficiencyMetrics(
 
   const updated: StoredProjectDeal = {
     ...deal,
+    ...(input.actualCostRub !== undefined || input.effectSummary !== undefined
+      ? {
+          implementationAssessment: {
+            actualCostRub:
+              input.actualCostRub ??
+              deal.implementationAssessment?.actualCostRub ??
+              deal.agreedCostRub,
+            effectSummary:
+              input.effectSummary ?? deal.implementationAssessment?.effectSummary ?? '',
+          },
+        }
+      : {}),
     metrics,
     financialEvaluation,
     safeDealStatus: 'metrics_submitted',
@@ -1654,6 +1689,15 @@ function metricImplementationEffectState(metric: DealEfficiencyMetric): Implemen
   if (metric.measuredAfterValue === null) return 'not_measured_yet';
   if (metric.achievedTarget === true) return 'positive';
   if (metric.achievedTarget === false) return 'negative';
+  if (
+    metric.direction &&
+    metric.baselineValue !== null &&
+    metric.measuredAfterValue !== metric.baselineValue
+  ) {
+    return metric.measuredAfterValue > metric.baselineValue === (metric.direction === 'increase')
+      ? 'positive'
+      : 'negative';
+  }
   return 'neutral';
 }
 
@@ -1851,6 +1895,17 @@ export async function createDealFromAgreedCollaboration(
   const startCondition = proposalStartConditionLabel(proposal);
   const additionalExpensesSummary = proposalAdditionalExpensesSummary(proposal);
 
+  const agreement = proposal.agreement;
+  const safeTerms = agreement?.format === 'safe_deal' ? agreement : null;
+  const existing = (await getDealsRepository().listDeals()).find(
+    (deal) =>
+      deal.threadId === input.threadId &&
+      deal.sourceCommercialProposalId === proposal.id &&
+      !isCancelledDeal(deal),
+  );
+  if (existing?.customerConfirmedAgreement && existing.contractorConfirmedAgreement)
+    return toPublicDeal(existing);
+
   const request: CreateProjectDealRequest = {
     sessionId: input.sessionId,
     contractorId: input.contractorId,
@@ -1867,13 +1922,42 @@ export async function createDealFromAgreedCollaboration(
     startCondition,
     agreedStartConditions,
     additionalExpensesSummary,
+    acceptanceCriteria: safeTerms?.acceptanceCriteria,
+    paymentTerms:
+      safeTerms?.payment === 'by_stage'
+        ? 'Оплата по этапам'
+        : safeTerms?.payment === 'on_acceptance'
+          ? 'Оплата по приёмке'
+          : undefined,
+    metrics: safeTerms?.metrics.map((metric) => ({
+      name: metric.name,
+      definition: metric.name,
+      unit: metric.unit,
+      direction: metric.direction,
+      measurementDate: metric.measurementDate,
+      baselineValue: metric.baselineValue,
+      baselineUnknownNote: metric.baselinePlan,
+      dataSource: metric.source,
+      calculationMethod: metric.method,
+      responsibleParty: metric.responsibleParty,
+      observationWindowDays: Math.max(
+        7,
+        Math.min(
+          365,
+          Math.round(
+            (Date.parse(metric.measurementDate) - Date.parse(safeTerms.startDate)) / 86400000,
+          ),
+        ),
+      ),
+    })),
     customerObligationsSummary: proposal.customerObligations,
     scopeOfWork: proposal.proposedApproach
       ? `${proposal.deliverableSummary}\n\nПодход: ${proposal.proposedApproach}`
       : proposal.deliverableSummary,
   };
 
-  const created = await createProjectDeal(input.authHeader, input.actingUser, request);
+  const created =
+    existing ?? (await createProjectDeal(input.authHeader, input.actingUser, request));
   const stored = await getDealsRepository().findDealById(created.id);
   if (!stored) {
     throw new AppError('DEAL_NOT_FOUND', 'Сделка не найдена после создания', 404);
@@ -1881,6 +1965,7 @@ export async function createDealFromAgreedCollaboration(
 
   let updated: StoredProjectDeal = {
     ...stored,
+    agreement,
     sourceCommercialProposalId: proposal.id,
     sourceCommercialProposalVersion: proposal.version,
     agreedStartConditions,
@@ -1949,6 +2034,7 @@ export async function cancelUnstartedDealForSearchResumption(
     deal.safeDealStatus !== null && startedSafeDealStatuses.includes(deal.safeDealStatus);
 
   if (
+    deal.paymentReservedAt !== null ||
     deal.workStartedAt !== null ||
     deal.deliveredAt !== null ||
     startedSafeDeal ||
@@ -1970,4 +2056,96 @@ export async function cancelUnstartedDealForSearchResumption(
 
   recordDomainEvent('deals', 'cancel_unstarted_deal', deal.format);
   return toPublicDeal(await getDealsRepository().saveDeal(updated));
+}
+
+export async function getMyProjectDeal(user: AuthUser, dealId: string): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  if (user.role === 'curator') requireCuratorDeal(deal, user);
+  else await resolveParticipant(deal, user);
+  return toPublicDeal(deal);
+}
+
+export async function completeExternalProjectDeal(
+  user: AuthUser,
+  dealId: string,
+): Promise<ProjectDeal> {
+  const deal = await getDealOrThrow(dealId);
+  await resolveParticipant(deal, user);
+  if (
+    deal.format !== 'external' ||
+    !['agreed', 'in_progress', 'completed_externally'].includes(deal.externalStatus ?? '')
+  ) {
+    throw new AppError('INVALID_DEAL_STATE', 'Внешняя сделка недоступна для завершения', 409);
+  }
+  recordDomainEvent('deals', 'complete_external', 'ok');
+  return toPublicDeal(
+    await getDealsRepository().saveDeal({
+      ...deal,
+      externalStatus: 'completed_externally',
+      updatedAt: nowIso(),
+    }),
+  );
+}
+
+export async function assessMyProjectDeal(
+  user: AuthUser,
+  dealId: string,
+  input: CustomerDealAssessmentInput,
+) {
+  const deal = await getDealOrThrow(dealId);
+  if (user.role !== 'customer' || user.id !== deal.customerUserId) throw participantError();
+  if (!deal.acceptedAt && deal.externalStatus !== 'completed_externally') {
+    throw new AppError('INVALID_DEAL_STATE', 'Оценка доступна после приёмки результата', 409);
+  }
+  const now = nowIso();
+  const updated = await getDealsRepository().saveDeal({
+    ...deal,
+    customerAssessment: { ...input, updatedAt: now },
+    updatedAt: now,
+  });
+  recordDomainEvent('deals', 'customer_assessment', 'ok');
+  return toPublicDeal(updated);
+}
+
+export async function addProjectDealMaterial(
+  user: AuthUser,
+  dealId: string,
+  purpose: DealMaterial['purpose'],
+  note: string,
+  file: unknown,
+): Promise<DealMaterial> {
+  const deal = await getDealOrThrow(dealId);
+  const participant = await resolveParticipant(deal, user);
+  if (!note && !file)
+    throw new AppError('MATERIAL_REQUIRED', 'Опишите материал или приложите файл', 400);
+  const uploaded = file
+    ? await putCustomerAttachment(`project-deals/${deal.id}`, file, true)
+    : null;
+  const material: DealMaterial = {
+    id: uploaded?.attachment.id ?? randomUUID(),
+    purpose,
+    note,
+    attachment: uploaded?.attachment,
+    submittedBy: participant.role,
+    createdAt: nowIso(),
+  };
+  try {
+    await getDealsRepository().appendDealMaterial(deal.id, material);
+  } catch (error) {
+    if (uploaded) await objectStorage.deleteObject(uploaded.key).catch(() => {});
+    throw error;
+  }
+  recordDomainEvent('deals', 'upload_material', purpose);
+  return material;
+}
+
+export async function downloadProjectDealMaterial(
+  user: AuthUser,
+  dealId: string,
+  materialId: string,
+) {
+  const deal = await getMyProjectDeal(user, dealId);
+  const attachment = deal.materials?.find((item) => item.id === materialId)?.attachment;
+  if (!attachment) throw new AppError('ATTACHMENT_NOT_FOUND', 'Файл сделки не найден', 404);
+  return downloadCustomerAttachment(`project-deals/${dealId}`, attachment);
 }

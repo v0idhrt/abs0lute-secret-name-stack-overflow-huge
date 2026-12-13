@@ -1,6 +1,7 @@
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
-import type { ProjectDeal } from '@app/shared';
+import { AppError } from '@api/core/errors';
+import type { DealMaterial, ProjectDeal } from '@app/shared';
 import { eq } from 'drizzle-orm';
 import { type ProjectDealRow, projectDeals, type StoredProjectDeal } from './deals.schema';
 import { DEMO_PROJECT_DEALS } from './deals.seed';
@@ -9,6 +10,7 @@ export interface DealsRepository {
   listDeals(): Promise<StoredProjectDeal[]>;
   findDealById(dealId: string): Promise<StoredProjectDeal | null>;
   saveDeal(deal: StoredProjectDeal): Promise<StoredProjectDeal>;
+  appendDealMaterial(dealId: string, material: DealMaterial): Promise<void>;
 }
 
 export function toPublicDeal(deal: StoredProjectDeal): ProjectDeal {
@@ -33,6 +35,23 @@ export class DrizzleDealsRepository implements DealsRepository {
       .where(eq(projectDeals.id, dealId))
       .limit(1);
     return row?.details ?? null;
+  }
+
+  async appendDealMaterial(dealId: string, material: DealMaterial): Promise<void> {
+    await getDb().transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(projectDeals)
+        .where(eq(projectDeals.id, dealId))
+        .for('update');
+      if (!row) throw new AppError('DEAL_NOT_FOUND', 'Сделка не найдена', 404);
+      await tx
+        .update(projectDeals)
+        .set({
+          details: { ...row.details, materials: [...(row.details.materials ?? []), material] },
+        })
+        .where(eq(projectDeals.id, dealId));
+    });
   }
 
   async saveDeal(deal: StoredProjectDeal): Promise<StoredProjectDeal> {
@@ -76,6 +95,12 @@ export class InMemoryDealsRepository implements DealsRepository {
   async findDealById(dealId: string): Promise<StoredProjectDeal | null> {
     const deal = this.dealsById.get(dealId);
     return deal ? structuredClone(deal) : null;
+  }
+
+  async appendDealMaterial(dealId: string, material: DealMaterial): Promise<void> {
+    const deal = await this.findDealById(dealId);
+    if (!deal) throw new AppError('DEAL_NOT_FOUND', 'Сделка не найдена', 404);
+    await this.saveDeal({ ...deal, materials: [...(deal.materials ?? []), material] });
   }
 
   async saveDeal(deal: StoredProjectDeal): Promise<StoredProjectDeal> {

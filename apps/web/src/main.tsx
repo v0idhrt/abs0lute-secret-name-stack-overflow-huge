@@ -1,9 +1,13 @@
+import '@fontsource-variable/onest';
+import './styles/styles.css';
+import './styles/contractor.css';
+import './styles/next.css';
+import './shared/ui/kit/tokens.css';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { queryClient } from './core/query-client';
-import './styles.css';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

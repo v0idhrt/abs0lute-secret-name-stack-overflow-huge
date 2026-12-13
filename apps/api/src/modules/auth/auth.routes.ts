@@ -5,24 +5,32 @@ import {
   ApiErrorSchema,
   AuthSessionResponseSchema,
   AuthUserSchema,
+  CompletePhoneRegistrationSchema,
   CustomerPhoneVerifyResponseSchema,
   DemoAccountsResponseSchema,
   ExecutorPhoneVerifyResponseSchema,
   LoginRequestSchema,
+  PhoneOtpChallengeSchema,
+  PhoneOtpSessionSchema,
+  PhoneOtpVerificationSchema,
   RegisterCustomerRequestSchema,
   RegisterExecutorRequestSchema,
+  RequestPhoneOtpSchema,
   SendCustomerPhoneCodeRequestSchema,
   SendCustomerPhoneCodeResponseSchema,
   SendExecutorPhoneCodeRequestSchema,
   SendExecutorPhoneCodeResponseSchema,
   SwitchAccountRoleRequestSchema,
+  UpdateCustomerAccountRequestSchema,
   VerifyCustomerPhoneCodeRequestSchema,
   VerifyExecutorPhoneCodeRequestSchema,
+  VerifyPhoneOtpSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import {
   activateCustomerRole,
   activateExecutorRole,
+  completePhoneRegistration,
   getCurrentUserFromHeader,
   listDemoAccounts,
   loginCurator,
@@ -32,11 +40,14 @@ import {
   loginManager,
   registerCustomer,
   registerExecutor,
+  requestPhoneOtp,
   sendCustomerPhoneCode,
   sendExecutorPhoneCode,
   switchAccountRole,
+  updateMyCustomerAccount,
   verifyCustomerPhoneCode,
   verifyExecutorPhoneCode,
+  verifyPhoneOtp,
 } from './auth.service';
 
 const phoneErrors = {
@@ -46,6 +57,22 @@ const phoneErrors = {
   },
   403: {
     description: 'Phone belongs to another role',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  401: {
+    description: 'Missing or invalid Bearer token',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  409: {
+    description: 'Phone number or email already registered',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  429: {
+    description: 'OTP retry cooldown',
+    content: { 'application/json': { schema: ApiErrorSchema } },
+  },
+  503: {
+    description: 'SMS delivery is unavailable in this environment',
     content: { 'application/json': { schema: ApiErrorSchema } },
   },
 };
@@ -479,6 +506,95 @@ export const authRoutes = new OpenAPIHono({
     );
   },
 })
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/otp/request',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: RequestPhoneOtpSchema } },
+        },
+      },
+      responses: {
+        ...phoneErrors,
+        200: {
+          description: 'Customer account',
+          content: { 'application/json': { schema: PhoneOtpChallengeSchema } },
+        },
+      },
+    }),
+    async (c) => c.json(await requestPhoneOtp(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/otp/verify',
+      tags: ['Auth'],
+      request: {
+        body: { required: true, content: { 'application/json': { schema: VerifyPhoneOtpSchema } } },
+      },
+      responses: {
+        ...phoneErrors,
+        200: {
+          description: 'Customer account',
+          content: { 'application/json': { schema: PhoneOtpVerificationSchema } },
+        },
+      },
+    }),
+    async (c) => c.json(await verifyPhoneOtp(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/otp/complete-registration',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: CompletePhoneRegistrationSchema } },
+        },
+      },
+      responses: {
+        ...phoneErrors,
+        200: {
+          description: 'Customer account',
+          content: { 'application/json': { schema: PhoneOtpSessionSchema } },
+        },
+      },
+    }),
+    async (c) => c.json(await completePhoneRegistration(c.req.valid('json')), 200),
+  )
+  .openapi(
+    createRoute({
+      method: 'patch',
+      path: '/me',
+      tags: ['Auth'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: UpdateCustomerAccountRequestSchema } },
+        },
+      },
+      responses: {
+        ...phoneErrors,
+        200: {
+          description: 'Customer account',
+          content: {
+            'application/json': {
+              schema: meRoute.responses[200].content['application/json'].schema,
+            },
+          },
+        },
+      },
+    }),
+    async (c) =>
+      c.json(
+        await updateMyCustomerAccount(c.req.header('authorization'), c.req.valid('json')),
+        200,
+      ),
+  )
   .openapi(
     createRoute({
       method: 'post',

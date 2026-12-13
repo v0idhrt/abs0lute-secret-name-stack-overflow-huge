@@ -1,111 +1,177 @@
-import { useState } from 'react';
-import { AuthPortal, RoleSwitcherBar, useAuthSession } from '@/features/auth';
-import { ContractorWorkspace } from '@/features/contractor';
-import { CustomerBusinessWorkspace, CustomerGuestFlow } from '@/features/customer-onboarding';
-import { ExpertWorkspace } from '@/features/expert-workspace';
-import { PublicPartnershipProposalPanel } from '@/features/partner-network';
-import { ProfileWorkspace } from '@/features/profile';
-import { StandaloneContractorCatalogue } from '@/features/project-matching';
-import { CuratorWorkspace, ManagerWorkspace } from '@/features/staff-operations';
-import { SystemStatusCard } from '@/features/system-status';
+import { type ReactNode, useEffect, useLayoutEffect } from 'react';
+import { RouterProvider, useLocation, useRouter } from '@/shared/routing/next-compat';
+import { isScreenId, viewerPath } from '@/shared/routing/routes';
+import { Concept } from '@/views/concept';
+import { ContractorFlow } from '@/views/contractor-flow';
+import { CustomerFlow } from '@/views/customer-flow';
+import { UiKit } from '@/views/ui-kit';
+import { getScreen, ScreenMap } from '@/widgets/screen-map';
+import { NotFound } from './app/not-found';
+import { Providers } from './app/providers';
 
-type GuestScreen =
-  | 'customer_onboarding'
-  | 'direct_login'
-  | 'executor_auth'
-  | 'guest_catalogue'
-  | 'partner_proposal';
+type ResolvedPage = {
+  title: string;
+  element: ReactNode;
+};
+
+const DEFAULT_TITLE = 'ПоДелу';
+
+const notFoundPage: ResolvedPage = {
+  title: DEFAULT_TITLE,
+  element: <NotFound />,
+};
+
+function productPage(node: ReactNode) {
+  return (
+    <Providers mode="product">
+      <div className="standalone">{node}</div>
+    </Providers>
+  );
+}
+
+function Redirect({ to }: { to: string }) {
+  const router = useRouter();
+  useLayoutEffect(() => {
+    router.replace(to);
+  }, [router, to]);
+  return null;
+}
+
+/**
+ * Mirrors the routes of the PoDelu Next.js app:
+ * `/`, `/customer`, `/customer/[step]`, `/contractor`, `/contractor/[step]`,
+ * `/contractor/review`, `/contractor/curator`, `/concept`, `/ui-kit`,
+ * `/viewer`, `/viewer/[screen]` and the legacy `/[screen]` redirects.
+ */
+function resolvePage(
+  first: string | undefined,
+  second: string | undefined,
+  params: URLSearchParams,
+): ResolvedPage {
+  if (!first) {
+    return { title: DEFAULT_TITLE, element: <Redirect to="/customer" /> };
+  }
+
+  if (first === 'customer' || first === 'concept') {
+    if (first === 'customer' && second) {
+      const id = `client-${second}`;
+      if (!isScreenId(id)) return notFoundPage;
+      return {
+        title: DEFAULT_TITLE,
+        element: productPage(
+          <main className="product standalone">
+            <CustomerFlow key={id} screen={id} />
+          </main>,
+        ),
+      };
+    }
+    return {
+      title: `ИТ-решения для бизнеса · ${DEFAULT_TITLE}`,
+      element: productPage(<Concept />),
+    };
+  }
+
+  if (first === 'contractor') {
+    if (!second) {
+      return {
+        title: `Для исполнителей · ${DEFAULT_TITLE}`,
+        element: productPage(
+          <main className="product standalone">
+            <ContractorFlow screen="home-provider" />
+          </main>,
+        ),
+      };
+    }
+    const id = `provider-${second}`;
+    if (!isScreenId(id)) return notFoundPage;
+    return {
+      title: DEFAULT_TITLE,
+      element: productPage(
+        <main className="product standalone">
+          <ContractorFlow key={id} screen={id} />
+        </main>,
+      ),
+    };
+  }
+
+  if (first === 'ui-kit') {
+    return { title: `Дизайн-система · ${DEFAULT_TITLE}`, element: <UiKit /> };
+  }
+
+  if (first === 'viewer') {
+    if (!second) {
+      return {
+        title: DEFAULT_TITLE,
+        element: <Redirect to={viewerPath('home-client')} />,
+      };
+    }
+    if (!isScreenId(second)) {
+      return {
+        title: `Экран не найден · ${DEFAULT_TITLE}`,
+        element: <NotFound />,
+      };
+    }
+    const screen = getScreen(second);
+    if (!screen) {
+      return {
+        title: `Экран не найден · ${DEFAULT_TITLE}`,
+        element: <NotFound />,
+      };
+    }
+    const filterParam = params.get('filter');
+    const filter =
+      filterParam && ['client', 'provider', 'manager', 'curator'].includes(filterParam)
+        ? filterParam
+        : undefined;
+    return {
+      title: `${screen.name} · ${DEFAULT_TITLE}`,
+      element: (
+        <Providers mode="viewer">
+          <ScreenMap active={second} filter={filter}>
+            {second === 'home-client' ? (
+              <Concept />
+            ) : screen.role === 'client' ? (
+              <CustomerFlow key={second} screen={second} />
+            ) : (
+              <ContractorFlow key={second} screen={second} />
+            )}
+          </ScreenMap>
+        </Providers>
+      ),
+    };
+  }
+
+  // Preserve bookmarks from the original viewer: `/<screen>` opens `/viewer/<screen>`.
+  if (!second && isScreenId(first)) {
+    return {
+      title: DEFAULT_TITLE,
+      element: <Redirect to={viewerPath(first)} />,
+    };
+  }
+
+  return notFoundPage;
+}
+
+function useDocumentTitle(title: string) {
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
+}
+
+function AppRoutes() {
+  const { pathname, search } = useLocation();
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  const segments = normalized.split('/').filter(Boolean);
+  const params = new URLSearchParams(search);
+  const page = segments.length > 2 ? notFoundPage : resolvePage(segments[0], segments[1], params);
+  useDocumentTitle(page.title);
+  return page.element;
+}
 
 export function App() {
-  const { token, user, isLoading, logout } = useAuthSession();
-  const [guestScreen, setGuestScreen] = useState<GuestScreen>('customer_onboarding');
-
-  const handleLogout = () => {
-    logout();
-    setGuestScreen('customer_onboarding');
-  };
-
   return (
-    <main className="mx-auto flex min-h-screen max-w-5xl flex-col justify-center gap-6 px-4 py-10">
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
-        <div className="space-y-1.5">
-          <p className="font-mono text-xs uppercase tracking-wider text-slate-400">
-            Platform Prototype · Wireframe Mode
-          </p>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100 sm:text-2xl">
-            Портал диагностики бизнеса и подбора ИИ-решений
-          </h1>
-          <p className="text-xs text-slate-400">
-            Схематичный интерфейс онбординга заказчика, кабинета исполнителя и сопровождения сделок.
-            Спецификация OpenAPI:{' '}
-            <a
-              href="/api/docs"
-              className="font-mono text-slate-200 underline underline-offset-4 hover:text-white"
-            >
-              /api/docs
-            </a>
-          </p>
-        </div>
-
-        {!user && guestScreen !== 'customer_onboarding' && (
-          <button
-            type="button"
-            onClick={() => setGuestScreen('customer_onboarding')}
-            className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800"
-          >
-            ← К онбордингу заказчика
-          </button>
-        )}
-      </header>
-
-      {isLoading ? (
-        <section
-          aria-busy="true"
-          className="rounded-lg border border-slate-800 bg-slate-900/50 p-4 text-sm text-slate-400"
-        >
-          Проверка текущей сессии...
-        </section>
-      ) : user && token ? (
-        user.role === 'customer' ? (
-          <>
-            <RoleSwitcherBar user={user} token={token} />
-            <CustomerBusinessWorkspace user={user} token={token} onLogout={handleLogout} />
-          </>
-        ) : user.role === 'executor' ? (
-          <>
-            <RoleSwitcherBar user={user} token={token} />
-            <ContractorWorkspace user={user} token={token} onLogout={handleLogout} />
-          </>
-        ) : user.role === 'manager' ? (
-          <ManagerWorkspace user={user} token={token} onLogout={handleLogout} />
-        ) : user.role === 'curator' ? (
-          <CuratorWorkspace user={user} token={token} onLogout={handleLogout} />
-        ) : user.role === 'expert' ? (
-          <ExpertWorkspace user={user} token={token} onLogout={handleLogout} />
-        ) : (
-          <ProfileWorkspace user={user} onLogout={handleLogout} />
-        )
-      ) : guestScreen === 'customer_onboarding' ? (
-        <CustomerGuestFlow
-          onSwitchToDirectLogin={() => setGuestScreen('direct_login')}
-          onSwitchToExecutor={() => setGuestScreen('executor_auth')}
-          onSwitchToCatalogue={() => setGuestScreen('guest_catalogue')}
-          onSwitchToPartnerProposal={() => setGuestScreen('partner_proposal')}
-        />
-      ) : guestScreen === 'guest_catalogue' ? (
-        <StandaloneContractorCatalogue
-          onGuestInviteRedirect={() => setGuestScreen('customer_onboarding')}
-        />
-      ) : guestScreen === 'partner_proposal' ? (
-        <PublicPartnershipProposalPanel />
-      ) : (
-        <AuthPortal
-          initialRole={guestScreen === 'executor_auth' ? 'executor' : 'customer'}
-          initialMode="login"
-        />
-      )}
-
-      <SystemStatusCard />
-    </main>
+    <RouterProvider>
+      <AppRoutes />
+    </RouterProvider>
   );
 }

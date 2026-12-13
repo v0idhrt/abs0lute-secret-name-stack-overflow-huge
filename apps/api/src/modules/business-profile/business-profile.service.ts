@@ -16,7 +16,10 @@ import {
   type BusinessRequest,
   type BusinessWorkspaceResponse,
   type CompleteCustomerOnboardingRequest,
+  type CrawlEnrichRequest,
+  type CrawlStreamEvent,
   type CreateBusinessRequestInput,
+  type CustomerCompanyContext,
   type DeleteBusinessDocumentResponse,
   type EmployeeRange,
   type EnrichBusinessProfileRequest,
@@ -312,7 +315,22 @@ export async function completeCustomerOnboarding(
 export async function enrichMyBusinessProfile(
   authHeader: string | undefined,
   input: EnrichBusinessProfileRequest,
+  options?: EnrichmentObserver,
 ): Promise<BusinessWorkspaceResponse> {
+  const run = await prepareBusinessProfileEnrichment(authHeader, input);
+  return run(options);
+}
+
+interface EnrichmentObserver {
+  onProgress?: (event: CrawlStreamEvent) => void;
+  signal?: AbortSignal;
+}
+
+// Preflight can return normal HTTP errors before the streaming response is committed.
+export async function prepareBusinessProfileEnrichment(
+  authHeader: string | undefined,
+  input: CrawlEnrichRequest,
+): Promise<(options?: EnrichmentObserver) => Promise<BusinessWorkspaceResponse>> {
   const user = await requireCustomer(authHeader);
   const repository = getBusinessProfileRepository();
   const existing = await repository.findProfileByOwnerUserId(user.id);
@@ -337,12 +355,62 @@ export async function enrichMyBusinessProfile(
 
   assertDeepSearchQuota(user.id);
 
-  const deepSearch = await runAgenticCompanyDeepSearch({
-    companyName: input.companyName?.trim() || existing.companyName,
-    inn: effectiveInn,
-    website: validatedWebsiteUrl?.toString(),
-    descriptionHint: input.descriptionHint?.trim() || undefined,
-  });
+  return (options) =>
+    runBusinessProfileEnrichment(
+      {
+        repository,
+        user,
+        existing,
+        input,
+        effectiveInn,
+        validatedWebsiteUrl,
+      },
+      options,
+    );
+}
+
+async function runBusinessProfileEnrichment(
+  {
+    repository,
+    user,
+    existing,
+    input,
+    effectiveInn,
+    validatedWebsiteUrl,
+  }: {
+    repository: ReturnType<typeof getBusinessProfileRepository>;
+    user: CustomerAuthUser;
+    existing: BusinessProfile;
+    input: CrawlEnrichRequest;
+    effectiveInn?: string;
+    validatedWebsiteUrl: URL | null;
+  },
+  options?: EnrichmentObserver,
+): Promise<BusinessWorkspaceResponse> {
+  const brief = input.brief;
+  const deepSearch = await runAgenticCompanyDeepSearch(
+    {
+      companyName: input.companyName?.trim() || existing.companyName,
+      inn: effectiveInn,
+      website: validatedWebsiteUrl?.toString(),
+      descriptionHint:
+        input.descriptionHint?.trim() || brief?.problem || brief?.businessHint || undefined,
+    },
+    options && {
+      ...options,
+      brief: {
+        ...brief,
+        problem: brief?.problem || input.descriptionHint,
+        businessHint: brief?.businessHint || existing.businessDescription.value || undefined,
+      },
+    },
+  );
+
+  options?.signal?.throwIfAborted();
+  // The crawl can outlive a user's edits. Merge with the fields available at write time.
+  const current = await repository.findProfileByOwnerUserId(user.id);
+  if (!current) throw profileNotFoundError();
+  options?.signal?.throwIfAborted();
 
   const parsedInn = effectiveInn ? parseRussianInn(effectiveInn) : null;
 
@@ -352,23 +420,23 @@ export async function enrichMyBusinessProfile(
       ? { inn: parsedInn.normalized, legalEntityType: parsedInn.legalEntityType }
       : {}),
     ...(input.website !== undefined ? { website: validatedWebsiteUrl?.toString() ?? null } : {}),
-    industry: mergeScalarField(existing.industry, deepSearch.industry),
+    industry: mergeScalarField(current.industry, deepSearch.industry),
     businessDescription: mergeScalarField(
-      existing.businessDescription,
+      current.businessDescription,
       deepSearch.businessDescription,
     ),
-    businessModel: mergeScalarField(existing.businessModel, deepSearch.businessModel),
-    activities: mergeListField(existing.activities, deepSearch.activities),
+    businessModel: mergeScalarField(current.businessModel, deepSearch.businessModel),
+    activities: mergeListField(current.activities, deepSearch.activities),
     productsAndServices: mergeListField(
-      existing.productsAndServices,
+      current.productsAndServices,
       deepSearch.productsAndServices,
     ),
-    clientCategories: mergeListField(existing.clientCategories, deepSearch.clientCategories),
-    geography: mergeScalarField(existing.geography, deepSearch.geography),
+    clientCategories: mergeListField(current.clientCategories, deepSearch.clientCategories),
+    geography: mergeScalarField(current.geography, deepSearch.geography),
     lastDeepSearch: deepSearch.summary,
   };
 
-  const updatedProfile = await repository.updateProfile(existing.id, patch);
+  const updatedProfile = await repository.updateProfile(current.id, patch);
 
   if (updatedProfile.organizationId) {
     await syncOrganizationDetails(updatedProfile.organizationId, {
@@ -390,7 +458,7 @@ export async function enrichMyBusinessProfile(
 
   await repository.appendInteractions([
     {
-      businessProfileId: existing.id,
+      businessProfileId: current.id,
       userId: user.id,
       actionType: 'deep_search_enriched',
       summary: `Обновлены неподтверждённые поля профиля (источники: ${deepSearch.summary.sourcesChecked.join(', ')})`,
@@ -403,8 +471,10 @@ export async function enrichMyBusinessProfile(
     },
   ]);
 
+  const workspace = await repository.getWorkspaceByUserId(user.id);
   recordDomainEvent('business_profile', 'enrich', 'ok');
-  return repository.getWorkspaceByUserId(user.id);
+  options?.onProgress?.({ type: 'profile_ready', workspace });
+  return workspace;
 }
 
 export async function verifyMyBusinessProfileFields(
@@ -660,6 +730,7 @@ const DEFAULT_MIME_BY_EXTENSION: Record<(typeof SUPPORTED_DOCUMENT_EXTENSIONS)[n
   '.csv': 'text/csv; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
 
@@ -1370,4 +1441,72 @@ export async function ensureCustomerBusinessProfileForRoleActivation(
 
   recordDomainEvent('business_profile', 'role_activation_provision', 'ok');
   return profile;
+}
+
+const COMPANY_SCALE_RANGES: Record<Exclude<CustomerCompanyContext['scale'], ''>, EmployeeRange> = {
+  'До 10 человек': '2-10',
+  '11–50 человек': '11-50',
+  '51–250 человек': '51-250',
+  'Более 250 человек': '251+',
+};
+
+export function toCustomerCompanyScale(
+  range: EmployeeRange | null,
+): CustomerCompanyContext['scale'] {
+  switch (range) {
+    case null:
+      return '';
+    case '1':
+    case '2-10':
+      return 'До 10 человек';
+    case '11-50':
+      return '11–50 человек';
+    case '51-200':
+    case '51-250':
+      return '51–250 человек';
+    default:
+      return 'Более 250 человек';
+  }
+}
+
+export async function updateMyCustomerCompany(
+  authHeader: string | undefined,
+  input: Partial<CustomerCompanyContext>,
+): Promise<BusinessWorkspaceResponse> {
+  const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
+  await applyStage6ProfileDraftEdits(user.id, {
+    companyName: input.company === undefined ? undefined : input.company || 'Компания заказчика',
+    website: input.website,
+    industry: input.industry,
+    businessDescription: input.business,
+    activities: input.areas,
+    employeeRange:
+      input.scale === undefined
+        ? undefined
+        : input.scale
+          ? COMPANY_SCALE_RANGES[input.scale]
+          : null,
+    systems:
+      input.software === undefined
+        ? undefined
+        : [
+            ...new Set(
+              input.software
+                .split(/[,;\n]/)
+                .map((name) => name.trim())
+                .filter(Boolean),
+            ),
+          ]
+            .slice(0, 30)
+            .map((name) => {
+              const existing = workspace.systems.find((item) => item.name === name);
+              return {
+                name,
+                category: existing?.category ?? 'other',
+                usageStatus: existing?.usageStatus,
+              };
+            }),
+  });
+  recordDomainEvent('business_profile', 'update_company', 'ok');
+  return getMyBusinessWorkspace(authHeader);
 }

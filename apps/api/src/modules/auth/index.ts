@@ -4,6 +4,7 @@ export { seedDemoUsers } from './auth.seed';
 export {
   activateCustomerRole,
   activateExecutorRole,
+  appendMyReadNotificationIds,
   type CustomerContactInfo,
   findCustomerContactById,
   findExecutorById,

@@ -1,10 +1,22 @@
 import type { CustomerProfile, DemoAccountPreview, ExecutorProfile, UserRole } from '@app/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { hashPassword } from './auth.crypto';
 import { type NewUserRow, users } from './auth.schema';
 
+export const DEMO_CUSTOMER_PHONE = '+79000000000';
+export const DEMO_EXECUTOR_PHONE = '+79000000001';
+
+/** Demo accounts that accept the fixed OTP code `1234` through the PoDelu gate. */
+export function isDemoPhoneForRole(phone: string, role: UserRole): boolean {
+  return (
+    (role === 'customer' && phone === DEMO_CUSTOMER_PHONE) ||
+    (role === 'executor' && phone === DEMO_EXECUTOR_PHONE)
+  );
+}
+
 export interface DemoUserSeed {
+  phone?: string;
   id: string;
   role: UserRole;
   email: string;
@@ -27,6 +39,7 @@ export function normalizeEmail(email: string): string {
 export const demoUserSeeds: DemoUserSeed[] = [
   {
     id: '00000000-0000-4000-8000-000000000001',
+    phone: DEMO_CUSTOMER_PHONE,
     role: 'customer',
     email: 'customer@demo.platform.ru',
     demoPassword: 'CustomerDemo2026!',
@@ -47,6 +60,7 @@ export const demoUserSeeds: DemoUserSeed[] = [
   },
   {
     id: '00000000-0000-4000-8000-000000000002',
+    phone: DEMO_EXECUTOR_PHONE,
     role: 'executor',
     email: 'executor@demo.platform.ru',
     demoPassword: 'ExecutorDemo2026!',
@@ -116,6 +130,7 @@ export function getDemoAccountsPreview(): DemoAccountPreview[] {
 export function buildDemoUserInsert(seed: DemoUserSeed): NewUserRow {
   return {
     id: seed.id,
+    phone: seed.phone ?? null,
     email: normalizeEmail(seed.email),
     passwordHash: hashPassword(seed.demoPassword),
     role: seed.role,
@@ -130,12 +145,25 @@ export async function seedDemoUsers(db: PostgresJsDatabase): Promise<void> {
   for (const seed of demoUserSeeds) {
     const email = normalizeEmail(seed.email);
     const existing = await db
-      .select({ id: users.id })
+      .select({ id: users.id, phone: users.phone, isDemo: users.isDemo })
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
 
     if (existing.length > 0) {
+      const account = existing[0];
+      if (seed.phone && account?.isDemo && !account.phone) {
+        const [owner] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.phone, seed.phone));
+        if (!owner) {
+          await db
+            .update(users)
+            .set({ phone: seed.phone })
+            .where(and(eq(users.id, account.id), isNull(users.phone)));
+        }
+      }
       continue;
     }
 

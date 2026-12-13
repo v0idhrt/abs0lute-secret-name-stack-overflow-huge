@@ -1,0 +1,302 @@
+.next-viewer a {
+  text-decoration: none;
+}
+.next-viewer .viewer-brand {
+  color: inherit;
+}
+.next-viewer .screen-link {
+  box-sizing: border-box;
+}
+.next-viewer .toolbar {
+  position: relative;
+}
+.next-viewer .stage {
+  min-height: 0;
+}
+.next-viewer .browser-frame {
+  height: 100%;
+}
+.next-viewer .product {
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  color: var(--ink);
+  background: #f8f7fb;
+}
+.next-inspector {
+  justify-self: end;
+  color: #eee;
+  font-size: 12px;
+}
+.next-inspector > div {
+  position: absolute;
+  right: 16px;
+  top: 50px;
+  padding: 16px;
+  width: min(24rem, 90vw);
+  background: #1d1c23;
+  border: 1px solid #45424d;
+  border-radius: 8px;
+  z-index: 10;
+}
+.next-app-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px clamp(16px, 4vw, 64px);
+  background: white;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.next-app-nav nav,
+.next-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.next-body {
+  width: min(100% - 32px, 1000px);
+  margin: 0 auto;
+  padding: clamp(24px, 5vw, 72px) 0;
+}
+.next-body h1 {
+  font-size: clamp(30px, 4vw, 54px);
+  line-height: 1.08;
+  letter-spacing: -0.04em;
+  margin: 12px 0;
+}
+.next-intro {
+  color: var(--muted);
+  max-width: 65ch;
+  margin-bottom: 26px;
+  line-height: 1.55;
+}
+.next-stack {
+  display: grid;
+  gap: 16px;
+}
+.next-hero {
+  min-height: 44vh;
+  display: grid;
+  align-content: center;
+  padding: 24px 0;
+}
+.next-hero h1 {
+  max-width: 17ch;
+  font-size: clamp(38px, 6vw, 80px);
+}
+.next-body .field {
+  min-width: 0;
+}
+.next-body .field textarea {
+  width: 100%;
+  min-height: 104px;
+  resize: vertical;
+}
+.next-body .field input,
+.next-body .field select {
+  width: 100%;
+}
+.next-body .form-error {
+  color: #9a2244;
+  margin: 6px 0;
+}
+.next-body .customer-card {
+  min-width: 0;
+}
+.next-card-list {
+  display: grid;
+  gap: 12px;
+}
+.next-viewer .tool-square {
+  color: inherit;
+}
+.standalone {
+  min-height: 100dvh;
+  background: #f8f7fb;
+  color: var(--ink);
+}
+.product a.primary {
+  color: white;
+}
+.product a.secondary {
+  color: #3e3057;
+}
+.next-viewer .hotspots :is(a[href], button:not(:disabled), summary) {
+  outline: 2px dashed #7146ed;
+  outline-offset: 2px;
+}
+.preserve-lines {
+  white-space: pre-line;
+}
+.form-controls {
+  display: contents;
+}
+.native-hero-form {
+  width: min(100%, 520px);
+  text-align: left;
+  color: var(--ink);
+}
+.native-hero-form .form-error {
+  color: #9a2244;
+}
+.product .hero-join a.primary {
+  color: #2d1a51;
+}
+.product .page-nav a,
+.product .role-switch a {
+  display: inline-flex;
+  padding: 8px 10px;
+  font-size: 12px;
+  align-items: center;
+}
+.product .role-switch a[aria-current="page"] {
+  border-radius: 6px;
+  background: #ede5fc;
+  color: #382260;
+  font-weight: 700;
+}
+.product .landing .section {
+  scroll-margin-top: 65px;
+}
+@media (max-width: 760px) {
+  .next-viewer {
+    grid-template-columns: 1fr;
+  }
+  .next-viewer .sidebar {
+    display: none;
+  }
+  .next-viewer .stage {
+    padding: 4px;
+  }
+  .next-viewer .toolbar {
+    grid-template-columns: 1fr auto;
+  }
+  .next-inspector {
+    display: none;
+  }
+}
+
+.product-brand img[src*="podelu.svg"] {
+  width: 146px;
+  height: auto;
+}
+.product select,
+.next-body select {
+  border-radius: 14px;
+  font-size: 16px;
+  padding: 13px 16px;
+  min-height: 50px;
+  cursor: pointer;
+}
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+  select::picker(select) {
+    border-radius: 18px;
+    padding: 6px;
+    border: 1px solid #dedce7;
+    background: #fff;
+    box-shadow: 0 14px 44px #1e14301f;
+    margin-block: 5px;
+    max-height: min(360px, 48vh);
+    font: var(--pd-body);
+  }
+  select::picker-icon {
+    color: #615b71;
+    margin-inline-start: auto;
+    align-self: center;
+  }
+  select:open::picker-icon {
+    rotate: 180deg;
+  }
+  select option {
+    background: white;
+    color: #262330;
+    padding: 12px 16px;
+    gap: 10px;
+    border-radius: 12px;
+    font-size: 16px;
+    line-height: 1.35;
+    cursor: pointer;
+  }
+  select option:is(:hover, :focus) {
+    outline: none;
+    background: #f3f2f8;
+  }
+  select option:checked {
+    color: #503aba;
+    background: #efebff;
+    font-weight: 550;
+  }
+  select option::checkmark {
+    order: 1;
+    margin-left: auto;
+  }
+}
+
+/* The document scrolls in product mode. The viewer has its own scrollport. */
+.product.standalone:has([data-workspace]) {
+  overflow: clip;
+}
+.next-viewer .product:has(.next-body) {
+  container-type: size;
+}
+
+.product summary:has(> svg:first-child),
+.next-inspector summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.product details[open] > summary > svg:first-child,
+.next-inspector[open] summary svg {
+  transform: rotate(180deg);
+}
+.product summary > svg:first-child {
+  flex: none;
+}
+
+.next-viewer .viewer-brand .map-logo {
+  background: url(/podelu.svg) left center / contain no-repeat;
+  width: 126px;
+  height: 37px;
+  overflow: hidden;
+  text-indent: -999px;
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: screen;
+}
+.next-viewer .filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.next-viewer .filters button {
+  flex: 1 0 auto;
+  font-size: 11px;
+  padding: 7px 6px;
+}
+
+@media (min-width: 761px) {
+  .next-viewer #product:has(> #top) {
+    container-type: inline-size;
+  }
+  .next-viewer #product > #top {
+    zoom: 0.8;
+  }
+}
+@media (min-width: 1550px) {
+  .next-viewer #product > #top {
+    zoom: 0.9;
+  }
+}
+@media (min-width: 1800px) {
+  .next-viewer #product > #top {
+    zoom: 1;
+  }
+}

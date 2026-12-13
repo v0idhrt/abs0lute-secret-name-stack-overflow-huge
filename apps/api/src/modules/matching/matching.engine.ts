@@ -2208,6 +2208,7 @@ const CATEGORY_RANK_ORDER: Record<MatchingCandidateCategory, number> = {
 function compareRankedCandidates(
   left: CandidateRankingMetrics,
   right: CandidateRankingMetrics,
+  withHistory = true,
 ): number {
   // 1. Clean group strictly before risk-separated group (large portfolio never overrides confirmed violation)
   if (left.candidate.hasRiskWarningSeparation !== right.candidate.hasRiskWarningSeparation) {
@@ -2255,14 +2256,16 @@ function compareRankedCandidates(
   }
 
   // 5. Comparable reliable safe-deal execution (ZERO boost for verified metrics, ZERO penalty for 0 safe deals!)
-  const penaltyDiff = left.reliabilityPenaltyRatio - right.reliabilityPenaltyRatio;
-  if (Math.abs(penaltyDiff) > 0.001) {
-    return penaltyDiff > 0 ? 1 : -1;
-  }
-  if (left.assessedDealsCount > 0 && right.assessedDealsCount > 0) {
-    const ratioDiff = right.cleanExecutionRatio - left.cleanExecutionRatio;
-    if (Math.abs(ratioDiff) > 0.001) {
-      return ratioDiff > 0 ? 1 : -1;
+  if (withHistory) {
+    const penaltyDiff = left.reliabilityPenaltyRatio - right.reliabilityPenaltyRatio;
+    if (Math.abs(penaltyDiff) > 0.001) {
+      return penaltyDiff > 0 ? 1 : -1;
+    }
+    if (left.assessedDealsCount > 0 && right.assessedDealsCount > 0) {
+      const ratioDiff = right.cleanExecutionRatio - left.cleanExecutionRatio;
+      if (Math.abs(ratioDiff) > 0.001) {
+        return ratioDiff > 0 ? 1 : -1;
+      }
     }
   }
 
@@ -2417,6 +2420,19 @@ export async function runIntelligentMatchingEngine(
     ...cleanConditionalAll,
     ...riskSeparatedAll,
   ];
+
+  const baseOrder = [
+    uninvitedPrimary,
+    activelyInvitedPrimary,
+    declinedPrimary,
+    cleanConditionalAll,
+    riskSeparatedAll,
+  ].flatMap((group) =>
+    [...group].sort((left, right) => compareRankedCandidates(left, right, false)),
+  );
+  for (const [idx, item] of baseOrder.entries()) {
+    item.candidate.baseRank = idx + 1;
+  }
 
   // Assign deterministic rankPosition 1..N
   for (const [idx, item] of orderedVisible.entries()) {

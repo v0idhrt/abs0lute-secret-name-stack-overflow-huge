@@ -1,0 +1,98 @@
+.chat,
+.log,
+.bubble,
+.history li {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.log {
+  max-height: 42vh;
+  overflow: auto;
+  align-content: start;
+  padding: 4px;
+}
+.bubble {
+  background: var(--pd-soft, #f3f3f6);
+  padding: 14px 18px;
+  border-radius: 18px 18px 18px 4px;
+  justify-self: start;
+  max-width: 90%;
+  white-space: pre-wrap;
+  gap: 5px;
+}
+.bubble[data-mine="true"] {
+  justify-self: end;
+  border-radius: 18px 18px 4px 18px;
+  background: var(--pd-lavender, #efebff);
+}
+.chat small,
+.history small {
+  color: var(--pd-muted, #565566);
+  font-size: 13px;
+}
+.chat time {
+  margin-left: 8px;
+}
+.chat form {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.chat textarea {
+  border: 1px solid #dedce8;
+  border-radius: 14px;
+  resize: vertical;
+  font: inherit;
+  padding: 12px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.actions input {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  font-size: 14px;
+}
+.actions input::file-selector-button {
+  border: 0;
+  border-radius: 22px;
+  padding: 10px 14px;
+  background: #efebff;
+  color: #413292;
+  cursor: pointer;
+}
+.chat button.download {
+  color: #4835ab;
+  background: none;
+  text-decoration: underline;
+  text-align: left;
+  border: 0;
+  padding: 4px 0;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.history summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: #5141ae;
+}
+.history ol {
+  padding: 0;
+  margin: 6px 0;
+}
+.history li {
+  border-top: 1px solid #e6e5ed;
+  padding: 12px 0;
+  gap: 5px;
+}

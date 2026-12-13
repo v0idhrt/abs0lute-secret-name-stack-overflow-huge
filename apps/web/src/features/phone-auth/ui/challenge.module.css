@@ -1,0 +1,23 @@
+.status {
+  display: grid;
+  gap: 10px;
+  font-size: 16px;
+  line-height: 1.45;
+  color: #514e60;
+}
+.status button {
+  justify-self: start;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: #5942ba;
+  font: inherit;
+  cursor: pointer;
+}
+.status button:disabled {
+  color: #646171;
+  cursor: default;
+}
+.status button:enabled:hover {
+  text-decoration: underline;
+}

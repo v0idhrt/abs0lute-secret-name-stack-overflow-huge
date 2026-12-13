@@ -260,9 +260,45 @@ export const COMMERCIAL_PROPOSAL_STATUS_LABELS: Record<CommercialProposalStatus,
   superseded: 'Заменено новой версией',
 };
 
+const AgreementMeasurementSchema = z
+  .object({
+    name: z.string().trim().min(2).max(180),
+    unit: z.string().trim().min(1).max(60),
+    direction: z.enum(['increase', 'decrease']),
+    baselineValue: z.number().nullable(),
+    baselinePlan: z.string().trim().max(500).optional(),
+    source: z.string().trim().min(2).max(200),
+    method: z.string().trim().min(2).max(400),
+    responsibleParty: z.enum(['customer', 'executor']),
+    measurementDate: z.string().date(),
+  })
+  .refine((metric) => metric.baselineValue !== null || Boolean(metric.baselinePlan), {
+    path: ['baselinePlan'],
+    message: 'Укажите план исходного замера',
+  });
+
+export const SafeAgreementTermsSchema = z.object({
+  format: z.literal('safe_deal'),
+  startDate: z.string().date(),
+  stagePlan: z.string().trim().min(1).max(3000),
+  responsibility: z.string().trim().min(1).max(2000),
+  acceptanceCriteria: z.string().trim().min(4).max(2000),
+  payment: z.enum(['on_acceptance', 'by_stage']),
+  changePolicy: z.string().trim().min(1).max(2000),
+  cancellationPolicy: z.string().trim().min(1).max(2000),
+  metrics: z.array(AgreementMeasurementSchema).min(2).max(3),
+});
+export const CustomerAgreementTermsSchema = z.discriminatedUnion('format', [
+  z.object({ format: z.literal('external') }),
+  SafeAgreementTermsSchema,
+]);
+export type CustomerAgreementTerms = z.infer<typeof CustomerAgreementTermsSchema>;
+
 export const CommercialProposalVersionSchema = z.object({
   id: z.string(),
   proposalGroupId: z.string(),
+  agreement: CustomerAgreementTermsSchema.optional(),
+  proposedByRole: z.enum(['customer', 'executor']).optional(),
   version: z.number().int().positive(),
   sessionId: z.string().uuid(),
   threadId: z.string(),
@@ -296,6 +332,8 @@ export const CommercialProposalVersionSchema = z.object({
 export type CommercialProposalVersion = z.infer<typeof CommercialProposalVersionSchema>;
 
 export const CreateCommercialProposalRequestSchema = z.object({
+  agreement: CustomerAgreementTermsSchema.optional(),
+  expectedVersion: z.number().int().nonnegative().optional(),
   costRub: z.number().int().nonnegative(),
   timelineDays: z.number().int().positive(),
   deliverableSummary: z.string().trim().min(3).max(3000),
@@ -404,6 +442,7 @@ export const CollaborationFormatNegotiationSchema = z.object({
   linkedDealId: z.string().nullable(),
   externalWorkStartedAt: z.string().nullable(),
   externalWorkCompletedAt: z.string().nullable(),
+  externalCompletionRequestedBy: z.enum(['customer', 'executor']).nullable().optional(),
   cancellationReason: z.string().nullable(),
   updatedAt: z.string(),
 });
@@ -433,13 +472,16 @@ export type ContractorRespondCollaborationFormatRequest = z.infer<
 >;
 
 export const MarkExternalCollaborationMilestoneRequestSchema = z.object({
-  milestone: z.enum(['work_started', 'work_completed']),
+  milestone: z.enum(['work_started', 'work_completed', 'request_completion', 'confirm_completion']),
   note: z.string().trim().max(1000).optional(),
 });
 export type MarkExternalCollaborationMilestoneRequest = z.infer<
   typeof MarkExternalCollaborationMilestoneRequestSchema
 >;
 
+export const ReopenAgreementRequestSchema = z.object({
+  reason: z.string().trim().min(1).max(1000),
+});
 export const ResumeProjectSearchRequestSchema = z.object({
   reopenMarketplaceOrder: z.boolean().default(true),
   reason: z.string().trim().max(1000).optional(),

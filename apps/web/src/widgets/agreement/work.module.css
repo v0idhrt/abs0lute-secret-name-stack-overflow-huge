@@ -1,0 +1,99 @@
+.panel {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: white;
+  border: 1px solid #e5e4ed;
+  border-radius: 24px;
+  padding: clamp(16px, 2vw, 30px);
+}
+.panel :is(h2, h3, p) {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.panel h2 {
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.heading,
+.actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.heading {
+  justify-content: space-between;
+}
+.heading strong {
+  color: #513bb3;
+  background: #eeeaff;
+  border-radius: 20px;
+  padding: 8px 14px;
+  font-size: 15px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 182px), 1fr));
+  gap: 10px;
+}
+.stats div,
+.note {
+  display: grid;
+  gap: 8px;
+  background: #f6f5fa;
+  border-radius: 16px;
+  padding: 16px;
+}
+.stats b {
+  font-size: 20px;
+  font-weight: 550;
+}
+.note {
+  background: #f3f0ff;
+}
+.panel small {
+  font-size: 14px;
+  color: #655f75;
+}
+.panel form,
+.panel label {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.panel form {
+  padding: 18px;
+  border: 1px solid #d7d3e9;
+  border-radius: 18px;
+}
+.panel :is(input, select, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  font: inherit;
+  border-radius: 12px;
+  border: 1px solid #d7d3e9;
+  background: #fcfbff;
+  padding: 12px;
+}
+.panel summary {
+  color: #503cb2;
+  cursor: pointer;
+  font-weight: 550;
+}
+.panel li {
+  border-top: 1px solid #e5e4ed;
+  padding: 12px 0;
+}
+.panel ol {
+  padding-left: 22px;
+}
+.panel [role="alert"] {
+  color: #9b2344;
+}
+.panel .actions button:first-child {
+  background: #604acc;
+  color: white;
+}

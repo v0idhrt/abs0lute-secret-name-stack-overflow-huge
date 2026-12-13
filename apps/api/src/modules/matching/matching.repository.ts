@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
+import { AppError } from '@api/core/errors';
 import { subscribeMatchingInvalidation } from '@api/core/matching-invalidation';
 import type {
   AllowedDealFormat,
@@ -14,9 +15,10 @@ import type {
   MatchingCandidate,
   MatchingRun,
   OrderBid,
+  OrderChatMessage,
   OrderChatThread,
 } from '@app/shared';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   type CollaborationProposalRow,
   collaborationProposals,
@@ -81,6 +83,83 @@ export interface UpdateCollaborationProposalPatch {
   terminationReason?: string | null;
 }
 
+function bidHistoryEntry(bid: OrderBid): NonNullable<OrderBid['statusHistory']>[number] {
+  return {
+    status: bid.status,
+    at: bid.updatedAt,
+    tzVersion: bid.tzVersion,
+    coverLetter: bid.coverLetter,
+    proposedCostRub: bid.proposedCostRub,
+    proposedCostMinRub: bid.proposedCostMinRub,
+    proposedCostMaxRub: bid.proposedCostMaxRub,
+    proposedTimelineDays: bid.proposedTimelineDays,
+    attachedCaseIds: bid.attachedCaseIds,
+  };
+}
+
+function withBidHistory(bid: OrderBid, previous?: OrderBid | null): OrderBid {
+  const history = previous?.statusHistory ?? (previous ? [bidHistoryEntry(previous)] : []);
+  const next = bidHistoryEntry(bid);
+  const latest = history.at(-1);
+  return {
+    ...bid,
+    statusHistory:
+      latest && JSON.stringify({ ...latest, at: next.at }) === JSON.stringify(next)
+        ? history
+        : [...history, next],
+  };
+}
+
+function selectMarketplaceWinner(
+  order: MarketplaceOrder | undefined,
+  bids: OrderBid[],
+  winner: OrderBid,
+  tzVersion: number,
+) {
+  const current = bids.find((bid) => bid.id === winner.id);
+  if (order?.status === 'contractor_selected' && current?.status === 'selected') {
+    return { order, bids: [], winner: current };
+  }
+  const selectable = (bid: OrderBid) =>
+    ['sent', 'under_review', 'in_discussion'].includes(bid.status);
+  if (
+    !order ||
+    !current ||
+    !selectable(current) ||
+    !['open', 'in_negotiation'].includes(order.status) ||
+    ['paused', 'draft', 'closed'].includes(order.publicationLifecycle ?? '') ||
+    order.approvedTzSnapshot.version !== tzVersion
+  ) {
+    throw new AppError(
+      'ORDER_NOT_OPEN',
+      'Выбор исполнителя доступен для актуальной публикации',
+      409,
+    );
+  }
+  const updatedWinner = withBidHistory(
+    { ...current, status: 'selected', updatedAt: winner.updatedAt },
+    current,
+  );
+  const otherBids = bids
+    .filter((bid) => bid.id !== winner.id && selectable(bid))
+    .map((bid) =>
+      withBidHistory(
+        { ...bid, status: 'other_contractor_selected', updatedAt: winner.updatedAt },
+        bid,
+      ),
+    );
+  return {
+    order: {
+      ...order,
+      status: 'contractor_selected',
+      publicationLifecycle: 'paused',
+      updatedAt: winner.updatedAt,
+    } satisfies MarketplaceOrder,
+    bids: [updatedWinner, ...otherBids],
+    winner: updatedWinner,
+  };
+}
+
 export type StoredOrderChatThread = OrderChatThread & { contractorOwnerUserId: string | null };
 
 export interface MatchingRunWithCandidates {
@@ -118,6 +197,7 @@ export interface MatchingRepository {
   listOrderBidsByContractorId(contractorId: string): Promise<OrderBid[]>;
   findOrderBidById(bidId: string): Promise<OrderBid | null>;
   saveOrderBid(bid: OrderBid): Promise<OrderBid>;
+  selectOrderBid(bid: OrderBid, tzVersion: number): Promise<OrderBid>;
   listOrderThreads(): Promise<StoredOrderChatThread[]>;
   findOrderThreadById(threadId: string): Promise<StoredOrderChatThread | null>;
   findOrderThreadByBidId(bidId: string): Promise<StoredOrderChatThread | null>;
@@ -127,6 +207,10 @@ export interface MatchingRepository {
     contractorId: string,
   ): Promise<StoredOrderChatThread | null>;
   saveOrderThread(thread: StoredOrderChatThread): Promise<StoredOrderChatThread>;
+  appendOrderThreadMessage(
+    threadId: string,
+    message: OrderChatMessage,
+  ): Promise<StoredOrderChatThread>;
   listExecutorProposalInbox(contractorId: string): Promise<ExecutorProposalInboxMetadata[]>;
   findExecutorProposalInboxByProposalId(
     proposalId: string,
@@ -162,6 +246,13 @@ function toPublicProposal(proposal: StoredCollaborationProposal): CollaborationP
     contractorHeadline: proposal.contractorHeadline,
     contractorVerificationStatus: proposal.contractorVerificationStatus,
     status: proposal.status,
+    statusHistory: proposal.statusHistory ?? [
+      {
+        status: proposal.status,
+        at: proposal.updatedAt,
+        tzVersion: proposal.approvedTzSnapshot.version,
+      },
+    ],
     approvedTzSnapshot: proposal.approvedTzSnapshot,
     customerNote: proposal.customerNote,
     desiredTimeline: proposal.desiredTimeline,
@@ -208,6 +299,15 @@ function mapProposalRow(
     contractorHeadline: row.contractorHeadline,
     contractorVerificationStatus: row.contractorVerificationStatus,
     status: row.status,
+    statusHistory: row.statusHistory.length
+      ? row.statusHistory
+      : [
+          {
+            status: row.status,
+            at: row.updatedAt.toISOString(),
+            tzVersion: row.approvedTzSnapshot.version,
+          },
+        ],
     approvedTzSnapshot: row.approvedTzSnapshot,
     customerNote: row.customerNote ?? null,
     desiredTimeline: row.desiredTimeline,
@@ -260,6 +360,7 @@ function mapMatchingCandidateRow(row: MatchingCandidateRow): MatchingCandidate {
     contractorId: row.contractorId,
     category: row.category,
     rankPosition: row.rankPosition ?? null,
+    baseRank: row.baseRank ?? null,
     hasRiskWarningSeparation: row.hasRiskWarningSeparation,
     mandatoryChecks: row.mandatoryChecks,
     preferredMatches: row.preferredMatches,
@@ -403,7 +504,18 @@ export class DrizzleMatchingRepository implements MatchingRepository {
     const now = new Date();
     const [row] = await getDb()
       .insert(collaborationProposals)
-      .values({ ...dbValues, sentAt: now, updatedAt: now })
+      .values({
+        ...dbValues,
+        sentAt: now,
+        updatedAt: now,
+        statusHistory: [
+          {
+            status: input.status,
+            at: now.toISOString(),
+            tzVersion: input.approvedTzSnapshot.version,
+          },
+        ],
+      })
       .returning();
     if (!row) {
       throw new Error('Failed to create collaboration proposal');
@@ -422,9 +534,24 @@ export class DrizzleMatchingRepository implements MatchingRepository {
     patch: UpdateCollaborationProposalPatch,
   ): Promise<CollaborationProposal> {
     const { allowedDealFormat, grantFullTzAccess, terminationReason, ...dbPatch } = patch;
+    const now = new Date();
+    const { status, approvedTzSnapshot, statusHistory, updatedAt } = collaborationProposals;
+    const newStatus = patch.status ? sql`${patch.status}::text` : status;
+    const newVersion =
+      patch.approvedTzSnapshot?.version ?? sql`(${approvedTzSnapshot}->>'version')::int`;
     const [row] = await getDb()
       .update(collaborationProposals)
-      .set({ ...dbPatch, updatedAt: new Date() })
+      .set({
+        ...dbPatch,
+        updatedAt: now,
+        statusHistory: sql`
+          case when ${newStatus} is distinct from ${status} or ${newVersion} is distinct from (${approvedTzSnapshot}->>'version')::int then
+            (case when ${statusHistory} = '[]'::jsonb then
+              jsonb_build_array(jsonb_build_object('status', ${status}, 'at', ${updatedAt}, 'tzVersion', (${approvedTzSnapshot}->>'version')::int))
+             else ${statusHistory} end)
+            || jsonb_build_array(jsonb_build_object('status', ${newStatus}, 'at', ${now.toISOString()}::text, 'tzVersion', (${newVersion})::int))
+          else ${statusHistory} end`,
+      })
       .where(eq(collaborationProposals.id, proposalId))
       .returning();
     if (!row) {
@@ -547,6 +674,7 @@ export class DrizzleMatchingRepository implements MatchingRepository {
   }
 
   async saveOrderBid(bid: OrderBid): Promise<OrderBid> {
+    bid = withBidHistory(bid, await this.findOrderBidById(bid.id));
     const [row] = await getDb()
       .insert(marketplaceOrderBids)
       .values({
@@ -565,6 +693,65 @@ export class DrizzleMatchingRepository implements MatchingRepository {
       })
       .returning();
     return row?.details ?? bid;
+  }
+
+  async selectOrderBid(bid: OrderBid, tzVersion: number): Promise<OrderBid> {
+    return getDb().transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(marketplaceOrders)
+        .where(eq(marketplaceOrders.id, bid.orderId))
+        .for('update');
+      const rows = await tx
+        .select()
+        .from(marketplaceOrderBids)
+        .where(eq(marketplaceOrderBids.orderId, bid.orderId))
+        .for('update');
+      const selected = selectMarketplaceWinner(
+        row?.details,
+        rows.map((item) => item.details),
+        bid,
+        tzVersion,
+      );
+      const updatedAt = new Date(bid.updatedAt);
+      for (const item of selected.bids) {
+        await tx
+          .update(marketplaceOrderBids)
+          .set({ details: item, updatedAt })
+          .where(eq(marketplaceOrderBids.id, item.id));
+      }
+      if (selected.bids.length) {
+        await tx
+          .update(marketplaceOrders)
+          .set({ details: selected.order, updatedAt })
+          .where(eq(marketplaceOrders.id, bid.orderId));
+      }
+      return selected.winner;
+    });
+  }
+
+  async appendOrderThreadMessage(
+    threadId: string,
+    message: OrderChatMessage,
+  ): Promise<StoredOrderChatThread> {
+    return getDb().transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(orderChatThreads)
+        .where(eq(orderChatThreads.id, threadId))
+        .for('update');
+      if (!row) throw new AppError('THREAD_NOT_FOUND', 'Переписка не найдена', 404);
+      const details = {
+        ...row.details,
+        updatedAt: message.createdAt,
+        messages: [...row.details.messages, message],
+      };
+      await tx
+        .update(orderChatThreads)
+        .set({ details, updatedAt: new Date(message.createdAt) })
+        .where(eq(orderChatThreads.id, threadId));
+      return details;
+    });
   }
 
   async listOrderThreads(): Promise<StoredOrderChatThread[]> {
@@ -704,6 +891,7 @@ export class DrizzleMatchingRepository implements MatchingRepository {
           contractorId: candidate.contractorId,
           category: candidate.category,
           rankPosition: candidate.rankPosition,
+          baseRank: candidate.baseRank,
           hasRiskWarningSeparation: candidate.hasRiskWarningSeparation,
           mandatoryChecks: candidate.mandatoryChecks,
           preferredMatches: candidate.preferredMatches,
@@ -930,6 +1118,9 @@ export class InMemoryMatchingRepository implements MatchingRepository {
       contractorHeadline: input.contractorHeadline,
       contractorVerificationStatus: input.contractorVerificationStatus,
       status: input.status,
+      statusHistory: [
+        { status: input.status, at: nowIso, tzVersion: input.approvedTzSnapshot.version },
+      ],
       approvedTzSnapshot: structuredClone(input.approvedTzSnapshot),
       customerNote: input.customerNote,
       desiredTimeline: input.desiredTimeline,
@@ -969,6 +1160,19 @@ export class InMemoryMatchingRepository implements MatchingRepository {
         : existing.approvedTzSnapshot,
       updatedAt: new Date().toISOString(),
     };
+    if (
+      updated.status !== existing.status ||
+      updated.approvedTzSnapshot.version !== existing.approvedTzSnapshot.version
+    ) {
+      updated.statusHistory = [
+        ...(toPublicProposal(existing).statusHistory ?? []),
+        {
+          status: updated.status,
+          at: updated.updatedAt,
+          tzVersion: updated.approvedTzSnapshot.version,
+        },
+      ];
+    }
     this.proposalsById.set(proposalId, structuredClone(updated));
     return toPublicProposal(updated);
   }
@@ -1021,8 +1225,34 @@ export class InMemoryMatchingRepository implements MatchingRepository {
   }
 
   async saveOrderBid(bid: OrderBid): Promise<OrderBid> {
+    bid = withBidHistory(bid, this.bidsById.get(bid.id));
     this.bidsById.set(bid.id, structuredClone(bid));
     return structuredClone(bid);
+  }
+
+  async selectOrderBid(bid: OrderBid, tzVersion: number): Promise<OrderBid> {
+    const selected = selectMarketplaceWinner(
+      this.ordersById.get(bid.orderId),
+      [...this.bidsById.values()].filter((item) => item.orderId === bid.orderId),
+      bid,
+      tzVersion,
+    );
+    for (const item of selected.bids) this.bidsById.set(item.id, structuredClone(item));
+    this.ordersById.set(bid.orderId, structuredClone(selected.order));
+    return structuredClone(selected.winner);
+  }
+
+  async appendOrderThreadMessage(
+    threadId: string,
+    message: OrderChatMessage,
+  ): Promise<StoredOrderChatThread> {
+    const thread = this.threadsById.get(threadId);
+    if (!thread) throw new AppError('THREAD_NOT_FOUND', 'Переписка не найдена', 404);
+    return this.saveOrderThread({
+      ...thread,
+      updatedAt: message.createdAt,
+      messages: [...thread.messages, message],
+    });
   }
 
   async listOrderThreads(): Promise<StoredOrderChatThread[]> {

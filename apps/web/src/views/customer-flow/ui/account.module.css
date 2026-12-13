@@ -1,0 +1,198 @@
+.layout,
+.stack,
+.card {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+  align-items: start;
+}
+.layout {
+  grid-template-columns: minmax(275px, 1fr) minmax(0, 2fr);
+  font: var(--pd-body);
+}
+.card {
+  padding: clamp(20px, 2.2vw, 34px);
+  background: white;
+  border-radius: 26px;
+  border: 1px solid #e5e4ed;
+  overflow-wrap: anywhere;
+}
+.card :is(h2, p, dl, dd) {
+  margin: 0;
+}
+.card h2 {
+  font-size: 23px;
+  letter-spacing: -0.04em;
+  font-weight: 550;
+  line-height: 1.22;
+}
+.card :is(p, dt, small) {
+  color: #676575;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.card dt {
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.card dd {
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+.card dl {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+.card dl > div,
+.preference {
+  padding-top: 20px;
+  border-top: 1px solid #edecf1;
+}
+.facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.facts > div:nth-child(n + 5) {
+  grid-column: 1 / -1;
+}
+.identity,
+.heading,
+.links,
+.card h2,
+.card button,
+.layout a,
+.card a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.heading,
+.links {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.identity {
+  flex-direction: column;
+  text-align: center;
+  padding: 6px 0 4px;
+  gap: 16px;
+}
+.identity > div {
+  max-width: 100%;
+}
+.identity h2 {
+  display: block;
+  margin-bottom: 5px;
+}
+.identity > span {
+  display: grid;
+  place-items: center;
+  width: 90px;
+  height: 90px;
+  border-radius: 50%;
+  background: #ebe7ff;
+  color: #6147ca;
+  font-size: 34px;
+  font-weight: 550;
+  letter-spacing: -0.05em;
+}
+.card button,
+.layout a,
+.card a {
+  font: 500 15px / 1.4 var(--pd-font);
+  color: #5140ad;
+  background: #f2efff;
+  cursor: pointer;
+  border: none;
+  justify-content: center;
+  border-radius: 40px;
+  padding: 12px 17px;
+  text-decoration: none;
+}
+.card button:hover,
+.layout a:hover {
+  background: #e9e3ff;
+}
+.card button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.card form:global(.customer-card) {
+  padding: 0;
+  border: none;
+  box-shadow: none;
+}
+.card button[type="submit"] {
+  color: white;
+  background: #624dcc;
+}
+.card :global(.field) {
+  font-size: 15px;
+}
+.card :global(.field) :is(input, select, textarea) {
+  font: var(--pd-body);
+  min-height: 48px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid #dcdbe4;
+}
+.card a,
+.links a {
+  justify-self: start;
+  background: transparent;
+  padding: 4px;
+}
+.layout .links a {
+  background: transparent;
+  padding: 4px 8px;
+}
+.layout .links a:hover {
+  text-decoration: underline;
+}
+.stack [role="status"] {
+  color: #11654a;
+}
+.preference {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto 1fr auto;
+  gap: 14px;
+  cursor: pointer;
+}
+.preference small {
+  display: block;
+  margin-top: 5px;
+}
+.preference input {
+  appearance: none;
+  width: 48px;
+  height: 28px;
+  border-radius: 24px;
+  background: #c9c7d2;
+  cursor: pointer;
+  padding: 4px;
+}
+.preference input:checked {
+  background: #624dcc;
+}
+.preference input:before {
+  content: "";
+  display: block;
+  background: white;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+}
+.preference input:checked:before {
+  transform: translateX(20px);
+}
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 720px) {
+  .facts {
+    grid-template-columns: 1fr;
+  }
+}

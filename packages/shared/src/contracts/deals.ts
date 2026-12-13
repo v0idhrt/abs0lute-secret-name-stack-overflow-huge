@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { CustomerAgreementTermsSchema } from './collaboration';
 import { type SolutionApproach, SolutionApproachSchema } from './diagnostic';
-import { CollaborationProposalTzSnapshotSchema } from './matching';
+import { ChatAttachmentSchema, CollaborationProposalTzSnapshotSchema } from './matching';
 
 /**
  * Deal Formats (Section 29): Off-platform external deal vs Platform Safe Deal with Curator.
@@ -132,6 +133,7 @@ export const MetricEvidenceItemSchema = z.object({
   title: z.string().min(2).max(200),
   referenceOrSummary: z.string().min(2).max(1000),
   submittedByRole: z.enum(['customer', 'executor']),
+  materialId: z.string().uuid().optional(),
   submittedAt: z.string(),
 });
 export type MetricEvidenceItem = z.infer<typeof MetricEvidenceItemSchema>;
@@ -141,6 +143,8 @@ export const DealEfficiencyMetricSchema = z.object({
   name: z.string().min(2).max(180),
   definition: z.string().min(2).max(500),
   unit: z.string().min(1).max(60),
+  direction: z.enum(['increase', 'decrease']).optional(),
+  measurementDate: z.string().date().optional(),
   baselineValue: z.number().nullable(),
   baselineUnknownNote: z.string().nullable(),
   baselinePeriodLabel: z.string(),
@@ -864,6 +868,22 @@ export function computeFactualFinancialEvaluation(input: {
   };
 }
 
+export const CustomerDealAssessmentSchema = z.object({
+  rating: z.number().int().min(1).max(5),
+  comment: z.string().trim().max(2000).optional(),
+});
+export type CustomerDealAssessmentInput = z.infer<typeof CustomerDealAssessmentSchema>;
+
+export const DealMaterialSchema = z.object({
+  id: z.string().uuid(),
+  purpose: z.enum(['work_material', 'delivery', 'rework', 'dispute', 'measurement']),
+  note: z.string(),
+  attachment: ChatAttachmentSchema.optional(),
+  submittedBy: z.enum(['customer', 'executor', 'curator']),
+  createdAt: z.string(),
+});
+export type DealMaterial = z.infer<typeof DealMaterialSchema>;
+
 export const ProjectDealSchema = z.object({
   id: z.string(),
   sessionId: z.string().uuid(),
@@ -895,6 +915,15 @@ export const ProjectDealSchema = z.object({
   agreedCostRub: z.number().int().nonnegative(),
   agreedTimelineDays: z.number().int().positive(),
   expectedResultSummary: z.string(),
+  agreement: CustomerAgreementTermsSchema.optional(),
+  materials: z.array(DealMaterialSchema).optional(),
+  customerAssessment: CustomerDealAssessmentSchema.extend({ updatedAt: z.string() }).optional(),
+  implementationAssessment: z
+    .object({
+      actualCostRub: z.number().int().nonnegative(),
+      effectSummary: z.string(),
+    })
+    .optional(),
   agreedStartConditions: z.array(z.string()).optional(),
   additionalExpensesSummary: z.string().nullable().optional(),
   customerObligationsSummary: z.string().nullable().optional(),
@@ -980,6 +1009,8 @@ export const CreateProjectDealRequestSchema = z.object({
         name: z.string().trim().min(2).max(180),
         definition: z.string().trim().min(2).max(500),
         unit: z.string().trim().min(1).max(60),
+        direction: z.enum(['increase', 'decrease']).optional(),
+        measurementDate: z.string().date().optional(),
         baselineValue: z.number().nullable().optional(),
         baselineUnknownNote: z.string().trim().max(500).nullable().optional(),
         baselinePeriodLabel: z.string().trim().max(120).optional(),
@@ -1038,6 +1069,8 @@ export const CustomerReviewDeliveryRequestSchema = z.object({
 export type CustomerReviewDeliveryRequest = z.infer<typeof CustomerReviewDeliveryRequestSchema>;
 
 export const SubmitEfficiencyMetricsRequestSchema = z.object({
+  actualCostRub: z.number().int().nonnegative().optional(),
+  effectSummary: z.string().trim().min(1).max(3000).optional(),
   measurements: z
     .array(
       z.object({
@@ -1047,6 +1080,7 @@ export const SubmitEfficiencyMetricsRequestSchema = z.object({
         comparableConditionsNote: z.string().trim().max(1000).nullable().optional(),
         evidenceKind: MetricEvidenceKindSchema.optional(),
         evidenceTitle: z.string().trim().max(200).optional(),
+        materialId: z.string().uuid().optional(),
         evidenceSummary: z.string().trim().max(1000).optional(),
       }),
     )

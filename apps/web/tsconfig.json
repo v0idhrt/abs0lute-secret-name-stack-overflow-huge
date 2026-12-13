@@ -4,6 +4,9 @@
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "types": ["vite/client"],
+    // The ported PoDelu FSD sources were authored under `strict` without
+    // indexed-access checks; keep them verbatim while the UI is being wired to the API.
+    "noUncheckedIndexedAccess": false,
     "paths": {
       "@/*": ["./src/*"],
       "@api/*": ["../api/src/*"]

@@ -1,0 +1,685 @@
+// @role заказчик
+
+import {
+  CustomerCompanyContextSchema,
+  CustomerDiagnosticBriefSchema,
+  UpdateCustomerCompanySchema,
+} from '@app/shared';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useMutation } from '@tanstack/react-query';
+import { del, get } from 'idb-keyval';
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useForm, useWatch } from 'react-hook-form';
+import {
+  businessContext,
+  customerApi,
+  customerErrorMessage,
+  customerRequestType,
+  getCustomerToken,
+  syncCustomerBusiness,
+  syncDiagnosticSession,
+  useDemo,
+} from '@/entities/session';
+import { AttachedBrief } from '@/features/request';
+import {
+  type CrawlBrief,
+  type CrawlStreamEvent,
+  streamBusinessEnrich,
+  WebCrawlerStage,
+} from '@/features/web-crawler';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
+import { useRouter } from '@/shared/routing/next-compat';
+import { Form, field, str, strings } from '@/shared/ui/form';
+import { ArrowRight, Check, LoaderCircle, ScanSearch } from '@/shared/ui/icons';
+import { SelectField } from '@/shared/ui/select-field';
+import { useDraft } from '@/shared/ui/use-draft';
+import {
+  type Answers,
+  areas,
+  diagnosisSchema,
+  industries,
+  results,
+  scenario,
+  stages,
+  statuses,
+} from '../model/diagnosis';
+import s from './diagnosis.module.css';
+
+function useContextData() {
+  const { state, update, customerHydrating } = useDemo();
+  const mode = useContext(NavigationMode);
+  const phone = state.phone.client;
+  const customer = state.customer;
+  const value = (name: string) => (typeof customer[name] === 'string' ? customer[name] : '');
+  const key =
+    phone && state.clients[phone] && state.customerAccounts?.[phone]?.prefill !== false
+      ? 'podelu:industry:' + mode + ':' + phone
+      : '';
+  const save = (data: typeof customer) =>
+    update((draft) => {
+      Object.assign(draft.customer, data);
+    });
+  return { customer, value, key, save, mode, update, customerHydrating };
+}
+
+function Sources() {
+  const { value } = useContextData();
+  return (
+    <aside className={s.sources}>
+      <h2>Ваш запрос</h2>
+      <p>{value('segment') || 'Задача бизнеса'}</p>
+      {value('problem') && <blockquote>{value('problem')}</blockquote>}
+      {value('attachment') && (
+        <AttachedBrief storageKey={value('attachment')} name={value('fileName')} />
+      )}
+      {value('website') && (
+        <p>
+          Сайт компании
+          <br />
+          <b>{value('website')}</b>
+        </p>
+      )}
+      {value('business') && (
+        <p>
+          Описание бизнеса
+          <br />
+          <b>{value('business')}</b>
+        </p>
+      )}
+      {value('profileIndustry') && (
+        <p>
+          Отрасль из профиля
+          <br />
+          <b>{value('profileIndustry')}</b>
+        </p>
+      )}
+    </aside>
+  );
+}
+
+export function CompanyContext() {
+  const { customer, value, key, save, mode, customerHydrating } = useContextData();
+  const navigate = useNavigate();
+  return (
+    <div className={s.layout}>
+      <div className={s.context}>
+        <Form
+          key={String(customerHydrating)}
+          draftKey={value('draftId') && value('draftId') + ':company'}
+          fields={[
+            field('website', 'Сайт компании', { type: 'url' }),
+            field('business', 'Чем занимается компания', { type: 'textarea' }),
+          ]}
+          defaults={customer}
+          label="Отправить заявку"
+          submit={(values) => {
+            if (mode === 'product') {
+              if (!value('draftId')) return 'Сначала опишите задачу или прикрепите ТЗ на главной';
+              const parsed = UpdateCustomerCompanySchema.safeParse({
+                website: str(values, 'website'),
+                business: str(values, 'business'),
+              });
+              if (!parsed.success)
+                return 'Укажите сайт до 255 символов и описание до 2000 символов';
+              save({ ...parsed.data, analysisProfileReady: '' });
+              navigate('client-done');
+              return;
+            }
+            let known = value('industry');
+            try {
+              if (!known && key) known = sessionStorage.getItem(key) || '';
+            } catch {
+              /* Optional in demo. */
+            }
+            save({ ...strings(values), profileIndustry: known, approval: '', confirmed: '' });
+            navigate('client-done');
+          }}
+        />
+        <p>
+          Если сайта нет или он недоступен, оставьте поле пустым.
+          {mode === 'viewer' &&
+            ' В демоверсии мы не открываем ссылки и не читаем содержимое файлов.'}
+        </p>
+      </div>
+      <Sources />
+    </div>
+  );
+}
+
+export function Analysis() {
+  const { value, save, mode, update, customerHydrating } = useContextData();
+  const attachment = value('attachment');
+  const router = useRouter();
+  const next = useScreenPath()('client-brief');
+  const [step, setStep] = useState(0);
+  const [error, setError] = useState('');
+  const [fileError, setFileError] = useState(false);
+  const [crawlEvents, setCrawlEvents] = useState<CrawlStreamEvent[]>([]);
+  const [analysisDone, setAnalysisDone] = useState(false);
+  const [skipped, setSkipped] = useState(false);
+  const operation = useRef<Promise<void> | null>(null);
+  const abortController = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+  const runId = value('onboardingDraftId') || value('draftId');
+  const problemText = value('problem');
+  const businessText = value('business');
+  const websiteText = value('website');
+  const fileNameText = value('fileName');
+  const brief: CrawlBrief = {
+    problem: problemText || undefined,
+    businessHint: businessText || undefined,
+    document: fileNameText ? { filename: fileNameText } : undefined,
+  };
+  const { mutateAsync: analyze } = useMutation({
+    mutationFn: async () => {
+      const token = getCustomerToken();
+      if (!token) throw new Error('Войдите в аккаунт заказчика');
+      if (!runId) throw new Error('Сначала заполните заявку');
+      const ensureCurrent = () => {
+        if (getCustomerToken() !== token) throw new Error('Аккаунт заказчика изменился');
+      };
+      let documentId = value('documentId');
+      let uploadedFileName = value('fileName');
+      if (attachment && !documentId) {
+        try {
+          const file = await get<File>(attachment);
+          if (!file) throw new Error('Не удалось получить ТЗ из браузера.');
+          ensureCurrent();
+          const document = await customerApi.uploadDocument(file);
+          ensureCurrent();
+          documentId = document.id;
+          uploadedFileName = document.originalName;
+          save({
+            attachment: 'doc:' + document.id,
+            documentId,
+            fileName: document.originalName,
+          });
+          void del(attachment).catch(() => {});
+        } catch (issue) {
+          setFileError(true);
+          throw issue;
+        }
+      }
+      setStep(1);
+      let website = value('website');
+      let business = value('business');
+      if (!value('analysisProfileReady') && !value('sessionId')) {
+        let patchedWebsite = website;
+        if (website || business) {
+          const patched = await customerApi.updateBusinessProfile({
+            website: website || undefined,
+            business: business || undefined,
+          });
+          ensureCurrent();
+          patchedWebsite = website ? (patched.profile?.website ?? website) : '';
+        }
+        const controller = new AbortController();
+        abortController.current = controller;
+        const enrichBrief: CrawlBrief = {
+          problem: value('problem') || undefined,
+          businessHint: business || undefined,
+          document: uploadedFileName ? { filename: uploadedFileName } : undefined,
+        };
+        const enriched = await streamBusinessEnrich({
+          token,
+          input: {
+            website: website ? patchedWebsite : '',
+            descriptionHint: business.slice(0, 1000) || undefined,
+            brief: enrichBrief,
+          },
+          signal: controller.signal,
+          onEvent: (event) => {
+            setCrawlEvents((previous) => [...previous, event]);
+          },
+        }).catch(async (streamIssue) => {
+          if (controller.signal.aborted) throw streamIssue;
+          if (!website && !business) return customerApi.businessProfile();
+          return customerApi.enrichBusinessProfile({
+            website: website ? patchedWebsite : '',
+            descriptionHint: business.slice(0, 1000) || undefined,
+          });
+        });
+        ensureCurrent();
+        const context = businessContext(enriched);
+        website = website ? context.website : '';
+        business = business || context.business;
+        update((state) => {
+          syncCustomerBusiness(state, enriched);
+          Object.assign(state.customer, context, {
+            website,
+            business,
+            profileIndustry: context.industry,
+            analysisProfileReady: 'yes',
+          });
+        });
+      }
+      setStep(2);
+      if (!value('sessionId')) {
+        const session = await customerApi.startSession({
+          requestType: customerRequestType(value('segment')),
+          rawQuery: value('problem'),
+          documentIds: documentId ? [documentId] : [],
+          websiteUrl: website || undefined,
+          businessDescription: business || undefined,
+        });
+        ensureCurrent();
+        update((state) => syncDiagnosticSession(state, session));
+      }
+      setStep(stages.length - 1);
+    },
+  });
+  useEffect(() => {
+    if (mode !== 'product' || customerHydrating || error) return;
+    operation.current ??= analyze();
+    const current = operation.current;
+    let active = true;
+    void current.then(
+      () => {
+        if (active) setAnalysisDone(true);
+      },
+      (issue) => {
+        if (active) setError(customerErrorMessage(issue));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [analyze, customerHydrating, error, mode]);
+  useEffect(() => {
+    if (mode !== 'product' || !analysisDone) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (skipped || reduced) {
+      router.replace(next);
+      return;
+    }
+    const timer = setTimeout(() => {
+      router.replace(next);
+    }, 1400);
+    return () => clearTimeout(timer);
+  }, [analysisDone, mode, next, router, skipped]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current) {
+          abortController.current?.abort();
+          abortController.current = null;
+        }
+      });
+    };
+  }, []);
+  useEffect(() => {
+    if (mode !== 'viewer' || error) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      if (step === 2 && attachment) {
+        try {
+          if (!(await get(attachment))) throw new Error();
+        } catch {
+          if (active)
+            setError(
+              'Не удалось получить ТЗ из браузера. Повторите попытку или уточните задачу в анкете.',
+            );
+          return;
+        }
+      }
+      if (!active) return;
+      if (step === stages.length - 1) router.replace(next);
+      else setStep(step + 1);
+    }, 850);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [attachment, error, mode, next, router, step]);
+  function retry() {
+    abortController.current?.abort();
+    abortController.current = null;
+    operation.current = null;
+    setCrawlEvents([]);
+    setAnalysisDone(false);
+    setSkipped(false);
+    setFileError(false);
+    setError('');
+  }
+  return (
+    <div className={s.layout}>
+      <section className={s.panel}>
+        <div className={s.line}>
+          <ScanSearch size={26} />
+          <span>
+            Шаг {step + 1} из {stages.length}
+          </span>
+        </div>
+        <progress value={step + 1} max={stages.length} aria-label="Анализ заявки" />
+        <WebCrawlerStage
+          events={crawlEvents}
+          website={websiteText || undefined}
+          brief={brief}
+          onSkip={() => {
+            setSkipped(true);
+            if (analysisDone) router.replace(next);
+          }}
+        />
+        <ol aria-live="polite">
+          {stages.map((stage, index) => (
+            <li key={stage} aria-current={index === step ? 'step' : undefined}>
+              {index < step ? (
+                <Check size={19} />
+              ) : index === step && !error ? (
+                <LoaderCircle className={s.spin} size={19} />
+              ) : (
+                <span>{index + 1}</span>
+              )}
+              {stage}
+            </li>
+          ))}
+        </ol>
+        {error && (
+          <div role="alert">
+            {error}
+            <div className={s.actions}>
+              <button type="button" onClick={retry}>
+                Повторить
+              </button>
+              {(mode === 'viewer' || (fileError && value('problem').length >= 5)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    save({ attachment: '', fileName: '', documentId: '' });
+                    retry();
+                  }}
+                >
+                  Продолжить без файла
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <small>
+          {mode === 'viewer' && 'Демонстрация анализа. '}Вопросы подбираются по вашим ответам.
+        </small>
+      </section>
+      <Sources />
+    </div>
+  );
+}
+
+function watchStep(refresh: () => void) {
+  window.addEventListener('hashchange', refresh);
+  return () => window.removeEventListener('hashchange', refresh);
+}
+
+export function Brief() {
+  const { customer, value, key, save, mode, update, customerHydrating } = useContextData();
+  const { mutateAsync: submitBrief } = useMutation({
+    mutationFn: async (answers: Answers) => {
+      const sessionId = value('sessionId');
+      if (!sessionId) throw new Error('Сначала отправьте заявку на анализ');
+      const scale = CustomerCompanyContextSchema.shape.scale.safeParse(value('scale'));
+      const session = await customerApi.submitBrief(sessionId, {
+        ...answers,
+        system: CustomerDiagnosticBriefSchema.shape.system.parse(answers.system),
+        software: answers.system === 'Да' ? answers.software : '',
+        website: value('website') || undefined,
+        business: value('business') || undefined,
+        company: value('company') || undefined,
+        scale: scale.data || undefined,
+      });
+      const workspace = await customerApi.businessProfile().catch(() => undefined);
+      return { session, workspace };
+    },
+  });
+  const navigate = useNavigate();
+  const path = scenario(value('segment'));
+  const known = value('industry') || value('profileIndustry');
+  const form = useForm<Answers>({
+    resolver: zodResolver(diagnosisSchema),
+    defaultValues: {
+      industry: known,
+      areas: Array.isArray(customer.areas) ? customer.areas : [],
+      priority: value('priority'),
+      system: value('system'),
+      software: value('software'),
+      expected: value('expected'),
+      additional: value('additional'),
+    },
+  });
+  const draft = useDraft(value('draftId') && value('draftId') + ':brief', form);
+  const {
+    register,
+    handleSubmit,
+    control,
+    setValue,
+    formState: { errors, isReady, isSubmitting },
+  } = form;
+  const [system, priority, industry] = useWatch({
+    control,
+    name: ['system', 'priority', 'industry'],
+  });
+  const hash = useSyncExternalStore(
+    watchStep,
+    () => window.location.hash.slice(1),
+    () => '',
+  );
+  const questions: (keyof Answers)[] = [
+    'industry',
+    'priority',
+    'areas',
+    'system',
+    'expected',
+    'additional',
+  ];
+  if (system === 'Да') questions.splice(4, 0, 'software');
+  if (known && hash !== 'industry') questions.shift();
+  const index = Math.max(
+    0,
+    questions.findIndex((q) => q === hash),
+  );
+  const current = questions[index];
+  const last = index === questions.length - 1;
+  const go = (field: keyof Answers) => {
+    window.location.hash = field;
+  };
+
+  const issue = (field: keyof Answers) =>
+    errors[field] && <small role="alert">{errors[field].message}</small>;
+  const options = (
+    name: 'areas' | 'priority' | 'system',
+    title: string,
+    items: readonly string[],
+  ) => (
+    <fieldset aria-invalid={!!errors[name]}>
+      <legend>{title}</legend>
+      <div className={s.choices}>
+        {items.map((item) => (
+          <label key={item}>
+            <input
+              type={name === 'areas' ? 'checkbox' : 'radio'}
+              value={item}
+              {...register(name, {
+                onChange:
+                  name === 'system'
+                    ? (event) => {
+                        if (event.target.value !== 'Да') setValue('software', '');
+                      }
+                    : undefined,
+              })}
+            />
+            {item}
+          </label>
+        ))}
+      </div>
+      {issue(name)}
+    </fieldset>
+  );
+  return (
+    <div className={s.layout}>
+      <form
+        className={s.panel + ' ' + s.wizard}
+        noValidate
+        method="post"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (!last) {
+            if (await form.trigger(current, { shouldFocus: true })) go(questions[index + 1]);
+            return;
+          }
+          await handleSubmit(
+            async (answers) => {
+              if (mode === 'product') {
+                try {
+                  const { session, workspace } = await submitBrief(answers);
+                  update((state) => {
+                    if (workspace) syncCustomerBusiness(state, workspace);
+                    syncDiagnosticSession(state, session, workspace?.documents);
+                  });
+                  draft.clear();
+                  navigate('client-review');
+                } catch (issue) {
+                  form.setError('root', { message: customerErrorMessage(issue) });
+                }
+                return;
+              }
+              const context = [
+                'problem',
+                'fileName',
+                'website',
+                'business',
+                'profileIndustry',
+              ].filter((field) => value(field));
+              const resetChats = Object.fromEntries(
+                Object.keys(customer)
+                  .filter((id) => id.startsWith('chat:'))
+                  .map((id) => [id, []]),
+              );
+              save({
+                ...resetChats,
+                ...results(value('problem'), answers),
+                contextSources: context,
+                confirmed: '',
+                approval: '',
+                causes: [],
+                targets: [],
+                reasons: [],
+                aiNeeds: [],
+                picked: [],
+                industrySource:
+                  answers.industry === value('profileIndustry') ? 'Профиль' : 'Анкета',
+              });
+              try {
+                if (key) sessionStorage.setItem(key, answers.industry);
+              } catch {
+                /* Optional in demo. */
+              }
+              draft.clear();
+              navigate('client-review');
+            },
+            (invalid) => {
+              const first = questions.find((field) => invalid[field]);
+              if (first) go(first);
+            },
+          )(event);
+        }}
+      >
+        <div className={s.line}>
+          <span aria-live="polite">
+            Вопрос {index + 1} из {questions.length}
+          </span>
+          {known && current !== 'industry' && (
+            <button type="button" onClick={() => go('industry')}>
+              Отрасль · {industry}
+            </button>
+          )}
+        </div>
+        <div className={s.progress} aria-hidden="true">
+          {questions.map((item, i) => (
+            <span key={item} data-active={i <= index} />
+          ))}
+        </div>
+        <div key={current} className={s.question} aria-live="polite">
+          {current === 'industry' && (
+            // biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the SelectField rendered below
+            <label>
+              В какой отрасли работает компания?
+              <SelectField {...register('industry')} aria-invalid={!!errors.industry}>
+                <option value="">Выберите отрасль</option>
+                {(industry && !industries.includes(industry)
+                  ? [...industries, industry]
+                  : industries
+                ).map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </SelectField>
+              {issue('industry')}
+            </label>
+          )}
+          {current === 'priority' && options('priority', path.question, path.options)}
+          {current === 'areas' && options('areas', 'Какие области затрагивает задача?', areas)}
+          {current === 'system' &&
+            options('system', 'Используете ли вы сейчас ИТ-систему для этой задачи?', statuses)}
+          {current === 'software' && (
+            <label>
+              Какую систему используете? (необязательно)
+              <input
+                {...register('software')}
+                maxLength={200}
+                placeholder="Например, 1С или Битрикс24"
+              />
+            </label>
+          )}
+          {current === 'expected' && (
+            <label>
+              {path.result}
+              <textarea
+                {...register('expected')}
+                maxLength={1500}
+                aria-invalid={!!errors.expected}
+                placeholder={
+                  priority === 'Выручка'
+                    ? 'Например, увеличить средний чек на 10%'
+                    : 'Опишите, что должно измениться'
+                }
+              />
+              {issue('expected')}
+            </label>
+          )}
+          {current === 'additional' && (
+            <label>
+              Дополнительные проблемы (необязательно)
+              <textarea
+                {...register('additional')}
+                maxLength={1500}
+                placeholder="Каждую проблему начните с новой строки"
+              />
+            </label>
+          )}
+        </div>
+        {(errors.root || draft.warning) && (
+          <small role={errors.root ? 'alert' : 'status'}>
+            {errors.root?.message || draft.warning}
+          </small>
+        )}
+        <div className={s.line}>
+          <button
+            type="button"
+            onClick={() => (index ? go(questions[index - 1]) : navigate('client-company'))}
+          >
+            Назад
+          </button>
+          <button
+            type="submit"
+            className={s.submit}
+            disabled={!isReady || isSubmitting || customerHydrating}
+          >
+            {last ? 'Проверить информацию' : 'Далее'} <ArrowRight size={19} />
+          </button>
+        </div>
+      </form>
+      <Sources />
+    </div>
+  );
+}

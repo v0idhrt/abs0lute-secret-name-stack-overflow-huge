@@ -1,0 +1,485 @@
+// @role заказчик, исполнитель
+
+import { useMutation } from '@tanstack/react-query';
+import { useContext, useEffect, useRef, useState } from 'react';
+import type { Order } from '@/entities/order';
+import {
+  ContractorApiError,
+  CustomerApiError,
+  contractorApi,
+  contractorErrorMessage,
+  customerApi,
+  customerErrorMessage,
+  getContractorToken,
+  getCustomerToken,
+  hydrateContractorState,
+  hydrateCustomerState,
+  loadContractorWorkspace,
+  loadCustomerSession,
+  setContractorToken,
+  setCustomerToken,
+  useDemo,
+} from '@/entities/session';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
+import { Link, useRouter } from '@/shared/routing/next-compat';
+import { Action, Frame } from '@/shared/ui/flow';
+import { Form, field, str } from '@/shared/ui/form';
+import { clearDraft } from '@/shared/ui/use-draft';
+import { issueCode, signIn } from '../model/challenge';
+import s from './challenge.module.css';
+
+export function PhoneAuth({
+  role,
+  stage,
+  responseOrder,
+}: {
+  role: 'client' | 'provider';
+  stage: 'phone' | 'code' | 'register';
+  responseOrder?: Order;
+}) {
+  const { state, update } = useDemo();
+  const navigate = useNavigate();
+  const provider = role === 'provider';
+  const mode = useContext(NavigationMode);
+  const real = mode === 'product';
+  const api = provider ? contractorApi : customerApi;
+  const errorMessage = provider ? contractorErrorMessage : customerErrorMessage;
+  const savedChallenge = state.challenges?.[role];
+  const challenge = real && !savedChallenge?.requestId ? undefined : savedChallenge;
+  const [error, setError] = useState('');
+  const { mutateAsync: requestOtp, isPending: requesting } = useMutation({
+    mutationFn: api.requestOtp,
+  });
+  const { mutateAsync: verifyOtp } = useMutation({
+    mutationFn: ({ phone, code }: { phone: string; code: string }) => api.verifyOtp(phone, code),
+  });
+  const { mutateAsync: register } = useMutation({ mutationFn: api.register });
+  const { mutateAsync: hydrateCustomer, isPending: hydrating } = useMutation({
+    mutationFn: ({ token, preferred }: { token: string; preferred?: string }) =>
+      loadCustomerSession(token, preferred),
+  });
+  const { mutateAsync: hydrateContractor } = useMutation({
+    mutationFn: loadContractorWorkspace,
+  });
+  const loginAttempt = useRef<{ phone: string; code: string; token: string }>(null);
+  const registrationAttempt = useRef<{ verificationToken: string; token: string }>(null);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const verified = state.confirmed[role];
+  const [now, tick] = useState(Date.now);
+  const deadline = challenge?.expiresAt;
+  useEffect(() => {
+    if (!deadline || stage !== 'code') return;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [stage, deadline]);
+  function finish() {
+    if (!provider && state.pendingRequest) clearDraft(mode, 'request');
+  }
+  async function sendCode(phone: string) {
+    const issued = await requestOtp('+' + phone);
+    update((draft) => {
+      draft.challenges ??= {};
+      draft.challenges[role] = {
+        phone,
+        request: provider ? undefined : draft.pendingRequest?.draftId,
+        requestId: issued.requestId,
+        devCode: issued.devCode,
+        expiresAt: Date.parse(issued.expiresAt),
+        retryAt: Date.now() + issued.retryAfterSeconds * 1000,
+      };
+      delete draft.confirmed[role];
+      if (provider) delete draft.providerVerificationToken;
+      else delete draft.customerVerificationToken;
+    });
+    tick(Date.now());
+  }
+  async function signInContractor(token: string) {
+    setContractorToken(token);
+    try {
+      const data = await hydrateContractor();
+      update((draft) => {
+        hydrateContractorState(draft, data);
+        delete draft.challenges?.provider;
+        delete draft.confirmed.provider;
+        delete draft.providerVerificationToken;
+      });
+    } catch (issue) {
+      setContractorToken(null);
+      throw issue;
+    }
+  }
+  async function signInCustomer(
+    token: string,
+    phone: string,
+    intent: 'login' | 'register' | 'demo',
+  ) {
+    const preferred = state.customer.sessionId;
+    const data = await hydrateCustomer({
+      token,
+      preferred:
+        state.phone.client === phone && typeof preferred === 'string' ? preferred : undefined,
+    });
+    setCustomerToken(token);
+    update((draft) => {
+      hydrateCustomerState(draft, data, intent !== 'demo');
+      delete draft.challenges?.client;
+      delete draft.confirmed.client;
+      delete draft.customerVerificationToken;
+    });
+    if (intent !== 'demo') finish();
+    navigate(
+      intent === 'register' || (intent === 'login' && state.pendingRequest)
+        ? 'client-company'
+        : 'client-dashboard',
+    );
+  }
+  async function demoLogin() {
+    setError('');
+    setDemoBusy(true);
+    const phone = provider ? '79000000001' : '79000000000';
+    try {
+      const current = provider ? getContractorToken() : getCustomerToken();
+      let token = loginAttempt.current?.phone === phone ? loginAttempt.current.token : undefined;
+      if (!token && current && (provider ? !!state.contractor : state.phone.client === phone))
+        token = current;
+      if (!token) {
+        try {
+          await requestOtp('+' + phone);
+        } catch (issue) {
+          const code = issue instanceof Error && 'code' in issue ? issue.code : undefined;
+          if (code !== 'OTP_RETRY_COOLDOWN') throw issue;
+        }
+        const result = await verifyOtp({ phone: '+' + phone, code: '1234' });
+        if (result.status !== 'authenticated') throw new Error('Демоаккаунт недоступен');
+        token = result.token;
+        loginAttempt.current = { phone, code: '1234', token };
+      }
+      if (provider) {
+        await signInContractor(token);
+        navigate('provider-portfolio');
+      } else {
+        await signInCustomer(token, phone, 'demo');
+      }
+    } catch (issue) {
+      if (
+        (issue instanceof CustomerApiError || issue instanceof ContractorApiError) &&
+        issue.status === 401
+      ) {
+        loginAttempt.current = null;
+        if (provider) setContractorToken(null);
+        else setCustomerToken(null);
+      }
+      setError(errorMessage(issue));
+    } finally {
+      setDemoBusy(false);
+    }
+  }
+  const path = useScreenPath();
+  const router = useRouter();
+  const order = provider ? responseOrder : undefined;
+  const authPath = (step: 'provider-login' | 'provider-code' | 'provider-register') =>
+    path(step) + (order ? '?respond=' + encodeURIComponent(order.id) : '');
+  const login = provider ? (
+    <Link className="secondary" href={authPath('provider-login')}>
+      Изменить номер
+    </Link>
+  ) : (
+    <Action to="client-login">Изменить номер</Action>
+  );
+  if (stage === 'phone')
+    return (
+      <Frame
+        auth
+        role={role}
+        title={order ? 'Вход и регистрация' : 'Вход по телефону'}
+        intro={
+          order
+            ? 'Для отклика на «' +
+              order.title +
+              '» подтвердите номер. Если вы впервые на платформе, поможем создать профиль.'
+            : provider
+              ? 'Демовход +7 900 000-00-01. Другой номер открывает регистрацию.'
+              : error || 'Демовход +7 900 000-00-00. Другой номер открывает регистрацию.'
+        }
+      >
+        <a
+          className="primary"
+          href={
+            path(provider ? 'provider-portfolio' : 'client-dashboard') + (real ? '' : '?demo=1')
+          }
+          aria-disabled={real && (demoBusy || requesting || hydrating) ? true : undefined}
+          onClick={
+            real
+              ? (event) => {
+                  event.preventDefault();
+                  if (!demoBusy && !requesting && !hydrating) void demoLogin();
+                }
+              : undefined
+          }
+        >
+          {provider ? 'Войти в демо · 16 кейсов' : 'Войти в демо · 12 заказов'}
+        </a>
+        <Form
+          fields={[
+            field('phone', 'Номер телефона', {
+              type: 'tel',
+              required: true,
+              autoComplete: 'tel',
+              max: 24,
+            }),
+          ]}
+          label="Получить код"
+          submit={async (v) => {
+            const digits = str(v, 'phone').replace(/\D/g, '');
+            const phone =
+              digits.length === 10
+                ? '7' + digits
+                : /^[78]\d{10}$/.test(digits)
+                  ? '7' + digits.slice(1)
+                  : '';
+            if (!phone) return 'Введите российский номер телефона из 10 или 11 цифр';
+            if (real) {
+              if (demoBusy) return 'Подождите завершения входа';
+              try {
+                await sendCode(phone);
+              } catch (issue) {
+                return errorMessage(issue);
+              }
+            } else update((draft) => issueCode(draft, role, phone));
+            if (provider) router.push(authPath('provider-code'));
+            else navigate('client-code');
+          }}
+        >
+          <Action to={provider ? 'home-provider' : 'home-client'}>
+            {!provider && state.pendingRequest ? 'Вернуться к заявке' : 'На главную'}
+          </Action>
+        </Form>
+      </Frame>
+    );
+  if (stage === 'code') {
+    if (!challenge)
+      return (
+        <Frame auth role={role} title={verified ? 'Телефон подтверждён' : 'Запросите код'}>
+          {verified && order ? (
+            <Link className="primary" href={authPath('provider-register')}>
+              Продолжить регистрацию
+            </Link>
+          ) : (
+            verified && (
+              <Action primary to={provider ? 'provider-register' : 'client-name'}>
+                Продолжить регистрацию
+              </Action>
+            )
+          )}
+          {login}
+        </Frame>
+      );
+    const { phone, expiresAt, retryAt, code, devCode } = challenge;
+    const wait = Math.max(0, Math.ceil((retryAt - now) / 1000));
+    const expired = now >= expiresAt;
+    return (
+      <Frame
+        auth
+        role={role}
+        title="Подтвердите телефон"
+        intro={'Номер +' + phone + (real && !devCode ? '.' : '. SMS в деморежиме не отправляется.')}
+      >
+        <div className={s.status}>
+          <strong role="status">
+            {error ||
+              (expired
+                ? 'Срок действия кода истёк'
+                : (real ? devCode : code)
+                  ? 'Демокод ' + (real ? devCode : code) + ' · действует 3 минуты'
+                  : 'Введите код из SMS')}
+          </strong>
+          <button
+            type="button"
+            disabled={!!wait || requesting || hydrating}
+            onClick={async () => {
+              setError('');
+              if (real) {
+                try {
+                  await sendCode(phone);
+                } catch (issue) {
+                  setError(errorMessage(issue));
+                }
+              } else {
+                tick(Date.now());
+                update((draft) => issueCode(draft, role, phone));
+              }
+            }}
+          >
+            {wait ? 'Повторный запрос через ' + wait + ' с' : 'Получить новый код'}
+          </button>
+        </div>
+        <Form
+          key={expiresAt}
+          fields={[
+            field('code', 'Код подтверждения', {
+              type: 'otp',
+              required: true,
+              autoComplete: 'one-time-code',
+            }),
+          ]}
+          label="Подтвердить"
+          submit={async (v) => {
+            const entered = str(v, 'code');
+            if (!provider && challenge.request !== state.pendingRequest?.draftId)
+              return 'Заявка сменилась. Запросите код заново.';
+            if (real) {
+              if (requesting) return 'Подождите отправки нового кода';
+              setError('');
+              try {
+                const attempt = loginAttempt.current;
+                if (attempt?.phone === phone && attempt.code === entered) {
+                  if (provider) {
+                    await signInContractor(attempt.token);
+                    navigate('provider-market');
+                  } else await signInCustomer(attempt.token, phone, 'login');
+                  return;
+                }
+                if (Date.now() >= expiresAt) return 'Получите новый код';
+                const result = await verifyOtp({ phone: '+' + phone, code: entered });
+                if (result.status === 'registration_required') {
+                  update((draft) => {
+                    draft.confirmed[role] = phone;
+                    if (provider) draft.providerVerificationToken = result.verificationToken;
+                    else draft.customerVerificationToken = result.verificationToken;
+                    delete draft.challenges?.[role];
+                  });
+                  if (provider) router.push(authPath('provider-register'));
+                  else navigate('client-name');
+                  return;
+                }
+                loginAttempt.current = { phone, code: entered, token: result.token };
+                if (provider) {
+                  await signInContractor(result.token);
+                  navigate('provider-market');
+                } else await signInCustomer(result.token, phone, 'login');
+              } catch (issue) {
+                const message = errorMessage(issue);
+                const codeIssue =
+                  issue instanceof CustomerApiError || issue instanceof ContractorApiError;
+                return codeIssue && issue.code === 'INVALID_VERIFICATION_CODE'
+                  ? { fields: { code: message } }
+                  : message;
+              }
+              return;
+            }
+            if (Date.now() >= expiresAt) return 'Получите новый код';
+            if (entered !== code) return { fields: { code: 'Код не совпал' } };
+            const account = state.accounts[phone];
+            const existing = provider ? !!account : !!state.clients[phone];
+            update((draft) => {
+              if (existing) {
+                signIn(draft, role, phone);
+                if (order) draft.orderId = order.id;
+              } else {
+                draft.confirmed[role] = phone;
+                delete draft.challenges?.[role];
+              }
+            });
+            if (existing) finish();
+            if (!existing && provider) router.push(authPath('provider-register'));
+            else if (!existing) navigate('client-name');
+            else if (!provider) navigate('client-company');
+            else if (!account.company) navigate('provider-profile');
+            else if (!order) navigate('provider-market');
+            else
+              navigate(
+                account.verification === 'approved' ? 'provider-response' : 'provider-verification',
+              );
+          }}
+        >
+          {login}
+        </Form>
+      </Frame>
+    );
+  }
+  if (!verified)
+    return (
+      <Frame auth role={role} title="Сначала подтвердите телефон">
+        {login}
+      </Frame>
+    );
+  return (
+    <Frame auth role={role} title="Регистрация" intro="Введите имя после подтверждения телефона.">
+      <Form
+        fields={[
+          field('name', 'ФИО', {
+            required: true,
+            autoComplete: 'name',
+            max: 120,
+          }),
+          ...(provider
+            ? [
+                field('email', 'Электронная почта', { type: 'email' }),
+                field('consent', 'Согласен на обработку данных в деморежиме', {
+                  type: 'check',
+                  required: true,
+                }),
+              ]
+            : []),
+        ]}
+        label="Продолжить"
+        submit={async (v) => {
+          const phone = state.confirmed[role];
+          const name = str(v, 'name');
+          if (real) {
+            const verificationToken = provider
+              ? state.providerVerificationToken
+              : state.customerVerificationToken;
+            if (!phone || !verificationToken) return 'Подтвердите номер телефона повторно';
+            try {
+              const attempt = registrationAttempt.current;
+              const email = str(v, 'email');
+              const token =
+                attempt?.verificationToken === verificationToken
+                  ? attempt.token
+                  : (
+                      await register({
+                        verificationToken,
+                        fullName: name,
+                        ...(provider && email ? { email } : {}),
+                      })
+                    ).token;
+              registrationAttempt.current = { verificationToken, token };
+              if (provider) {
+                await signInContractor(token);
+                navigate('provider-profile');
+              } else await signInCustomer(token, phone, 'register');
+            } catch (issue) {
+              return errorMessage(issue);
+            }
+            return;
+          }
+          if (!phone || (provider ? state.accounts[phone] : state.clients[phone]))
+            return 'Подтвердите номер телефона повторно';
+          update((draft) => {
+            if (provider) {
+              draft.accounts[phone] = {
+                name,
+                company: '',
+                identity: crypto.randomUUID(),
+                verification: 'none',
+                profile: { email: str(v, 'email') },
+                legal: {},
+                cases: [],
+                responses: {},
+                threads: {},
+                projects: {},
+              };
+            } else draft.clients[phone] = name;
+            signIn(draft, role, phone);
+            if (order) draft.orderId = order.id;
+          });
+          finish();
+          navigate(provider ? 'provider-profile' : 'client-company');
+        }}
+      >
+        {login}
+      </Form>
+    </Frame>
+  );
+}

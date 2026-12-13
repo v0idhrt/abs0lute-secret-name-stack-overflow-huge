@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import {
+  CustomerCompanyContextSchema,
   EmployeeRangeSchema,
   RequestTypeSchema,
   SystemCategorySchema,
   SystemUsageStatusSchema,
+  UpdateCustomerCompanySchema,
 } from './business-profile';
 
 export const DiagnosticFunctionL0Schema = z.enum([
@@ -465,6 +467,86 @@ export function isExpertVerificationBadgeActive(
   );
 }
 
+export const CustomerDiagnosticBriefSchema = UpdateCustomerCompanySchema.extend({
+  industry: CustomerCompanyContextSchema.shape.industry.min(1),
+  priority: z.string().trim().min(1).max(200),
+  areas: CustomerCompanyContextSchema.shape.areas.min(1),
+  system: z.enum(['Да', 'Нет', 'Не знаю']),
+  software: CustomerCompanyContextSchema.shape.software,
+  expected: z.string().trim().min(1).max(1500),
+  additional: z.string().trim().max(1500),
+});
+export type CustomerDiagnosticBrief = z.infer<typeof CustomerDiagnosticBriefSchema>;
+
+export const DiagnosisPairSchema = z.object({
+  id: z.string().uuid(),
+  problem: z.string().trim().min(1).max(4000),
+  cause: z.string().trim().min(1).max(2000),
+  target: z.string().trim().min(1).max(2000),
+  solution: z.string().trim().min(1).max(4000),
+  reason: z.string().trim().min(1).max(2000),
+  aiNeeded: z.string().trim().min(1).max(120),
+});
+export type DiagnosisPair = z.infer<typeof DiagnosisPairSchema>;
+
+const weeks = z.number().int().positive().max(520);
+const rubles = z.number().int().nonnegative().max(1_000_000_000);
+const DeadlineSchema = z.object({ weeksMin: weeks, weeksMax: weeks });
+export const UpdateCustomerDiagnosticReviewSchema = UpdateCustomerCompanySchema.merge(
+  DeadlineSchema.partial(),
+).refine(
+  (value) =>
+    (value.weeksMin === undefined && value.weeksMax === undefined) ||
+    (value.weeksMin !== undefined &&
+      value.weeksMax !== undefined &&
+      value.weeksMin <= value.weeksMax),
+  { message: 'Укажите корректный диапазон сроков' },
+);
+export type UpdateCustomerDiagnosticReview = z.infer<typeof UpdateCustomerDiagnosticReviewSchema>;
+export const CustomerDiagnosticEstimateSchema = DeadlineSchema.extend({
+  priceMin: rubles,
+  priceMax: rubles,
+});
+export type CustomerDiagnosticEstimate = z.infer<typeof CustomerDiagnosticEstimateSchema>;
+export const CustomerTzDocumentSchema = z.object({
+  context: z.string(),
+  goal: z.string(),
+  scope: z.string(),
+  acceptance: z.string(),
+  requirements: z.string(),
+  deliverables: z.string(),
+  timeline: z.string(),
+  risks: z.string(),
+  version: z.number().int().positive(),
+  confirmed: z.boolean(),
+  approvedVersion: z.number().int().positive().nullable(),
+  notes: z.string(),
+  budgetMin: rubles.nullable(),
+  budgetMax: rubles.nullable(),
+  weeksMin: weeks,
+  weeksMax: weeks,
+});
+export type CustomerTzDocument = z.infer<typeof CustomerTzDocumentSchema>;
+
+export const RefineCustomerDiagnosisSchema = z.object({
+  pairIndex: z.number().int().nonnegative(),
+  mode: z.enum(['solution', 'problem', 'target']),
+  prompt: z.string().trim().min(1).max(1000),
+  apply: z.boolean().optional(),
+  previewToken: z.string().max(60000).optional(),
+});
+export type RefineCustomerDiagnosis = z.infer<typeof RefineCustomerDiagnosisSchema>;
+const RefinementResultSchema = z.object({
+  proposedPair: DiagnosisPairSchema,
+  changes: z.array(z.string()),
+});
+export const CustomerRefinementEntrySchema = RefinementResultSchema.extend({
+  prompt: z.string(),
+  mode: RefineCustomerDiagnosisSchema.shape.mode,
+  createdAt: z.string(),
+});
+export type CustomerRefinementEntry = z.infer<typeof CustomerRefinementEntrySchema>;
+
 export const DiagnosticFinalResultSchema = z.object({
   completedAt: z.string(),
   taskCard: DiagnosticBusinessTaskCardSchema,
@@ -500,6 +582,13 @@ export const DiagnosticSessionSchema = z.object({
   facts: z.array(DiagnosticFactSchema),
   hypotheses: z.array(RootCauseHypothesisSchema),
   turns: z.array(DiagnosticTurnRecordSchema),
+  brief: CustomerDiagnosticBriefSchema.optional(),
+  companyContext: CustomerCompanyContextSchema.optional(),
+  diagnosisPairs: z.array(DiagnosisPairSchema).optional(),
+  estimate: CustomerDiagnosticEstimateSchema.optional(),
+  deadline: DeadlineSchema.nullable().optional(),
+  tzDocument: CustomerTzDocumentSchema.nullable().optional(),
+  refinementHistory: z.array(CustomerRefinementEntrySchema).optional(),
   currentQuestion: DiagnosticQuestionSchema.nullable(),
   problemProposal: ProblemConfirmationProposalSchema.nullable(),
   result: DiagnosticFinalResultSchema.nullable(),
@@ -520,6 +609,11 @@ export const DiagnosticSessionSchema = z.object({
 });
 export type DiagnosticSession = z.infer<typeof DiagnosticSessionSchema>;
 
+export const RefineCustomerDiagnosisResponseSchema = RefinementResultSchema.extend({
+  previewToken: z.string().optional(),
+  session: DiagnosticSessionSchema.optional(),
+});
+
 export const DiagnosticSessionSummarySchema = z.object({
   id: z.string().uuid(),
   businessRequestId: z.string().uuid(),
@@ -527,6 +621,15 @@ export const DiagnosticSessionSummarySchema = z.object({
   rawQuery: z.string(),
   status: DiagnosticSessionStatusSchema,
   sufficiencyScore: z.number().min(0).max(1),
+  title: z.string().optional(),
+  projectStatus: z.string().optional(),
+  tzVersion: z.number().int().positive().nullable().optional(),
+  budgetMin: rubles.nullable().optional(),
+  budgetMax: rubles.nullable().optional(),
+  chosenContractorId: z.string().nullable().optional(),
+  dealId: z.string().nullable().optional(),
+  tzApproved: z.boolean().optional(),
+  tzApprovedAt: z.string().nullable().optional(),
   turnsCount: z.number().int().nonnegative(),
   businessFunctionL0: DiagnosticFunctionL0Schema,
   processFamilyL1: z.string(),
@@ -544,14 +647,19 @@ export const DiagnosticSessionSummarySchema = z.object({
 });
 export type DiagnosticSessionSummary = z.infer<typeof DiagnosticSessionSummarySchema>;
 
-export const StartDiagnosticSessionRequestSchema = z.object({
-  businessRequestId: z.string().uuid().optional(),
-  requestType: RequestTypeSchema,
-  rawQuery: z.string().trim().min(5).max(4000),
-  websiteUrl: z.string().trim().max(255).optional(),
-  businessDescription: z.string().trim().max(2000).optional(),
-  documentIds: z.array(z.string().uuid()).max(10).optional(),
-});
+export const StartDiagnosticSessionRequestSchema = z
+  .object({
+    businessRequestId: z.string().uuid().optional(),
+    requestType: RequestTypeSchema,
+    rawQuery: z.string().trim().max(4000).default(''),
+    websiteUrl: z.string().trim().max(255).optional(),
+    businessDescription: z.string().trim().max(2000).optional(),
+    documentIds: z.array(z.string().uuid()).max(10).optional(),
+  })
+  .refine((value) => value.rawQuery.length >= 5 || Boolean(value.documentIds?.length), {
+    path: ['rawQuery'],
+    message: 'Опишите запрос или прикрепите ТЗ',
+  });
 export type StartDiagnosticSessionRequest = z.infer<typeof StartDiagnosticSessionRequestSchema>;
 
 export const SubmitDiagnosticAnswerRequestSchema = z.object({
@@ -605,6 +713,12 @@ export type UpdateDiagnosticConfirmationDraftRequest = z.infer<
 >;
 
 export const ApproveTechnicalSpecRequestSchema = z.object({
+  version: z.number().int().positive().optional(),
+  budgetMin: rubles.nullable().optional(),
+  budgetMax: rubles.nullable().optional(),
+  weeksMin: weeks.optional(),
+  weeksMax: weeks.optional(),
+  notes: z.string().trim().max(2000).optional(),
   customerNote: z.string().trim().max(2000).optional(),
   desiredTimeline: DesiredTimelineSchema.optional(),
   definedBudgetRub: z.number().int().nonnegative().nullable().optional(),

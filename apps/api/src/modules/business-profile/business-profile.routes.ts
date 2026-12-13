@@ -1,5 +1,5 @@
 import { AppError } from '@api/core/errors';
-import { recordErrorEvent } from '@api/core/metrics';
+import { recordDomainEvent, recordErrorEvent } from '@api/core/metrics';
 import {
   ApiErrorSchema,
   BusinessDocumentKindSchema,
@@ -7,13 +7,17 @@ import {
   BusinessRequestSchema,
   BusinessWorkspaceResponseSchema,
   CompleteCustomerOnboardingRequestSchema,
+  CrawlEnrichRequestSchema,
+  type CrawlStreamEvent,
   CreateBusinessRequestInputSchema,
   DeleteBusinessDocumentResponseSchema,
   EnrichBusinessProfileRequestSchema,
+  UpdateCustomerCompanySchema,
   UpsertAdaptiveContextRequestSchema,
   VerifyBusinessProfileFieldsRequestSchema,
 } from '@app/shared';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
+import { streamSSE } from 'hono/streaming';
 import {
   completeCustomerOnboarding,
   createMyBusinessRequest,
@@ -22,6 +26,8 @@ import {
   enrichMyBusinessProfile,
   getMyBusinessWorkspace,
   listMyBusinessRequests,
+  prepareBusinessProfileEnrichment,
+  updateMyCustomerCompany,
   uploadMyBusinessDocument,
   upsertMyAdaptiveContext,
   verifyMyBusinessProfileFields,
@@ -182,6 +188,23 @@ const enrichProfileRoute = createRoute({
           schema: ApiErrorSchema,
         },
       },
+    },
+  },
+});
+
+const enrichStreamRoute = createRoute({
+  method: 'post',
+  path: '/me/enrich/stream',
+  tags: ['BusinessProfile'],
+  summary: 'Stream website snapshots and evidence during business profile enrichment',
+  request: {
+    body: { content: { 'application/json': { schema: CrawlEnrichRequestSchema } }, required: true },
+  },
+  responses: {
+    ...enrichProfileRoute.responses,
+    200: {
+      description: 'Server-sent crawl events, serialized as JSON in SSE data fields',
+      content: { 'text/event-stream': { schema: z.string() } },
     },
   },
 });
@@ -402,7 +425,7 @@ const uploadDocumentRoute = createRoute({
   method: 'post',
   path: '/documents',
   tags: ['BusinessProfile'],
-  summary: 'Upload a business document (ТЗ, process doc, PDF/DOCX/MD/TXT/CSV/JSON) to S3',
+  summary: 'Upload a business document (ТЗ, process doc, PDF/DOC/DOCX/MD/TXT/CSV/JSON) to S3',
   request: {
     body: {
       content: {
@@ -411,7 +434,7 @@ const uploadDocumentRoute = createRoute({
             file: z.any().openapi({
               type: 'string',
               format: 'binary',
-              description: 'Document file (.txt, .md, .csv, .json, .pdf, .docx up to 10 MB)',
+              description: 'Document file (.txt, .md, .csv, .json, .pdf, .doc, .docx up to 10 MB)',
             }),
             kind: BusinessDocumentKindSchema.optional(),
             businessRequestId: z.string().uuid().optional(),
@@ -618,6 +641,25 @@ export const businessProfileRoutes = new OpenAPIHono({
     );
   },
 })
+  .openapi(
+    createRoute({
+      method: 'patch',
+      path: '/me',
+      tags: ['BusinessProfile'],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: UpdateCustomerCompanySchema } },
+        },
+      },
+      responses: getMeRoute.responses,
+    }),
+    async (c) =>
+      c.json(
+        await updateMyCustomerCompany(c.req.header('authorization'), c.req.valid('json')),
+        200,
+      ),
+  )
   .openapi(getMeRoute, async (c) => {
     const workspace = await getMyBusinessWorkspace(c.req.header('authorization'));
     return c.json(workspace, 200);
@@ -635,6 +677,78 @@ export const businessProfileRoutes = new OpenAPIHono({
       c.req.valid('json'),
     );
     return c.json(workspace, 200);
+  })
+  .openapi(enrichStreamRoute, async (c) => {
+    const enrich = await prepareBusinessProfileEnrichment(
+      c.req.header('authorization'),
+      c.req.valid('json'),
+    );
+    c.header('X-Accel-Buffering', 'no');
+    c.header('X-Content-Type-Options', 'nosniff');
+
+    return streamSSE(c, async (stream) => {
+      // Cancel reads and stop before persistence if the client disconnects during the crawl.
+      const controller = new AbortController();
+      stream.onAbort(() => controller.abort());
+      const disconnect = AbortSignal.any([controller.signal, c.req.raw.signal]);
+      const signal = AbortSignal.any([disconnect, AbortSignal.timeout(45_000)]);
+      let pending = Promise.resolve();
+      const publish = (event: CrawlStreamEvent) => {
+        if (disconnect.aborted) return;
+        if (event.type === 'fallback') {
+          recordDomainEvent('business_profile', 'enrich_stream_fallback', event.reason);
+        }
+        pending = pending.then(async () => {
+          if (!disconnect.aborted) {
+            await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
+          }
+        });
+      };
+      // Keep Bun's streaming idle timeout from closing the response during synthesis.
+      let heartbeatPending = false;
+      const heartbeat = setInterval(() => {
+        if (disconnect.aborted || heartbeatPending) return;
+        heartbeatPending = true;
+        pending = pending.then(async () => {
+          if (!disconnect.aborted) await stream.write(': keep-alive\n\n');
+          heartbeatPending = false;
+        });
+      }, 5000);
+      recordDomainEvent('business_profile', 'enrich_stream', 'started');
+      try {
+        await enrich({ onProgress: publish, signal });
+        if (disconnect.aborted) return;
+        publish({ type: 'done' });
+        recordDomainEvent('business_profile', 'enrich_stream', 'ok');
+      } catch (error) {
+        if (disconnect.aborted) return;
+        const deadline = signal.aborted;
+        const code = deadline
+          ? 'CRAWL_TIMEOUT'
+          : error instanceof AppError
+            ? error.code
+            : 'CRAWL_FAILED';
+        const message =
+          error instanceof AppError
+            ? error.message
+            : 'Не удалось завершить автосбор данных о компании';
+        recordDomainEvent('business_profile', 'enrich_stream', deadline ? 'timeout' : 'error');
+        recordErrorEvent({
+          requestId: (c.get('requestId') as string | undefined) ?? null,
+          method: c.req.method,
+          route: c.req.path,
+          status: deadline ? 504 : error instanceof AppError ? error.statusCode : 500,
+          code,
+          message,
+          stack: null,
+        });
+        publish({ type: 'error', error: { code, message } });
+      } finally {
+        clearInterval(heartbeat);
+        if (disconnect.aborted) recordDomainEvent('business_profile', 'enrich_stream', 'aborted');
+        await pending;
+      }
+    });
   })
   .openapi(verifyFieldsRoute, async (c) => {
     const workspace = await verifyMyBusinessProfileFields(

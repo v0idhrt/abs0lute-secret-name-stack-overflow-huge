@@ -10,7 +10,9 @@ import {
   CuratorUnilateralAcceptanceRequestSchema,
   CuratorValidateMetricsRequestSchema,
   CuratorWorkspaceResponseSchema,
+  CustomerDealAssessmentSchema,
   CustomerReviewDeliveryRequestSchema,
+  DealMaterialSchema,
   DeliverDealWorkRequestSchema,
   DeliverStageRequestSchema,
   FundDealStageRequestSchema,
@@ -46,13 +48,17 @@ import {
   updateDealDispute,
 } from './deals.flow04';
 import {
+  addProjectDealMaterial,
+  assessMyProjectDeal,
   confirmDealTerms,
   confirmEfficiencyMetrics,
   createProjectDeal,
   curatorReviewDealCheckpoint,
   curatorValidateMetrics,
   deliverDealWork,
+  downloadProjectDealMaterial,
   getCuratorWorkspace,
+  getMyProjectDeal,
   listCooperationHistory,
   listProjectDeals,
   proposeSafeDealOfferRevision,
@@ -766,14 +772,136 @@ export const dealsRoutes = new OpenAPIHono({
     );
   },
 })
-  .openapi(listDealsRoute, async (c) => {
-    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
-    const result = await listProjectDeals(user, c.req.valid('query'));
-    return c.json(result, 200);
-  })
   .openapi(cooperationHistoryRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     const result = await listCooperationHistory(user);
+    return c.json(result, 200);
+  })
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/{dealId}',
+      tags: ['Deals'],
+      request: { params: DealIdParamSchema },
+      responses: {
+        200: {
+          description: 'Сделка',
+          content: { 'application/json': { schema: ProjectDealSchema } },
+        },
+        401: unauthorizedError,
+        403: forbiddenError,
+        404: notFoundError,
+      },
+    }),
+    async (c) =>
+      c.json(
+        await getMyProjectDeal(
+          await getCurrentUserFromHeader(c.req.header('authorization')),
+          c.req.valid('param').dealId,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{dealId}/assessment',
+      tags: ['Deals'],
+      request: {
+        params: DealIdParamSchema,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: CustomerDealAssessmentSchema } },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Сделка с оценкой',
+          content: { 'application/json': { schema: ProjectDealSchema } },
+        },
+        401: unauthorizedError,
+        403: forbiddenError,
+        404: notFoundError,
+        409: conflictError,
+      },
+    }),
+    async (c) =>
+      c.json(
+        await assessMyProjectDeal(
+          await getCurrentUserFromHeader(c.req.header('authorization')),
+          c.req.valid('param').dealId,
+          c.req.valid('json'),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{dealId}/materials',
+      tags: ['Deals'],
+      request: {
+        params: DealIdParamSchema,
+        body: {
+          required: true,
+          content: {
+            'multipart/form-data': {
+              schema: z.object({
+                purpose: DealMaterialSchema.shape.purpose,
+                note: z.string().trim().max(3000).optional(),
+                file: z.any().openapi({ type: 'string', format: 'binary' }).optional(),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        201: {
+          description: 'Материал сделки',
+          content: { 'application/json': { schema: DealMaterialSchema } },
+        },
+        400: validationError,
+        401: unauthorizedError,
+        403: forbiddenError,
+        404: notFoundError,
+      },
+    }),
+    async (c) => {
+      const { purpose, note, file } = c.req.valid('form');
+      const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+      return c.json(
+        await addProjectDealMaterial(user, c.req.valid('param').dealId, purpose, note ?? '', file),
+        201,
+      );
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/{dealId}/materials/{materialId}',
+      tags: ['Deals'],
+      request: { params: DealIdParamSchema.extend({ materialId: z.string().uuid() }) },
+      responses: {
+        200: {
+          description: 'Файл сделки',
+          content: {
+            'application/octet-stream': { schema: z.string().openapi({ format: 'binary' }) },
+          },
+        },
+        401: unauthorizedError,
+        403: forbiddenError,
+        404: notFoundError,
+      },
+    }),
+    async (c) => {
+      const { dealId, materialId } = c.req.valid('param');
+      const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+      return downloadProjectDealMaterial(user, dealId, materialId);
+    },
+  )
+  .openapi(listDealsRoute, async (c) => {
+    const user = await getCurrentUserFromHeader(c.req.header('authorization'));
+    const result = await listProjectDeals(user, c.req.valid('query'));
     return c.json(result, 200);
   })
   .openapi(createDealRoute, async (c) => {

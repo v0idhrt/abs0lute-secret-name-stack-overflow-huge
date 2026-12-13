@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { config } from '@api/core/config';
 import { AppError } from '@api/core/errors';
 import { recordDomainEvent } from '@api/core/metrics';
-import { ensureCustomerBusinessProfileForRoleActivation } from '@api/modules/business-profile';
+import {
+  ensureCustomerBusinessProfileForRoleActivation,
+  getCustomerWorkspaceSnapshotByUserId,
+} from '@api/modules/business-profile';
 import {
   ensureContractorProfileForRoleActivation,
   getUserAccountRestrictionStatus,
@@ -12,8 +16,10 @@ import {
   type ActivateExecutorRoleRequest,
   type AuthSessionResponse,
   type AuthUser,
+  type CompletePhoneRegistration,
   type CustomerPhoneVerifyResponse,
   type CustomerProfile,
+  DEFAULT_CUSTOMER_PREFERENCES,
   type DemoAccountsResponse,
   type ExecutorPhoneVerifyResponse,
   type ExecutorProfile,
@@ -23,20 +29,31 @@ import {
   normalizeCounterpartyInn,
   type RegisterCustomerRequest,
   type RegisterExecutorRequest,
+  type RequestPhoneOtp,
   type SendCustomerPhoneCodeRequest,
   type SendCustomerPhoneCodeResponse,
   type SendExecutorPhoneCodeRequest,
   type SendExecutorPhoneCodeResponse,
   type SwitchAccountRoleRequest,
   type SwitchableAccountRole,
+  type UpdateCustomerAccountRequest,
   type UserRole,
   type VerifyCustomerPhoneCodeRequest,
   type VerifyExecutorPhoneCodeRequest,
+  type VerifyPhoneOtp,
 } from '@app/shared';
 import { hashPassword, issueAccessToken, verifyAccessToken, verifyPassword } from './auth.crypto';
 import { getAuthRepository, type StoredAuthUser } from './auth.repository';
-import { getDemoAccountsPreview, normalizeEmail } from './auth.seed';
+import { getDemoAccountsPreview, isDemoPhoneForRole, normalizeEmail } from './auth.seed';
 import { consumePhoneCode, issuePhoneCode, PHONE_CODE_TTL_SECONDS } from './phone-codes';
+
+import {
+  consumePhoneOtp,
+  consumePhoneRegistration,
+  getPhoneRegistration,
+  issuePhoneOtp,
+  issuePhoneRegistration,
+} from './phone-otp';
 
 function isSwitchableAccount(user: StoredAuthUser): boolean {
   return user.role === 'customer' || user.role === 'executor';
@@ -94,7 +111,20 @@ async function toAuthUser(user: StoredAuthUser, activeRoleOverride?: UserRole): 
     if (!user.customerProfile) {
       throw new AppError('USER_PROFILE_MISSING', 'Профиль пользователя повреждён', 500);
     }
-    return { ...base, role: 'customer', customerProfile: user.customerProfile };
+    return {
+      ...base,
+      role: 'customer',
+      customerProfile: {
+        ...user.customerProfile,
+        preferences: user.customerProfile.preferences ?? DEFAULT_CUSTOMER_PREFERENCES,
+        contactEmail:
+          user.customerProfile.contactEmail === undefined
+            ? user.email.endsWith('@customer.local')
+              ? null
+              : user.email
+            : user.customerProfile.contactEmail,
+      },
+    };
   }
 
   if (effectiveRole === 'executor') {
@@ -322,7 +352,7 @@ async function findCustomerByPhone(phone: string) {
 export async function sendCustomerPhoneCode(
   input: SendCustomerPhoneCodeRequest,
 ): Promise<SendCustomerPhoneCodeResponse> {
-  const existing = await findCustomerByPhone(input.phone);
+  const existing = await resolveOtpUser({ phone: input.phone, role: 'customer' });
   const devCode = issuePhoneCode(input.phone);
   recordDomainEvent('auth', 'customer_phone_code_sent', 'ok');
   return {
@@ -336,8 +366,8 @@ export async function sendCustomerPhoneCode(
 export async function verifyCustomerPhoneCode(
   input: VerifyCustomerPhoneCodeRequest,
 ): Promise<CustomerPhoneVerifyResponse> {
+  const existing = await resolveOtpUser({ phone: input.phone, role: 'customer' });
   consumePhoneCode(input.phone, input.code);
-  const existing = await findCustomerByPhone(input.phone);
   const repository = getAuthRepository();
   const user = existing
     ? existing.role === 'customer'
@@ -441,7 +471,7 @@ async function findExecutorByPhone(phone: string) {
 export async function sendExecutorPhoneCode(
   input: SendExecutorPhoneCodeRequest,
 ): Promise<SendExecutorPhoneCodeResponse> {
-  const existing = await findExecutorByPhone(input.phone);
+  const existing = await resolveOtpUser({ phone: input.phone, role: 'executor' });
   const devCode = issuePhoneCode(`executor:${input.phone}`);
   recordDomainEvent('auth', 'executor_phone_code_sent', 'ok');
   return {
@@ -467,7 +497,7 @@ async function ensureAvailableEmail(email: string, userId?: string) {
 export async function verifyExecutorPhoneCode(
   input: VerifyExecutorPhoneCodeRequest,
 ): Promise<ExecutorPhoneVerifyResponse> {
-  const existing = await findExecutorByPhone(input.phone);
+  const existing = await resolveOtpUser({ phone: input.phone, role: 'executor' });
   consumePhoneCode(`executor:${input.phone}`, input.code);
   if (existing) {
     const activeExecutor =
@@ -667,4 +697,149 @@ export async function activateExecutorRole(
   const session = await createSession(updated, 'executor');
   recordDomainEvent('auth', 'activate_executor_role', 'ok');
   return session;
+}
+
+function assertDevOtpAllowed(
+  { phone, role }: RequestPhoneOtp,
+  existing: StoredAuthUser | null,
+): void {
+  if (config.NODE_ENV === 'production' && !(existing?.isDemo && isDemoPhoneForRole(phone, role))) {
+    const demoPhone = role === 'executor' ? '+7 900 000-00-01' : '+7 900 000-00-00';
+    throw new AppError(
+      'SMS_UNAVAILABLE',
+      `Вход по SMS временно недоступен. Для демонстрации используйте демо-номер ${demoPhone} (код 1234).`,
+      503,
+    );
+  }
+}
+
+async function resolveOtpUser(input: RequestPhoneOtp): Promise<StoredAuthUser | null> {
+  if (config.NODE_ENV === 'production' && !isDemoPhoneForRole(input.phone, input.role)) {
+    assertDevOtpAllowed(input, null);
+  }
+  const existing =
+    input.role === 'customer'
+      ? await findCustomerByPhone(input.phone)
+      : await findExecutorByPhone(input.phone);
+  assertDevOtpAllowed(input, existing);
+  return existing;
+}
+
+export async function requestPhoneOtp(input: RequestPhoneOtp) {
+  const existing = await resolveOtpUser(input);
+  const challenge = issuePhoneOtp(input.phone, input.role);
+  recordDomainEvent('auth', 'otp_request', 'ok');
+  return { ...challenge, existingUser: existing !== null };
+}
+
+async function phoneOtpSession(user: StoredAuthUser, role: SwitchableAccountRole) {
+  const businessProfile =
+    role === 'customer' && user.customerProfile
+      ? ((await getCustomerWorkspaceSnapshotByUserId(user.id))?.profile ??
+        (await ensureCustomerBusinessProfileForRoleActivation({
+          userId: user.id,
+          fullName: user.fullName,
+          phone: user.phone,
+          companyName: user.customerProfile.companyName,
+          website: user.customerProfile.companyWebsite,
+          position: user.customerProfile.position,
+          industry: user.customerProfile.industry,
+          businessDescription: user.customerProfile.businessDescription,
+        })))
+      : null;
+  return { ...(await createSession(user, role)), businessProfile };
+}
+
+export async function verifyPhoneOtp(input: VerifyPhoneOtp) {
+  const existing = await resolveOtpUser(input);
+  const challenge = consumePhoneOtp(input.phone, input.role, input.code);
+  if (!existing) {
+    recordDomainEvent('auth', 'otp_verify', 'registration_required');
+    return {
+      status: 'registration_required' as const,
+      phone: input.phone,
+      verificationToken: issuePhoneRegistration(challenge),
+    };
+  }
+  const session = await phoneOtpSession(existing, input.role);
+  recordDomainEvent('auth', 'otp_verify', 'authenticated');
+  return { status: 'authenticated' as const, ...session };
+}
+
+export async function completePhoneRegistration(input: CompletePhoneRegistration) {
+  const phone = getPhoneRegistration(input.verificationToken, input.role);
+  assertDevOtpAllowed({ phone, role: input.role }, null);
+  const email = normalizeEmail(
+    input.email ?? `phone-${phone.slice(1)}-${randomUUID()}@${input.role}.local`,
+  );
+  const repository = getAuthRepository();
+  await ensureAvailableEmail(email);
+  if (await repository.findByPhone(phone)) {
+    throw new AppError('PHONE_ALREADY_EXISTS', 'Номер телефона уже зарегистрирован', 409);
+  }
+  consumePhoneRegistration(input.verificationToken, input.role);
+  const user = await repository.create({
+    role: input.role,
+    phone,
+    email,
+    passwordHash: hashPassword(randomUUID()),
+    fullName: input.fullName,
+    customerProfile:
+      input.role === 'customer'
+        ? {
+            companyName: 'Компания заказчика',
+            companyWebsite: null,
+            businessDescription: null,
+            position: null,
+            industry: null,
+            businessGoal: null,
+          }
+        : null,
+    executorProfile:
+      input.role === 'executor'
+        ? {
+            specialization: 'ИТ-специалист',
+            experienceLevel: 'junior',
+            skills: ['ИТ'],
+            mentorReady: false,
+            bio: null,
+            verifiedCasesCount: 0,
+          }
+        : null,
+  });
+  const session = await phoneOtpSession(user, input.role);
+  recordDomainEvent('auth', 'otp_complete_registration', 'ok');
+  return session;
+}
+
+export async function updateMyCustomerAccount(
+  authHeader: string | undefined,
+  input: UpdateCustomerAccountRequest,
+) {
+  const { user, tokenRole } = await resolveAuthenticatedTokenAndUser(authHeader);
+  if (resolveEffectiveRole(user, tokenRole) !== 'customer' || !user.customerProfile) {
+    throw new AppError('FORBIDDEN_ROLE', 'Доступно только заказчику', 403);
+  }
+  const { fullName, email, position, ...preferences } = input;
+  const normalizedEmail = email ? normalizeEmail(email) : undefined;
+  if (normalizedEmail) await ensureAvailableEmail(normalizedEmail, user.id);
+  const updated = await getAuthRepository().patchCustomerAccount(user.id, {
+    fullName,
+    email: normalizedEmail,
+    fields: {
+      ...(position !== undefined ? { position: position || null } : {}),
+      ...(email !== undefined ? { contactEmail: normalizedEmail ?? null } : {}),
+    },
+    preferences,
+  });
+  recordDomainEvent('auth', 'customer_account_updated', 'ok');
+  return toAuthUser(updated, 'customer');
+}
+
+export async function appendMyReadNotificationIds(authHeader: string | undefined, ids: string[]) {
+  const { user, tokenRole } = await resolveAuthenticatedTokenAndUser(authHeader);
+  if (resolveEffectiveRole(user, tokenRole) !== 'customer' || !user.customerProfile) {
+    throw new AppError('FORBIDDEN_ROLE', 'Доступно только заказчику', 403);
+  }
+  await getAuthRepository().appendReadNotificationIds(user.id, ids);
 }

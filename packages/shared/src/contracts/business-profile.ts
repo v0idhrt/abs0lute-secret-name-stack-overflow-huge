@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AuthSessionResponseSchema } from './auth';
 
 export const RequestTypeSchema = z.enum(['knows_problem', 'knows_solution', 'seeks_growth']);
 export type RequestType = z.infer<typeof RequestTypeSchema>;
@@ -294,6 +295,8 @@ export const EmployeeRangeSchema = z.enum([
   '2-10',
   '11-50',
   '51-200',
+  '51-250',
+  '251+',
   '201-500',
   '501-1000',
   '1000+',
@@ -412,10 +415,11 @@ export const SUPPORTED_DOCUMENT_EXTENSIONS = [
   '.json',
   '.pdf',
   '.docx',
+  '.doc',
 ] as const;
 
 export const SUPPORTED_DOCUMENT_ACCEPT =
-  '.txt,.md,.csv,.json,.pdf,.docx,text/plain,text/markdown,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  '.txt,.md,.csv,.json,.pdf,.docx,.doc,application/msword,text/plain,text/markdown,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 export const BusinessDocumentKindSchema = z.enum([
   'technical_spec',
@@ -510,6 +514,109 @@ export const EnrichBusinessProfileRequestSchema = z.object({
 });
 export type EnrichBusinessProfileRequest = z.infer<typeof EnrichBusinessProfileRequestSchema>;
 
+export const CrawlBriefSchema = z.object({
+  problem: z.string().trim().max(4000).optional(),
+  businessHint: z.string().trim().max(2000).optional(),
+  document: z
+    .object({
+      filename: z.string().trim().min(1).max(255),
+      excerpt: z.string().trim().max(1000).optional(),
+    })
+    .optional(),
+});
+export type CrawlBrief = z.infer<typeof CrawlBriefSchema>;
+
+export const CrawlEnrichRequestSchema = EnrichBusinessProfileRequestSchema.extend({
+  brief: CrawlBriefSchema.optional(),
+});
+export type CrawlEnrichRequest = z.infer<typeof CrawlEnrichRequestSchema>;
+
+export const CrawlFieldKeySchema = z.enum([
+  'company',
+  'industry',
+  'services',
+  'software',
+  'scale',
+  'contacts',
+]);
+export type CrawlFieldKey = z.infer<typeof CrawlFieldKeySchema>;
+export const CRAWL_FIELD_LABELS: Record<CrawlFieldKey, string> = {
+  company: 'Компания',
+  industry: 'Отрасль',
+  services: 'Услуги',
+  software: 'Стек',
+  scale: 'Масштаб',
+  contacts: 'Контакты',
+};
+
+export const CrawlPreviewBlockSchema = z.object({
+  id: z.string().min(1).max(100),
+  kind: z.enum([
+    'nav',
+    'hero',
+    'heading',
+    'paragraph',
+    'link',
+    'service',
+    'stack',
+    'contact',
+    'jsonld',
+  ]),
+  text: z.string().min(1).max(240),
+  href: z
+    .string()
+    .max(2048)
+    .regex(/^https?:\/\//)
+    .optional(),
+  label: z.string().min(1).max(80).optional(),
+  fieldKey: CrawlFieldKeySchema.optional(),
+});
+export type CrawlPreviewBlock = z.infer<typeof CrawlPreviewBlockSchema>;
+
+export const CrawlPreviewPageSchema = z.object({
+  url: z.string().max(2048),
+  path: z.string().min(1).max(2048),
+  title: z.string().min(1).max(255),
+  host: z.string().max(255),
+  protocol: z.enum(['http', 'https', 'brief']),
+  blocks: z.array(CrawlPreviewBlockSchema).max(24),
+  themeHint: z.enum(['light', 'dark']).optional(),
+  status: z.enum(['ok', 'blocked', 'fallback']),
+});
+export type CrawlPreviewPage = z.infer<typeof CrawlPreviewPageSchema>;
+
+export const CrawlEvidenceItemSchema = z.object({
+  id: z.string().min(1).max(100),
+  fieldKey: CrawlFieldKeySchema,
+  label: z.string().min(1).max(80),
+  value: z.string().min(1).max(240),
+  blockId: CrawlPreviewBlockSchema.shape.id,
+  pagePath: CrawlPreviewPageSchema.shape.path,
+  confidence: z.number().min(0).max(1),
+});
+export type CrawlEvidenceItem = z.infer<typeof CrawlEvidenceItemSchema>;
+
+export const CrawlStreamPhaseSchema = z.enum(['connecting', 'scanning', 'extracting']);
+export type CrawlStreamPhase = z.infer<typeof CrawlStreamPhaseSchema>;
+
+export const CrawlStreamEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('status'), phase: CrawlStreamPhaseSchema }),
+  z.object({ type: z.literal('page'), page: CrawlPreviewPageSchema }),
+  z.object({ type: z.literal('evidence'), evidence: CrawlEvidenceItemSchema }),
+  z.object({ type: z.literal('profile_ready'), workspace: BusinessWorkspaceResponseSchema }),
+  z.object({
+    type: z.literal('fallback'),
+    reason: z.enum(['no_website', 'blocked', 'network_disabled']),
+    page: CrawlPreviewPageSchema,
+  }),
+  z.object({ type: z.literal('done') }),
+  z.object({
+    type: z.literal('error'),
+    error: z.object({ code: z.string(), message: z.string() }),
+  }),
+]);
+export type CrawlStreamEvent = z.infer<typeof CrawlStreamEventSchema>;
+
 export const VerifiableScalarFieldNameSchema = z.enum([
   'industry',
   'businessDescription',
@@ -575,3 +682,27 @@ export const CreateBusinessRequestInputSchema = z.object({
   desiredOutcome: z.string().trim().max(500).optional(),
 });
 export type CreateBusinessRequestInput = z.infer<typeof CreateBusinessRequestInputSchema>;
+
+export const PhoneOtpSessionSchema = AuthSessionResponseSchema.extend({
+  businessProfile: BusinessProfileSchema.nullable(),
+});
+export const PhoneOtpVerificationSchema = z.discriminatedUnion('status', [
+  PhoneOtpSessionSchema.extend({ status: z.literal('authenticated') }),
+  z.object({
+    status: z.literal('registration_required'),
+    verificationToken: z.string().uuid(),
+    phone: z.string(),
+  }),
+]);
+
+export const CustomerCompanyContextSchema = z.object({
+  company: z.string().trim().max(160),
+  website: z.string().trim().max(255),
+  industry: z.string().trim().max(160),
+  business: z.string().trim().max(2000),
+  scale: z.enum(['', 'До 10 человек', '11–50 человек', '51–250 человек', 'Более 250 человек']),
+  software: z.string().trim().max(200),
+  areas: z.array(z.string().trim().min(1).max(160)).max(20),
+});
+export type CustomerCompanyContext = z.infer<typeof CustomerCompanyContextSchema>;
+export const UpdateCustomerCompanySchema = CustomerCompanyContextSchema.partial();

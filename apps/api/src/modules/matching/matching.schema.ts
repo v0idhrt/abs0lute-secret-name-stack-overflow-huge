@@ -1,6 +1,7 @@
 import type {
   AllowedDealFormat,
   CandidateSourceVersions,
+  CollaborationProposal,
   CollaborationProposalStatus,
   CollaborationProposalTzSnapshot,
   ContractorSummary,
@@ -56,6 +57,10 @@ export const collaborationProposals = pgTable(
       .$type<ContractorVerificationStatus>()
       .notNull(),
     status: text('status').$type<CollaborationProposalStatus>().notNull().default('sent'),
+    statusHistory: jsonb('status_history')
+      .$type<NonNullable<CollaborationProposal['statusHistory']>>()
+      .notNull()
+      .default([]),
     approvedTzSnapshot: jsonb('approved_tz_snapshot')
       .$type<CollaborationProposalTzSnapshot>()
       .notNull(),
@@ -192,6 +197,7 @@ export const matchingCandidates = pgTable(
       'core_matcher_analytics',
     ).$type<CoreMatcherCandidateAnalytics | null>(),
     rankPosition: integer('rank_position'),
+    baseRank: integer('base_rank'),
     hasRiskWarningSeparation: boolean('has_risk_warning_separation').notNull().default(false),
     mandatoryChecks: jsonb('mandatory_checks').$type<MandatoryRequirementCheck[]>().notNull(),
     preferredMatches: jsonb('preferred_matches').$type<PreferredRequirementMatch[]>().notNull(),

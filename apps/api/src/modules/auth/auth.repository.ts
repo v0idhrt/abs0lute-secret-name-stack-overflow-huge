@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '@api/core/config';
 import { getDb } from '@api/core/db';
-import type { CustomerProfile, ExecutorProfile, UserRole } from '@app/shared';
-import { eq, isNotNull, or } from 'drizzle-orm';
+import {
+  type CustomerPreferences,
+  type CustomerProfile,
+  DEFAULT_CUSTOMER_PREFERENCES,
+  type ExecutorProfile,
+  type UserRole,
+} from '@app/shared';
+import { eq, isNotNull, or, sql } from 'drizzle-orm';
 import { hashPassword } from './auth.crypto';
 import { users } from './auth.schema';
 import { demoUserSeeds, normalizeEmail } from './auth.seed';
 import { resetPhoneVerificationCodesForTests } from './phone-codes';
+import { resetPhoneOtp } from './phone-otp';
 
 export interface StoredAuthUser {
   id: string;
@@ -34,8 +41,16 @@ export interface CreateAuthUserInput {
 
 export interface UpdateAuthRolesAndProfilesPatch {
   role?: UserRole;
+
   customerProfile?: CustomerProfile | null;
   executorProfile?: ExecutorProfile | null;
+}
+
+export interface CustomerAccountPatch {
+  fullName?: string;
+  email?: string;
+  fields: Partial<Pick<CustomerProfile, 'position' | 'contactEmail'>>;
+  preferences: Partial<CustomerPreferences>;
 }
 
 export interface AuthRepository {
@@ -44,6 +59,8 @@ export interface AuthRepository {
   findById(id: string): Promise<StoredAuthUser | null>;
   listByRole(role: UserRole): Promise<StoredAuthUser[]>;
   updateContacts(id: string, fullName: string, email: string): Promise<void>;
+  patchCustomerAccount(id: string, patch: CustomerAccountPatch): Promise<StoredAuthUser>;
+  appendReadNotificationIds(id: string, ids: string[]): Promise<void>;
   updateRolesAndProfiles(
     id: string,
     patch: UpdateAuthRolesAndProfilesPatch,
@@ -92,6 +109,45 @@ export class DrizzleAuthRepository implements AuthRepository {
     await getDb().update(users).set({ fullName, email }).where(eq(users.id, id));
   }
 
+  async patchCustomerAccount(id: string, patch: CustomerAccountPatch): Promise<StoredAuthUser> {
+    const profile = users.customerProfile;
+    const [row] = await getDb()
+      .update(users)
+      .set({
+        fullName: patch.fullName,
+        email: patch.email,
+        customerProfile: sql`jsonb_set(
+        ${profile} || ${JSON.stringify(patch.fields)}::jsonb, '{preferences}',
+        ${JSON.stringify(DEFAULT_CUSTOMER_PREFERENCES)}::jsonb
+          || coalesce(${profile}->'preferences', '{}'::jsonb)
+          || ${JSON.stringify(patch.preferences)}::jsonb
+      )`,
+      })
+      .where(eq(users.id, id))
+      .returning();
+    if (!row) throw new Error('Auth user not found');
+    return row;
+  }
+
+  async appendReadNotificationIds(id: string, ids: string[]): Promise<void> {
+    const profile = users.customerProfile;
+    const previous = sql`coalesce(${profile}->'preferences', ${JSON.stringify(DEFAULT_CUSTOMER_PREFERENCES)}::jsonb)`;
+    await getDb()
+      .update(users)
+      .set({
+        customerProfile: sql`jsonb_set(${profile}, '{preferences}', ${previous} || jsonb_build_object(
+        'readNotificationIds',
+        (select coalesce(jsonb_agg(value order by last_position), '[]'::jsonb) from (
+          select value, max(position) as last_position
+          from jsonb_array_elements_text(coalesce(${previous}->'readNotificationIds', '[]'::jsonb) || ${JSON.stringify(ids)}::jsonb)
+            with ordinality as item(value, position)
+          group by value order by last_position desc limit 10000
+        ) recent)
+      ))`,
+      })
+      .where(eq(users.id, id));
+  }
+
   async updateRolesAndProfiles(
     id: string,
     patch: UpdateAuthRolesAndProfilesPatch,
@@ -100,6 +156,7 @@ export class DrizzleAuthRepository implements AuthRepository {
       .update(users)
       .set({
         ...(patch.role !== undefined ? { role: patch.role } : {}),
+
         ...(patch.customerProfile !== undefined ? { customerProfile: patch.customerProfile } : {}),
         ...(patch.executorProfile !== undefined ? { executorProfile: patch.executorProfile } : {}),
       })
@@ -142,7 +199,7 @@ function getDemoUsersTemplate(): StoredAuthUser[] {
     const createdAt = new Date();
     demoUsersTemplate = demoUserSeeds.map((seed) => ({
       id: seed.id,
-      phone: null,
+      phone: seed.phone ?? null,
       email: normalizeEmail(seed.email),
       passwordHash: hashPassword(seed.demoPassword),
       role: seed.role,
@@ -213,6 +270,40 @@ export class InMemoryAuthRepository implements AuthRepository {
     if (user) this.store.set(id, { ...user, fullName, email });
   }
 
+  async patchCustomerAccount(id: string, patch: CustomerAccountPatch): Promise<StoredAuthUser> {
+    const existing = this.store.get(id);
+    if (!existing?.customerProfile) throw new Error('Customer not found');
+    const updated = {
+      ...existing,
+      fullName: patch.fullName ?? existing.fullName,
+      email: patch.email ?? existing.email,
+      customerProfile: {
+        ...existing.customerProfile,
+        ...patch.fields,
+        preferences: {
+          ...DEFAULT_CUSTOMER_PREFERENCES,
+          ...existing.customerProfile.preferences,
+          ...patch.preferences,
+        },
+      },
+    };
+    this.store.set(id, updated);
+    return structuredClone(updated);
+  }
+
+  async appendReadNotificationIds(id: string, ids: string[]): Promise<void> {
+    const previous = this.store.get(id)?.customerProfile?.preferences?.readNotificationIds ?? [];
+    const refreshed = new Set(ids);
+    await this.patchCustomerAccount(id, {
+      fields: {},
+      preferences: {
+        readNotificationIds: [...previous.filter((id) => !refreshed.has(id)), ...refreshed].slice(
+          -10000,
+        ),
+      },
+    });
+  }
+
   async updateRolesAndProfiles(
     id: string,
     patch: UpdateAuthRolesAndProfilesPatch,
@@ -224,6 +315,7 @@ export class InMemoryAuthRepository implements AuthRepository {
     const updated: StoredAuthUser = {
       ...existing,
       ...(patch.role !== undefined ? { role: patch.role } : {}),
+
       ...(patch.customerProfile !== undefined
         ? { customerProfile: structuredClone(patch.customerProfile) }
         : {}),
@@ -275,4 +367,5 @@ export function getAuthRepository(): AuthRepository {
 export function resetAuthRepository(): void {
   inMemoryAuthRepository.reset();
   resetPhoneVerificationCodesForTests();
+  resetPhoneOtp();
 }

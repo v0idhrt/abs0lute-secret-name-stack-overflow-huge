@@ -34,6 +34,7 @@ import {
   type SystemCategory,
   type UpdateDiagnosticConfirmationDraftRequest,
 } from '@app/shared';
+import type { CustomerDiagnosticState } from './customer-diagnostic';
 import {
   DIAGNOSTIC_SCENARIOS,
   type DiagnosticScenarioDefinition,
@@ -53,6 +54,7 @@ import { generateTechnicalSpecification } from './technical-spec';
 export type SlotValue = string | string[] | number | boolean | null;
 
 export interface DiagnosticEngineInternalState {
+  customerDiagnostic?: CustomerDiagnosticState;
   detectedPains: DetectedPainCluster[];
   focusedPainId: string | null;
   deferredRequestIds: string[];
