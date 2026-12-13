@@ -43,6 +43,29 @@ function CodeField({ value, children }: { value: string; children: ReactNode }) 
 }
 
 export type Values = Record<string, string | string[] | boolean>;
+const examples: Record<string, string> = {
+  name: 'Александр Сергеевич Иванов',
+  email: 'alex@company.ru',
+  position: 'Руководитель отдела продаж',
+  phone: '+7 (___) ___-__-__',
+  company: 'ООО «Маяк»',
+  website: 'https://company.ru',
+  software: '1С, Битрикс24, Excel',
+  business: 'Продаём стройматериалы оптом и доставляем их по области',
+  notes: 'Например, тестирование нужно провести на копии базы',
+  amount: '350000',
+  weeks: '8',
+  letter: 'Расскажите о похожем проекте и предложите первый шаг',
+  about: 'Внедряем CRM и связываем её с учётными системами торговых сетей',
+  suggestion: 'Например, название технологии',
+  region: 'Екатеринбург',
+  teamSize: '12',
+  minBudget: '250000',
+  professionalLink: 'https://example.com/profile',
+  portfolioLink: 'https://company.ru/projects',
+  achievements: 'Например, запустили 12 корпоративных сервисов за год',
+};
+
 export type Field = {
   name: string;
   label: string;
@@ -283,7 +306,12 @@ export function Form({
           const textValue = typeof initialValue === 'string' ? initialValue : '';
           const control =
             input.type === 'textarea' ? (
-              <textarea {...props} defaultValue={textValue} maxLength={input.max} />
+              <textarea
+                {...props}
+                placeholder={examples[input.name]}
+                defaultValue={textValue}
+                maxLength={input.max}
+              />
             ) : input.type === 'select' ? (
               <SelectField {...props} defaultValue={textValue}>
                 <option value="">Выберите вариант</option>
@@ -295,7 +323,9 @@ export function Form({
               <input
                 {...props}
                 type={input.type === 'check' ? 'checkbox' : (input.type ?? 'text')}
-                placeholder={input.type === 'tel' ? '+7 (___) ___-__-__' : undefined}
+                placeholder={
+                  examples[input.name] ?? (input.type === 'tel' ? '+7 (___) ___-__-__' : undefined)
+                }
                 onInput={(event) => {
                   if (input.type === 'tel') maskInput(event.currentTarget, input.type);
                 }}
@@ -318,7 +348,12 @@ export function Form({
                 </>
               ) : (
                 <>
-                  <span id={id + '-label'}>{input.label}</span>
+                  <span>
+                    <span id={id + '-label'}>{input.label}</span>
+                    {!input.required && !input.label.includes('необязательно') && (
+                      <small className="optional-field"> · необязательно</small>
+                    )}
+                  </span>
                   {control}
                 </>
               )}

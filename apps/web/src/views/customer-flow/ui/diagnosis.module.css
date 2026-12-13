@@ -14,7 +14,7 @@
   gap: 26px;
   background: white;
   border: 1px solid #e5e3ed;
-  border-radius: 28px;
+  border-radius: 16px;
   padding: clamp(20px, 3vw, 36px);
 }
 .context {
@@ -29,16 +29,16 @@
   color: #65616f;
 }
 .sources {
-  background: #18171c;
-  color: white;
-  gap: 20px;
+  background: #f0f1f6;
+  color: #242332;
+  gap: 14px;
   overflow-wrap: anywhere;
   border: 0;
 }
 .sources h2 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 500;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.04em;
 }
 .sources p,
@@ -51,14 +51,14 @@
 }
 .sources p {
   font-size: 14px;
-  color: #c8c2d6;
+  color: #585969;
 }
 .sources b {
-  font-weight: 500;
-  color: white;
+  font-weight: 550;
+  color: #282835;
 }
 .sources section button {
-  color: #c9bdff;
+  color: #4937a3;
 }
 .panel fieldset {
   margin: 0;
@@ -118,8 +118,9 @@
 }
 .choices input {
   margin: 0;
-  width: 16px;
-  height: 16px;
+  flex: none;
+  width: 18px;
+  height: 18px;
   accent-color: var(--pd-brand, #624dcc);
 }
 .choices label:has(:checked) {
@@ -266,4 +267,153 @@
 }
 .wizard .line .submit {
   min-width: 130px;
+}
+
+.panel legend {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.choices label:has(:checked) {
+  background: #f4f2ff;
+  border-color: #7665cc;
+}
+.choices label {
+  cursor: pointer;
+  min-height: 46px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .question {
+    animation: questionIn 0.28s ease-out;
+  }
+  .progress span {
+    transition: background-color 0.24s;
+  }
+  .panel li {
+    transition: color 0.2s;
+  }
+}
+@keyframes questionIn {
+  from {
+    opacity: 0.35;
+    translate: 10px 0;
+  }
+}
+
+.interview {
+  display: grid;
+  grid-template-columns: minmax(0, 740px);
+  justify-content: center;
+  gap: 16px;
+  align-items: start;
+  padding-block: clamp(12px, 5vh, 60px);
+}
+.interview:has(.request[open]) {
+  grid-template-columns: minmax(0, 740px) minmax(260px, 340px);
+}
+.request {
+  justify-self: end;
+  max-width: 100%;
+}
+.request summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: #5441ae;
+  font-size: 15px;
+  font-weight: 550;
+  padding: 8px 0;
+}
+.request summary svg:last-child {
+  transition: transform 0.2s;
+}
+.request[open] {
+  grid-area: 1 / 2;
+  justify-self: stretch;
+  background: white;
+  border: 1px solid var(--pd-line);
+  border-radius: 18px;
+  padding: 16px 20px;
+}
+.request[open] summary svg:last-child {
+  transform: rotate(180deg);
+  margin-left: auto;
+}
+.request .sources {
+  padding: 12px 0;
+  background: none;
+  gap: 16px;
+}
+.request .sources h2 {
+  display: none;
+}
+.interview .wizard {
+  padding: clamp(22px, 3.4vw, 48px);
+  gap: 30px;
+  border-radius: 22px;
+}
+.wizard .question {
+  min-height: 225px;
+}
+.wizard .question legend,
+.wizard .question > label {
+  font-size: clamp(23px, 2vw, 32px);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+}
+.wizard .question .choices {
+  grid-template-columns: 1fr;
+}
+.wizard .choices label {
+  border-radius: 12px;
+  font-weight: 500;
+  transition:
+    background-color 0.2s,
+    border-color 0.2s;
+}
+.wizard .choices label:has(:checked) {
+  color: #43319d;
+  background: #f1eeff;
+  border-color: #7966d3;
+}
+.wizard .choices label:focus-within {
+  outline: 2px solid var(--pd-focus);
+  outline-offset: 2px;
+}
+.wizard .line:last-child {
+  padding-top: 20px;
+  border-top: 1px solid var(--pd-line);
+}
+.wizard .line button {
+  border-radius: 12px;
+}
+.wizard .line:last-child button:first-child {
+  background: none;
+  color: #555260;
+  padding-left: 0;
+}
+.wizard .line:last-child .submit {
+  padding: 15px 26px;
+  font-size: 16px;
+}
+@media (max-width: 1080px) {
+  .interview:has(.request[open]) {
+    grid-template-columns: minmax(0, 740px);
+  }
+  .request[open] {
+    grid-area: auto;
+  }
+}
+@media (max-height: 780px) {
+  .interview {
+    padding-top: 0;
+    gap: 8px;
+  }
+  .interview .wizard {
+    gap: 20px;
+    padding: 26px;
+  }
 }

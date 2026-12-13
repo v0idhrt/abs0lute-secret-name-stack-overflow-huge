@@ -28,7 +28,7 @@
   color: var(--crawler-ink);
   background: var(--crawler-subtle);
   border: 1px solid var(--crawler-border);
-  border-radius: var(--pd-radius-lg, 20px);
+  border-radius: var(--pd-control-radius, 12px);
   box-shadow: var(--pd-shadow, 0 8px 30px rgba(33, 21, 56, 0.05));
   font: 500 13px / 1.4 var(--pd-font, "Onest Variable", "Golos Text", sans-serif);
   container-type: inline-size;

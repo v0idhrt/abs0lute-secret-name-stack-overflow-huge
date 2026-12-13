@@ -2,6 +2,7 @@ import {
   type AnchorHTMLAttributes,
   type CSSProperties,
   createContext,
+  type ImgHTMLAttributes,
   type MouseEvent,
   type ReactNode,
   useCallback,
@@ -199,7 +200,10 @@ export function Link({ href, replace, scroll, onClick, target, children, ...rest
   );
 }
 
-type ImageProps = {
+type ImageProps = Omit<
+  ImgHTMLAttributes<HTMLImageElement>,
+  'src' | 'alt' | 'width' | 'height' | 'loading' | 'fetchPriority'
+> & {
   src: string;
   alt: string;
   width?: number;
@@ -220,6 +224,13 @@ type ImageProps = {
   loader?: (args: { src: string; width: number; quality?: number }) => string;
 };
 
+const fillStyle: CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  width: '100%',
+  height: '100%',
+};
+
 export function Image({
   src,
   alt,
@@ -230,17 +241,25 @@ export function Image({
   sizes,
   loading,
   fetchPriority,
+  unoptimized: _unoptimized,
   preload,
   priority,
+  quality: _quality,
+  placeholder: _placeholder,
+  blurDataURL: _blurDataURL,
+  fill,
+  loader: _loader,
+  ...rest
 }: ImageProps) {
   return (
     <img
+      {...rest}
       src={src}
       alt={alt}
-      width={width}
-      height={height}
+      width={fill ? undefined : width}
+      height={fill ? undefined : height}
       className={className}
-      style={style}
+      style={fill ? { ...fillStyle, ...style } : style}
       sizes={sizes}
       loading={loading ?? (preload || priority ? 'eager' : 'lazy')}
       fetchPriority={preload || priority ? 'high' : fetchPriority}

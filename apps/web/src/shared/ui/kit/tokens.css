@@ -77,3 +77,15 @@
     --pd-slow: 0ms;
   }
 }
+
+[data-workspace] {
+  --pd-paper: #f8f9fb;
+  --pd-line: #e4e6ec;
+  --pd-soft: #f2f4f7;
+  --pd-muted: #606778;
+  --pd-lavender: #efecff;
+  --pd-control-radius: 10px;
+  --pd-panel-radius: 16px;
+  --pd-section: 600 19px / 1.3 var(--pd-font);
+  --pd-body: 450 15px / 1.5 var(--pd-font);
+}

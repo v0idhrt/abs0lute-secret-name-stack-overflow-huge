@@ -18,8 +18,10 @@ import {
   workVersion,
 } from '@/entities/session';
 import { ChevronDown } from '@/shared/ui/icons';
+import { Illustration } from '@/shared/ui/illustration';
 import { Button } from '@/shared/ui/kit';
 import { SelectField } from '@/shared/ui/select-field';
+import { Upload } from '@/shared/ui/upload';
 import { MaterialLink, withMaterial } from './material';
 import s from './work.module.css';
 
@@ -64,6 +66,8 @@ function Stage({ team, id, role, remote }: Props) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const ops = remote?.actions ?? workActions(p, role);
+  const risks = ops.filter((op) => ['cancel', 'dispute', 'refund'].includes(op));
+  const primary = ops.filter((op) => !risks.includes(op));
   const request = p.work?.request;
   const records = p.work?.records || [];
   const last = records.at(-1);
@@ -125,13 +129,17 @@ function Stage({ team, id, role, remote }: Props) {
       setBusy(false);
     }
   }
+  const files = records.flatMap((record) => (record.file ? [record.file] : []));
   return (
     <>
       <div className={s.heading}>
-        <h2>Исполнение сделки</h2>
-        <strong role="status">{status}</strong>
+        <h2>
+          {p.status === 'Принят' && <Illustration subject="trophy" />}
+          Исполнение сделки
+        </h2>
+        <small>Куратор · Елена</small>
       </div>
-      <div className={s.stats}>
+      <div className={s.overview}>
         <div>
           <small>{balance}</small>
           <b>{sum}</b>
@@ -147,14 +155,20 @@ function Stage({ team, id, role, remote }: Props) {
           </b>
         </div>
         <div>
-          <small>Куратор</small>
-          <b>Елена</b>
+          <small>Статус</small>
+          <b role="status">{status}</b>
         </div>
       </div>
-      <p>{p.terms.stages || p.terms.scope}</p>
-      <p>
-        <strong>Критерии приёмки</strong> · {p.terms.acceptance}
-      </p>
+      {ops.length > 0 && <h3>Следующий шаг</h3>}
+      {!ops.length && !paid && !request && (
+        <p>
+          {p.status === 'Ожидает резервирования'
+            ? 'Заказчик должен зарезервировать сумму сделки.'
+            : p.status === 'Принят'
+              ? 'Ожидаем подтверждения расчёта заказчиком.'
+              : 'Ожидаем действия участников сделки.'}
+        </p>
+      )}
       {request && (
         <div className={s.note}>
           <strong>
@@ -179,9 +193,9 @@ function Stage({ team, id, role, remote }: Props) {
           {last.file && <MaterialLink file={last.file} download={remote?.download} />}
         </div>
       )}
-      {!action && (
+      {!action && primary.length > 0 && (
         <div className={s.actions}>
-          {ops.map((op, i) => (
+          {primary.map((op, i) => (
             <Button key={op} variant={i === 0 ? undefined : 'outline'} onClick={() => choose(op)}>
               {title(op)}
             </Button>
@@ -214,13 +228,22 @@ function Stage({ team, id, role, remote }: Props) {
               {['materials', 'deliver'].includes(action)
                 ? 'Описание материалов'
                 : 'Причина решения'}
-              <textarea name="note" rows={3} />
+              <textarea
+                name="note"
+                placeholder={
+                  ['materials', 'deliver'].includes(action)
+                    ? 'Что передаёте и как проверить результат?'
+                    : 'Поясните причину и предложите следующий шаг'
+                }
+                rows={3}
+              />
             </label>
           )}
           {['materials', 'deliver', 'revise', 'dispute'].includes(action) && (
+            // biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the Upload input rendered below
             <label>
               Файл до 10 МБ
-              <input type="file" name="file" accept=".pdf,.docx,.xlsx,.png,.jpeg,.jpg,.txt,.zip" />
+              <Upload name="file" accept=".pdf,.docx,.xlsx,.png,.jpeg,.jpg,.txt,.zip" />
             </label>
           )}
           {error && <p role="alert">{error}</p>}
@@ -241,6 +264,16 @@ function Stage({ team, id, role, remote }: Props) {
           </div>
         </form>
       )}
+      <details>
+        <summary>
+          <ChevronDown size={16} />
+          Этапы и критерии приёмки
+        </summary>
+        <p>{p.terms.stages || p.terms.scope}</p>
+        <p>
+          <strong>Критерии приёмки</strong> · {p.terms.acceptance}
+        </p>
+      </details>
       <small>Деморежим · Деньги не переводятся. Файлы хранятся в этом браузере.</small>
       <details>
         <summary>
@@ -264,6 +297,30 @@ function Stage({ team, id, role, remote }: Props) {
           ))}
         </ol>
       </details>
+      {files.length > 0 && (
+        <details>
+          <summary>
+            <ChevronDown size={16} />
+            Документы · {files.length}
+          </summary>
+          <ul>
+            {files.map((file) => (
+              <li key={file.key}>
+                <MaterialLink file={file} download={remote?.download} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {!action && risks.length > 0 && (
+        <div className={s.risks}>
+          {risks.map((op) => (
+            <Button key={op} variant="outline" onClick={() => choose(op)}>
+              {title(op)}
+            </Button>
+          ))}
+        </div>
+      )}
     </>
   );
 }

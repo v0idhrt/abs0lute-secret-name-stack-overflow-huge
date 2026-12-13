@@ -169,7 +169,17 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
               </div>
               <div>
                 <dt>Рабочая почта</dt>
-                <dd>{account?.email || 'Не указана'}</dd>
+                <dd>
+                  {account?.email || (
+                    <button
+                      type="button"
+                      disabled={!!edit || busy}
+                      onClick={() => setEdit('person')}
+                    >
+                      Добавить почту
+                    </button>
+                  )}
+                </dd>
               </div>
             </dl>
             {settings ? (
@@ -270,7 +280,18 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
                     {company.map((f) => (
                       <div key={f.name}>
                         <dt>{f.label}</dt>
-                        <dd>{business[f.name] || 'Не указано'}</dd>
+                        <dd>
+                          {business[f.name] || (
+                            <button
+                              type="button"
+                              disabled={!!edit || busy}
+                              aria-label={'Заполнить · ' + f.label}
+                              onClick={() => setEdit('company')}
+                            >
+                              Заполнить
+                            </button>
+                          )}
+                        </dd>
                       </div>
                     ))}
                   </dl>

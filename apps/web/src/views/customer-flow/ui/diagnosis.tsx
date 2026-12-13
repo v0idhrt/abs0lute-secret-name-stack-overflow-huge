@@ -32,7 +32,8 @@ import {
 import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { useRouter } from '@/shared/routing/next-compat';
 import { Form, field, str, strings } from '@/shared/ui/form';
-import { ArrowRight, Check, LoaderCircle, ScanSearch } from '@/shared/ui/icons';
+import { ArrowRight, Check, ChevronDown, FileText, LoaderCircle } from '@/shared/ui/icons';
+import { Illustration } from '@/shared/ui/illustration';
 import { SelectField } from '@/shared/ui/select-field';
 import { useDraft } from '@/shared/ui/use-draft';
 import {
@@ -364,7 +365,7 @@ export function Analysis() {
     <div className={s.layout}>
       <section className={s.panel}>
         <div className={s.line}>
-          <ScanSearch size={26} />
+          <Illustration subject="layers" size={72} />
           <span>
             Шаг {step + 1} из {stages.length}
           </span>
@@ -534,7 +535,15 @@ export function Brief() {
     </fieldset>
   );
   return (
-    <div className={s.layout}>
+    <div className={s.interview}>
+      <details className={s.request}>
+        <summary>
+          <FileText size={18} />
+          Мой запрос
+          <ChevronDown size={16} />
+        </summary>
+        <Sources />
+      </details>
       <form
         className={s.panel + ' ' + s.wizard}
         noValidate
@@ -658,7 +667,7 @@ export function Brief() {
                 placeholder={
                   priority === 'Выручка'
                     ? 'Например, увеличить средний чек на 10%'
-                    : 'Опишите, что должно измениться'
+                    : 'Например, сократить обработку заявки с 30 до 5 минут'
                 }
               />
               {issue('expected')}
@@ -696,7 +705,6 @@ export function Brief() {
           </button>
         </div>
       </form>
-      <Sources />
     </div>
   );
 }

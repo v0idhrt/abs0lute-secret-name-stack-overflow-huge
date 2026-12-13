@@ -13,7 +13,8 @@ import {
 import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import { Action } from '@/shared/ui/flow';
 import { Form, field, strings } from '@/shared/ui/form';
-import { ArrowRight, Building2, FileText, Pencil, ScanSearch } from '@/shared/ui/icons';
+import { ArrowRight, Building2, ChevronDown, Pencil, ScanSearch } from '@/shared/ui/icons';
+import { Illustration } from '@/shared/ui/illustration';
 import { industries } from '../model/diagnosis';
 import {
   approved,
@@ -29,6 +30,7 @@ import {
   text,
 } from '../model/specification';
 import { Deadline, Terms } from './conditions';
+import { DocumentReveal } from './document-reveal';
 import s from './review.module.css';
 import { SolutionChat } from './solution-chat';
 
@@ -217,7 +219,7 @@ export function Review() {
           ) : (
             <button
               type="button"
-              className={s.primary}
+              className={s.discuss}
               disabled={!!edit || busy || (real && !sessionId)}
               onClick={() => setEdit('chat')}
             >
@@ -227,50 +229,55 @@ export function Review() {
           )}
         </section>
       </div>
-      <section className={s.summary}>
-        <div>
-          <small>{real ? 'Оценка проекта' : 'Оценка проекта · демо'}</small>
-          <strong>
-            {range.price} · {range.time}
-          </strong>
-        </div>
-        <div>
-          <small>Желаемый срок</small>
-          <strong>
-            {c.weeksMax
-              ? (c.weeksMin ? c.weeksMin + '–' : 'До ') + c.weeksMax + ' нед.'
-              : 'Пока не определён'}
-          </strong>
-        </div>
-        <button
-          type="button"
-          disabled={!!edit || busy || (real && !sessionId)}
-          onClick={() => setEdit('deadline')}
-        >
-          {c.weeksMax ? 'Изменить срок' : 'Указать срок'}
-        </button>
-      </section>
-      {edit === 'deadline' && (
-        <section className={s.panel}>
-          <Deadline
-            c={c}
-            busy={savingDeadline}
-            save={async (values) => {
-              if (!real) return revise(values);
-              try {
-                await saveDeadline(values);
-                revised();
-              } catch (issue) {
-                notify(customerErrorMessage(issue));
-              }
-            }}
-            cancel={() => setEdit(null)}
-          />
-        </section>
-      )}
       {message && <p role="status">{message}</p>}
-      <div className={s.confirmBar}>
-        {!edit && <Action to="client-brief">Вернуться к вопросам</Action>}
+      <div className={s.confirmBar} data-edit={edit || undefined}>
+        {edit === 'deadline' && (
+          <div className={s.deadline}>
+            <Deadline
+              c={c}
+              busy={savingDeadline}
+              save={async (values) => {
+                if (!real) return revise(values);
+                try {
+                  await saveDeadline(values);
+                  revised();
+                } catch (issue) {
+                  notify(customerErrorMessage(issue));
+                }
+              }}
+              cancel={() => setEdit(null)}
+            />
+          </div>
+        )}
+        <div className={s.estimateLine}>
+          <div>
+            <small>{real ? 'Оценка проекта' : 'Оценка проекта · демо'}</small>
+            <strong>{range.price}</strong>
+          </div>
+          <div>
+            <small>Срок разработки</small>
+            <strong>{range.time}</strong>
+          </div>
+          <div>
+            <small>Желаемый срок</small>
+            <button
+              type="button"
+              className={s.changeDate}
+              aria-label={c.weeksMax ? 'Изменить срок' : undefined}
+              disabled={!!edit || busy || (real && !sessionId)}
+              onClick={() => setEdit('deadline')}
+            >
+              {c.weeksMax ? (
+                <>
+                  {c.weeksMin ? c.weeksMin + '–' : 'До '}
+                  {c.weeksMax} нед. <Pencil />
+                </>
+              ) : (
+                'Указать срок'
+              )}
+            </button>
+          </div>
+        </div>
         {(edit || !ready) && (
           <span id="confirm-hint" role="status">
             {edit === 'chat'
@@ -280,34 +287,37 @@ export function Review() {
                 : 'Для каждой задачи укажите проблему и желаемый результат.'}
           </span>
         )}
-        <button
-          type="button"
-          className={s.primary}
-          disabled={!ready || !!edit || busy}
-          aria-describedby={edit || !ready ? 'confirm-hint' : undefined}
-          onClick={async () => {
-            if (real) {
-              try {
-                if (!c.confirmed) await generate();
-                navigate('client-spec');
-              } catch (issue) {
-                notify(customerErrorMessage(issue));
+        <div className={s.confirmActions}>
+          {!edit && <Action to="client-brief">Назад</Action>}
+          <button
+            type="button"
+            className={s.primary}
+            disabled={!ready || !!edit || busy}
+            aria-describedby={edit || !ready ? 'confirm-hint' : undefined}
+            onClick={async () => {
+              if (real) {
+                try {
+                  if (!c.confirmed) await generate();
+                  navigate('client-spec');
+                } catch (issue) {
+                  notify(customerErrorMessage(issue));
+                }
+                return;
               }
-              return;
-            }
-            if (!c.confirmed)
-              save({
-                ...documentFields(c),
-                confirmed: 'yes',
-                version: String(Number(c.version || 0) + 1),
-                approval: '',
-              });
-            navigate('client-spec');
-          }}
-        >
-          {c.confirmed ? 'Открыть ТЗ' : 'Подтвердить и сформировать ТЗ'}
-          <ArrowRight />
-        </button>
+              if (!c.confirmed)
+                save({
+                  ...documentFields(c),
+                  confirmed: 'yes',
+                  version: String(Number(c.version || 0) + 1),
+                  approval: '',
+                });
+              navigate('client-spec');
+            }}
+          >
+            {c.confirmed ? 'Открыть ТЗ' : 'Подтвердить и сформировать ТЗ'}
+            <ArrowRight />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -323,22 +333,43 @@ export function Specification() {
       </section>
     );
   const locked = approved(c);
+  const contents = (
+    <nav aria-label="Разделы ТЗ">
+      {Object.entries(sections).map(([key, title], i) => (
+        <a key={key} href={'#spec-' + key}>
+          <span>0{i + 1}</span>
+          {title}
+        </a>
+      ))}
+    </nav>
+  );
   return (
     <div className={s.root}>
       <div className={s.document}>
-        <article className={s.panel}>
+        <div className={s.contents}>
+          <strong>Оглавление</strong>
+          {contents}
+          <details>
+            <summary>
+              <ChevronDown size={16} />
+              Оглавление
+            </summary>
+            {contents}
+          </details>
+        </div>
+        <DocumentReveal>
           <h2>
-            <FileText />
+            <Illustration subject="document" size={48} />
             Версия {c.version}
           </h2>
           {Object.entries(sections).map(([key, title]) => (
-            <section key={key}>
+            <section key={key} id={'spec-' + key} tabIndex={-1}>
               <h3>{title}</h3>
               <p>{specificationSection(c, key)}</p>
             </section>
           ))}
           <Action to="client-review">Вернуться к диагностике</Action>
-        </article>
+        </DocumentReveal>
         <aside className={s.panel}>
           <h2>Условия проекта</h2>
           <p className={s.estimate}>

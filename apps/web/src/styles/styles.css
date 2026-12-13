@@ -11,6 +11,18 @@
 }
 * {
   box-sizing: border-box;
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+input[type="number"] {
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 body {
   margin: 0;
@@ -126,7 +138,6 @@ progress::-moz-progress-bar {
   overflow: auto;
   flex: 1;
   padding: 19px 12px;
-  scrollbar-color: #45424d transparent;
 }
 .filter-label {
   color: #aaa6b4;
@@ -512,7 +523,6 @@ kbd {
   color: var(--ink);
   background: #fbf9fd;
   overflow: auto;
-  scrollbar-color: #c4b8db #f6f2fa;
   scroll-behavior: smooth;
   position: relative;
 }
@@ -1506,7 +1516,6 @@ input::placeholder {
   gap: 6px;
   max-height: 215px;
   overflow: auto;
-  scrollbar-color: #c4b8db #f6f2fa;
 }
 .chat-log .chat-message {
   display: grid;

@@ -21,7 +21,8 @@ import {
 import { useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import type { ContractorStep } from '@/shared/routing/routes';
 import { Form, field, str, strings } from '@/shared/ui/form';
-import { ArrowUpRight } from '@/shared/ui/icons';
+import { ArrowUpRight, ChevronDown } from '@/shared/ui/icons';
+import { Illustration } from '@/shared/ui/illustration';
 import { Button } from '@/shared/ui/kit';
 import { statuses } from '../model/verification';
 import { Action, Card, Frame } from './cabinet';
@@ -107,6 +108,7 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
         'Профессиональный профиль',
         <>
           <Card title={statuses[account.verification]}>
+            {!account.company && <Illustration subject="identity" size={88} />}
             <p>
               Формат команды видят заказчики. Юридический статус и реквизиты указываются отдельно в
               настройках.
@@ -304,114 +306,125 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
       return frame(
         publicMode ? 'Публичный профиль' : 'Профиль и портфолио',
         <>
-          <Card title={account.company || account.name}>
-            <Logo value={account.profile.logo} />
-            <p>
-              {[
-                account.profile.format,
-                account.profile.workMode,
-                account.profile.teamSize && 'Человек в команде — ' + account.profile.teamSize,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-            <p>{statuses[account.verification]}</p>
-            <p>{account.profile.about}</p>
-            {(!publicMode || account.profile.hideRegion !== 'yes') && (
-              <p>{account.profile.region}</p>
-            )}
-            {catalogs.map(
-              ({ name, label }) =>
-                Array.isArray(account.profile[name]) && (
-                  <p key={name}>
-                    <strong>{label} </strong>
-                    {account.profile[name].join(', ')}
-                  </p>
-                ),
-            )}
-            {account.profile.minBudget && (
-              <p>Проекты от {Number(account.profile.minBudget).toLocaleString('ru-RU')} ₽</p>
-            )}
-            {account.profile.achievements && (
-              <p className="preserve-lines">
-                <strong>Достижения </strong>
-                {account.profile.achievements}
+          <div className={styles.identity}>
+            <Card title={account.company || account.name}>
+              <Logo value={account.profile.logo} />
+              <p>
+                {[
+                  account.profile.format,
+                  account.profile.workMode,
+                  account.profile.teamSize && 'Человек в команде — ' + account.profile.teamSize,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </p>
-            )}
-            <div className={ui.actions}>
-              {Object.entries({
-                website: 'Сайт',
-                professionalLink: 'Профессиональный профиль',
-                portfolioLink: 'Портфолио команды',
-              }).map(([key, label]) => {
-                const url = account.profile[key];
-                return (
-                  typeof url === 'string' &&
-                  /^https?:\/\//i.test(url) && (
-                    <a key={key} href={url} target="_blank" rel="noopener noreferrer">
-                      {label} <ArrowUpRight size={18} />
-                    </a>
-                  )
-                );
-              })}
-            </div>
-            <div className={ui.actions}>
-              {publicMode ? (
-                <Action to="provider-portfolio">К портфолио</Action>
-              ) : (
-                <>
-                  <Action to="provider-profile">Редактировать профиль</Action>
-                  <Action to="provider-public">Публичный профиль</Action>
-                  <Button
-                    onClick={() => {
-                      update((draft) => {
-                        delete draft.editCase;
-                      });
-                      go('case');
-                    }}
-                  >
-                    Добавить кейс
-                  </Button>
-                </>
+              <p>{statuses[account.verification]}</p>
+              <p>{account.profile.about}</p>
+              {(!publicMode || account.profile.hideRegion !== 'yes') && (
+                <p>{account.profile.region}</p>
               )}
-            </div>
-          </Card>
-          <Card title="Репутация">
-            <p>
-              Подтверждённые коммерческие кейсы:{' '}
-              {
-                account.cases.filter(
-                  (item) =>
-                    (publicMode ? visibleCase(item) : item.status === 'Подтверждён') &&
-                    item.fields.type === 'Коммерческий',
-                ).length
-              }
-            </p>
-            <p>
-              Принято безопасных сделок: {projects.length}. С проверенными метриками:{' '}
-              {verified.length}.
-            </p>
-            <strong>{stats.level}</strong>
-            <p>
-              Просрочки · {stats.late} · Споры · {stats.disputes} · Возвраты · {stats.refunds}
-            </p>
-            <small>
-              {publicMode ? 'Только опубликованные кейсы.' : 'Учтены завершённые сделки.'} Уровень в
-              демо учитывает сроки, приёмку, расчёт и проверку. Продвижение на него не влияет.
-            </small>
-            {!publicMode && !!stats.history.length && (
-              <details>
-                <summary>История уровня</summary>
-                {stats.history.map((row, i) => (
-                  <p key={row.at + row.title}>
-                    {row.at && new Date(row.at).toLocaleDateString('ru-RU')} · {row.title} ·{' '}
-                    {row.status} · {row.timing} · {row.disputed ? 'Был спор' : 'Без споров'} ·{' '}
-                    {row.level}
-                  </p>
-                ))}
+              <details className={styles.expertise}>
+                <summary>
+                  <ChevronDown size={16} />
+                  Специализация и технологии
+                </summary>
+                {catalogs.map(
+                  ({ name, label }) =>
+                    Array.isArray(account.profile[name]) && (
+                      <p key={name}>
+                        <strong>{label} </strong>
+                        {account.profile[name].join(', ')}
+                      </p>
+                    ),
+                )}
               </details>
-            )}
-          </Card>
+              {account.profile.minBudget && (
+                <p>Проекты от {Number(account.profile.minBudget).toLocaleString('ru-RU')} ₽</p>
+              )}
+              {account.profile.achievements && (
+                <p className="preserve-lines">
+                  <strong>Достижения </strong>
+                  {account.profile.achievements}
+                </p>
+              )}
+              <div className={ui.actions}>
+                {Object.entries({
+                  website: 'Сайт',
+                  professionalLink: 'Профессиональный профиль',
+                  portfolioLink: 'Портфолио команды',
+                }).map(([key, label]) => {
+                  const url = account.profile[key];
+                  return (
+                    typeof url === 'string' &&
+                    /^https?:\/\//i.test(url) && (
+                      <a key={key} href={url} target="_blank" rel="noopener noreferrer">
+                        {label} <ArrowUpRight size={18} />
+                      </a>
+                    )
+                  );
+                })}
+              </div>
+              <div className={ui.actions}>
+                {publicMode ? (
+                  <Action to="provider-portfolio">К портфолио</Action>
+                ) : (
+                  <>
+                    <Action to="provider-profile">Редактировать профиль</Action>
+                    <Action to="provider-public">Публичный профиль</Action>
+                    <Button
+                      onClick={() => {
+                        update((draft) => {
+                          delete draft.editCase;
+                        });
+                        go('case');
+                      }}
+                    >
+                      Добавить кейс
+                    </Button>
+                  </>
+                )}
+              </div>
+            </Card>
+            <Card title="Репутация">
+              <p>
+                Подтверждённые коммерческие кейсы:{' '}
+                {
+                  account.cases.filter(
+                    (item) =>
+                      (publicMode ? visibleCase(item) : item.status === 'Подтверждён') &&
+                      item.fields.type === 'Коммерческий',
+                  ).length
+                }
+              </p>
+              <p>
+                Принято безопасных сделок: {projects.length}. С проверенными метриками:{' '}
+                {verified.length}.
+              </p>
+              <strong>{stats.level}</strong>
+              <p>
+                Просрочки · {stats.late} · Споры · {stats.disputes} · Возвраты · {stats.refunds}
+              </p>
+              <small>
+                {publicMode ? 'Только опубликованные кейсы.' : 'Учтены завершённые сделки.'} Уровень
+                в демо учитывает сроки, приёмку, расчёт и проверку. Продвижение на него не влияет.
+              </small>
+              {!publicMode && !!stats.history.length && (
+                <details>
+                  <summary>
+                    <ChevronDown size={16} />
+                    История уровня
+                  </summary>
+                  {stats.history.map((row) => (
+                    <p key={row.at + row.title}>
+                      {row.at && new Date(row.at).toLocaleDateString('ru-RU')} · {row.title} ·{' '}
+                      {row.status} · {row.timing} · {row.disputed ? 'Был спор' : 'Без споров'} ·{' '}
+                      {row.level}
+                    </p>
+                  ))}
+                </details>
+              )}
+            </Card>
+          </div>
           <CaseList account={account} publicMode={publicMode} />
           {verified.length > 0 ? (
             <h2>Безопасные сделки</h2>

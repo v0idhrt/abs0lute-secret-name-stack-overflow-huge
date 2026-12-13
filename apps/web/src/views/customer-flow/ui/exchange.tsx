@@ -11,6 +11,7 @@ import {
 } from '@/entities/session';
 import { Action } from '@/shared/ui/flow';
 import { Bookmark, Check, X } from '@/shared/ui/icons';
+import { EmptyState } from '@/shared/ui/illustration';
 import { offers, winner } from '../model/market';
 import { type Candidate, list, send, sendCustomerInvitations } from '../model/project';
 import { approved, text } from '../model/specification';
@@ -137,7 +138,7 @@ export function Exchange({
           Сопроводительное письмо
           <textarea
             maxLength={2000}
-            placeholder="Необязательно"
+            placeholder="Например, предложите удобное время для обсуждения проекта"
             value={text(c, 'letter')}
             onChange={(event) =>
               update((d) => {
@@ -272,10 +273,10 @@ export function Exchange({
           {sent.length ? (
             delivery
           ) : (
-            <section className={s.panel}>
-              <h2>Приглашений пока нет</h2>
+            <EmptyState subject="envelope" title="Приглашений пока нет">
+              <p>Выберите команды из каталога и отправьте им техническое задание.</p>
               <a href="#catalog">Выбрать подрядчиков</a>
-            </section>
+            </EmptyState>
           )}
         </div>
       )}

@@ -243,70 +243,6 @@
 .faq {
   padding-top: 100px;
 }
-.route {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 44px 0 0;
-  padding: 0;
-  list-style: none;
-  text-align: center;
-}
-.route li {
-  position: relative;
-  isolation: isolate;
-}
-.marker {
-  display: grid;
-  place-items: center;
-  width: 82px;
-  height: 82px;
-  background: var(--purple);
-  color: white;
-  border-radius: 50%;
-  margin: 0 auto 24px;
-  box-shadow:
-    0 0 0 7px var(--paper),
-    0 0 0 8px #d9d2f7;
-}
-.marker svg {
-  width: 34px;
-  height: 34px;
-  stroke-width: 1.6;
-}
-.route li:last-child .marker {
-  background: #101011;
-}
-.route li:nth-child(2) {
-  padding-top: 52px;
-}
-.route .road {
-  position: absolute;
-  top: 21px;
-  left: 50%;
-  width: 100%;
-  height: 92px;
-  z-index: -1;
-  fill: none;
-  stroke: #d5cdfa;
-  stroke-width: 22;
-}
-.route li:nth-child(2) .road {
-  transform: scaleY(-1);
-}
-.road path {
-  vector-effect: non-scaling-stroke;
-}
-.road path:last-child {
-  stroke: white;
-  stroke-width: 2;
-  stroke-dasharray: 9 8;
-}
-.route p {
-  width: 86%;
-  max-width: 350px;
-  margin: auto;
-  color: #57555e;
-}
 .page h3 {
   font-size: 24px;
   letter-spacing: -0.04em;
@@ -429,49 +365,6 @@
   .sample img {
     width: 55%;
     bottom: -26%;
-  }
-  .route {
-    display: block;
-    margin-top: 32px;
-    text-align: left;
-  }
-  .route li,
-  .route li:nth-child(2) {
-    display: grid;
-    grid-template-columns: 60px 1fr;
-    gap: 22px;
-    padding: 0 0 36px;
-  }
-  .route li:last-child {
-    padding-bottom: 0;
-  }
-  .route .road {
-    display: none;
-  }
-  .route li:not(:last-child)::before {
-    content: "";
-    position: absolute;
-    left: 23px;
-    top: 30px;
-    bottom: -30px;
-    width: 14px;
-    background:
-      repeating-linear-gradient(white 0 7px, transparent 7px 14px) center / 2px 100% no-repeat
-      #d5cdfa;
-    z-index: -1;
-  }
-  .marker {
-    width: 60px;
-    height: 60px;
-    margin: 0;
-  }
-  .marker svg {
-    width: 26px;
-    height: 26px;
-  }
-  .route p {
-    width: auto;
-    max-width: none;
   }
 }
 @container (max-width: 560px) {
@@ -625,5 +518,17 @@
 @media (prefers-reduced-motion: reduce) {
   .page * {
     transition: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero h1 {
+    animation: intro 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+@keyframes intro {
+  from {
+    opacity: 0.55;
+    translate: 0 9px;
   }
 }

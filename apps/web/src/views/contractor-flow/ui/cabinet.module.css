@@ -17,7 +17,7 @@
   gap: 16px;
   padding: clamp(18px, 2.4cqw, 32px);
   border: 1px solid var(--pd-line);
-  border-radius: 26px;
+  border-radius: var(--pd-panel-radius);
   background: var(--pd-surface);
   grid-template-columns: minmax(0, 1fr);
 }
@@ -26,7 +26,7 @@
   padding: 12px 19px;
   min-height: 44px;
   border: none;
-  border-radius: var(--pd-pill);
+  border-radius: var(--pd-control-radius);
   justify-self: start;
   background: var(--pd-soft);
   color: var(--pd-ink);
@@ -113,7 +113,7 @@
   min-height: 46px;
   padding: 10px 18px;
   font: var(--pd-body);
-  border-radius: var(--pd-pill);
+  border-radius: var(--pd-control-radius);
   transition:
     background var(--pd-normal),
     color var(--pd-normal);
@@ -132,14 +132,14 @@
 }
 .cabinet .panel {
   gap: 16px;
-  border-radius: 26px;
+  border-radius: var(--pd-panel-radius);
   padding: clamp(20px, 2.2cqw, 32px);
 }
 .panel :is(h2, h3, p) {
   margin: 0;
 }
 .panel h2 {
-  font: var(--pd-title);
+  font: var(--pd-section);
   letter-spacing: -0.04em;
 }
 .panel h3 {
@@ -275,9 +275,9 @@
   )
   .stack
   > .panel:first-child {
-  background: var(--pd-hero);
-  color: var(--pd-paper);
-  border: none;
+  background: white;
+  color: var(--pd-ink);
+  border: 1px solid var(--pd-line);
 }
 @container (max-width: 720px) {
   .columns {
@@ -297,7 +297,7 @@
   align-items: center;
 }
 .conditions strong {
-  font: var(--pd-title);
+  font: var(--pd-section);
   letter-spacing: -0.04em;
 }
 .conditions span {
@@ -350,8 +350,6 @@
       min-height: 0;
       overflow-y: auto;
       overscroll-behavior-y: contain;
-      scrollbar-width: thin;
-      scrollbar-color: var(--pd-line) transparent;
       scroll-padding-block: 16px;
     }
     .market > .results {
@@ -447,7 +445,7 @@
 .legalIntro h2,
 .receipt h2 {
   margin: 0;
-  font: var(--pd-title);
+  font: var(--pd-section);
   letter-spacing: -0.04em;
 }
 .legalIntro p,
@@ -461,7 +459,7 @@
   gap: 24px;
   padding: clamp(22px, 4cqw, 42px);
   border: 1px solid var(--pd-line);
-  border-radius: 26px;
+  border-radius: var(--pd-panel-radius);
   background: var(--pd-surface);
 }
 .receipt h2 {
@@ -525,4 +523,115 @@
 }
 .tags .bookmark[aria-pressed="true"] svg {
   fill: currentColor;
+}
+
+.cabinet[data-screen="provider-case"] form {
+  max-width: 880px;
+  margin-inline: auto;
+  width: 100%;
+}
+.cabinet[data-screen="provider-case"] form textarea {
+  min-height: 84px;
+}
+.cabinet .panel {
+  border: 1px solid var(--pd-line);
+  background: white;
+}
+.cabinet .panel h2 {
+  font: var(--pd-section);
+}
+.cabinet .panel :is(p, small) {
+  line-height: 1.55;
+}
+
+.cabinet[data-screen="provider-settings"] .panel {
+  padding: 22px;
+}
+.cabinet[data-screen="provider-favorites"] .panel {
+  border-radius: 14px;
+  padding: 20px;
+}
+
+/* Projects share a single list, with aligned commercial terms. */
+.cabinet[data-screen="provider-projects"] .stack:has(.projectRow) {
+  gap: 0;
+  background: white;
+  border: 1px solid var(--pd-line);
+  border-radius: var(--pd-panel-radius);
+  overflow: hidden;
+}
+.stack .projectRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(175px, 24%) minmax(125px, 16%) 20px;
+  align-items: center;
+  gap: 22px;
+  width: 100%;
+  padding: 22px 24px;
+  text-align: left;
+  background: white;
+  color: var(--pd-ink);
+  border: 0;
+  font: var(--pd-body);
+  cursor: pointer;
+}
+.projectRow + .projectRow {
+  border-top: 1px solid var(--pd-line);
+}
+.stack .projectRow:hover {
+  background: #faf9ff;
+}
+.stack .projectRow:focus-visible {
+  outline: 2px solid var(--pd-focus);
+  outline-offset: -3px;
+}
+.projectName,
+.projectTerms {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.projectName strong,
+.projectTerms strong {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.projectName span,
+.projectTerms span,
+.projectRow svg {
+  color: var(--pd-muted);
+  font-size: 14px;
+}
+.projectName span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.projectTerms {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.projectStatus {
+  font-size: 14px;
+  color: #484b59;
+}
+.projectStatus[data-action="true"],
+.projectRow:hover svg {
+  color: var(--pd-brand);
+}
+@container (max-width: 760px) {
+  .stack .projectRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 16px;
+  }
+  .projectTerms {
+    grid-area: 1 / 2;
+  }
+  .projectStatus {
+    grid-column: 1 / -1;
+  }
+  .projectRow svg {
+    display: none;
+  }
 }

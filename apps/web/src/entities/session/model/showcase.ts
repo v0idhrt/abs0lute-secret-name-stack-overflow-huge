@@ -453,7 +453,16 @@ export function showcase(base: DemoState): DemoState {
 
 export function addDemoContacts(state: DemoState) {
   const team = state.accounts[showcaseProvider];
-  if (!team || !state.showcaseProjects || state.demoContacts) return;
+  if (!team || !state.showcaseProjects) return;
+  const covers: Record<string, string> = {
+    'north-0': 'contour',
+    'north-3': 'metric',
+    'north-4': 'studio',
+  };
+  for (const item of team.cases) {
+    if (!item.photos && !item.history?.length && covers[item.id]) item.photos = [covers[item.id]];
+  }
+  if (state.demoContacts) return;
   state.demoContacts = true;
   team.favorites ??= ['demo-crm', 'demo-bi', 'demo-portal'];
   const peers = ['ООО «Форма»', 'Бюро «Линия»', 'Группа «Вектор»'];

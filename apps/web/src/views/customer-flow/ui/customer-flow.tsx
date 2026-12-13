@@ -25,6 +25,8 @@ export function CustomerFlow({ screen }: { screen: string }) {
       return frame('Профиль заказчика', <CustomerAccount key={state.phone.client} />);
     case 'client-settings':
       return frame('Настройки', <CustomerAccount settings key={state.phone.client} />);
+    case 'client-projects':
+      return frame('Мои проекты', null);
     case 'client-chat':
       return frame('Сообщения', null);
     case 'client-favorites':
@@ -40,11 +42,7 @@ export function CustomerFlow({ screen }: { screen: string }) {
     case 'client-done':
       return frame('Заявка отправлена', <Analysis />);
     case 'client-brief':
-      return frame(
-        'Вопросы о бизнесе',
-        <Brief key={value('draftId')} />,
-        'Ответы помогут уточнить задачу и подобрать решение.',
-      );
+      return frame('Вопросы о бизнесе', <Brief key={value('draftId')} />);
     case 'client-review':
       return frame(
         'Профиль бизнеса и решения',

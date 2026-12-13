@@ -151,6 +151,15 @@ export const screens = {
     ],
     links: [['Главная заказчика', 'client-dashboard']],
   },
+  'client-projects': {
+    name: 'Мои проекты · заказчик',
+    short: 'Мои проекты',
+    role: 'client',
+    path: 'заказчик/projects',
+    description: 'Поиск проектов, фильтр по статусу и переход в проект',
+    elements: ['Название', 'Статус', 'Бюджет'],
+    links: [['Открыть проект', 'client-dashboard']],
+  },
   'client-chat': {
     name: 'Сообщения · заказчик',
     short: 'Сообщения',
@@ -473,6 +482,7 @@ export const groups = [
       'client-exchange',
       'client-notifications',
       'client-favorites',
+      'client-projects',
       'client-chat',
       'client-profile',
       'client-settings',

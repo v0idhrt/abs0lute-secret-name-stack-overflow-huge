@@ -52,6 +52,7 @@ import {
 import type { WorkState } from './work';
 
 export type PortfolioCase = {
+  photos?: string[];
   id: string;
   fields: Record<string, string>;
   status: string;

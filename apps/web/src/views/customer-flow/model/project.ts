@@ -15,17 +15,47 @@ import { approved, type Customer, snapshot, text } from './specification';
 
 export const list = (c: Customer, key: string) => (Array.isArray(c[key]) ? c[key] : []);
 
+const EXAMPLE_COVERS = ['contour', 'metric', 'studio'] as const;
+const DIRECT_IMAGE_URL_RE = /^https?:\/\/.+\.(webp|png|jpe?g)(\?.*)?$/i;
+
+function extractCasePhotos(mediaLinks?: string[]): string[] | undefined {
+  if (!mediaLinks?.length) return undefined;
+  const photos = mediaLinks.flatMap((link) => {
+    if (link.startsWith('photo:')) return [link.slice(6)];
+    if (
+      (EXAMPLE_COVERS as readonly string[]).includes(link) ||
+      link.startsWith('data:image/') ||
+      link.startsWith('/') ||
+      DIRECT_IMAGE_URL_RE.test(link)
+    ) {
+      return [link];
+    }
+    return [];
+  });
+  return photos.length ? photos : undefined;
+}
+
+export type CandidateEntry = {
+  title: string;
+  summary: string;
+  photos?: string[];
+  outcome: string;
+  demo: boolean;
+};
+
 function profile(account: NonNullable<ReturnType<typeof publicProfile>>, c: Customer) {
   const sample = examples[account.identity];
   const query = [c.problem, c.goal, c.scope, c.notes, c.areas].join(' ').toLowerCase();
-  const entries = account.cases.map(({ title, summary }) => ({
+  const entries: CandidateEntry[] = account.cases.map(({ title, summary, photos }) => ({
     title,
     summary,
+    photos,
     outcome: '',
     demo: false,
   }));
   if (sample)
     entries.push({
+      photos: [account.identity],
       title: sample.title,
       summary: sample.summary,
       outcome: sample.outcome,
@@ -43,11 +73,10 @@ function profile(account: NonNullable<ReturnType<typeof publicProfile>>, c: Cust
   const featured = related || entries[0];
   const reasons: string[] = [];
   if (matches.length)
-    reasons.push(
-      'Для вашей задачи у команды есть компетенции в области ' + matches.join(', ') + '.',
-    );
-  if (featured && (hits || related))
-    reasons.push('Похожая задача в кейсе «' + featured.title + '».');
+    reasons.push('Под задачу подходят навыки команды — ' + matches.join(', ') + '.');
+  if (!matches.length && hits && sample) reasons.push(sample.summary);
+  else if (!matches.length && related)
+    reasons.push('У команды есть опыт по вашей задаче — «' + related.title + '».');
   if (!reasons.length)
     reasons.push(
       skills.length
@@ -91,12 +120,13 @@ export function backendCandidate(
   contractor: ContractorSummary,
   cases?: PublicPortfolioCaseDetail[],
 ): Candidate {
-  const entries = cases
+  const entries: CandidateEntry[] = cases
     ? cases
         .filter((entry) => entry.verificationStatus === 'verified')
         .map((entry) => ({
           title: entry.title,
           summary: entry.solutionDelivered,
+          photos: extractCasePhotos(entry.mediaLinks),
           outcome: entry.verifiedResults
             .map(
               (metric) =>
@@ -121,6 +151,9 @@ export function backendCandidate(
         .map((entry) => ({
           title: entry.title,
           summary: entry.solutionDelivered,
+          photos: extractCasePhotos(
+            'mediaLinks' in entry && Array.isArray(entry.mediaLinks) ? entry.mediaLinks : undefined,
+          ),
           outcome: entry.verifiedResultKpi,
           demo: !!contractor.isDemoSyntheticData,
         }));

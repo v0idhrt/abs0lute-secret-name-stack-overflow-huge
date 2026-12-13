@@ -6,31 +6,20 @@ import { useGetOrdersQuery } from '@/entities/order/client';
 import { useDemo, useHasContractorSessionTokens } from '@/entities/session';
 import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Image, Link } from '@/shared/routing/next-compat';
-import {
-  ArrowDownRight,
-  ArrowUp,
-  ArrowUpRight,
-  Check,
-  FileText,
-  Plus,
-  ScanSearch,
-  Users,
-} from '@/shared/ui/icons';
+import { ArrowDownRight, ArrowUp, ArrowUpRight, Check, Plus } from '@/shared/ui/icons';
+import { ProcessSteps } from '@/shared/ui/process-steps';
 import s from './home.module.css';
 
 const steps = [
   [
-    Users,
     'Заполните профиль',
     'Укажите специализацию, технологии и минимальный бюджет. Добавьте примеры работ.',
   ],
   [
-    FileText,
     'Пройдите проверку',
     'Заполните юридическую анкету в настройках. После проверки можно откликаться на заказы.',
   ],
   [
-    ScanSearch,
     'Выберите проект',
     'Изучите задачу, уточните детали в переписке и согласуйте с заказчиком условия работы.',
   ],
@@ -211,30 +200,7 @@ export function ContractorHome() {
         <OpenOrders />
         <section id="how" className={s.details}>
           <h2>Как работает ПоДелу</h2>
-          <ol className={s.route}>
-            {steps.map(([Icon, title, text], index) => (
-              <li key={title}>
-                {index < steps.length - 1 && (
-                  <svg
-                    className={s.road}
-                    viewBox="0 0 400 92"
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
-                  >
-                    <path d="M0 20 H110 C200 20 200 72 290 72 H400" />
-                    <path d="M0 20 H110 C200 20 200 72 290 72 H400" />
-                  </svg>
-                )}
-                <span className={s.marker}>
-                  <Icon aria-hidden="true" />
-                </span>
-                <div>
-                  <h3>{title}</h3>
-                  <p>{text}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
+          <ProcessSteps steps={steps} />
         </section>
         <section id="faq" className={s.faq}>
           <h2>Частые вопросы</h2>

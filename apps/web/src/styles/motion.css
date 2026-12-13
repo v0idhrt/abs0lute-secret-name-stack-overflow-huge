@@ -1,0 +1,89 @@
+@media (prefers-reduced-motion: no-preference) {
+  .product :where(button, a, input, select, textarea) {
+    transition:
+      background-color 0.16s,
+      color 0.16s,
+      border-color 0.16s,
+      box-shadow 0.16s,
+      scale 0.12s;
+  }
+  .product button:enabled:active {
+    scale: 0.975;
+  }
+  .product button:enabled:hover {
+    filter: brightness(0.965);
+  }
+  .product :where(input[type="checkbox"], input[type="radio"]) {
+    transition:
+      background-color 0.16s,
+      border-color 0.16s;
+  }
+  .product :where([aria-pressed="true"] svg, input:checked + span svg) {
+    animation: pd-pop 0.25s ease-out;
+  }
+  .product details[open] > :not(summary),
+  .product dialog[open] {
+    animation: pd-enter 0.22s ease-out;
+  }
+  .product [role="log"] > :last-child,
+  .product [role="status"] {
+    animation: pd-enter 0.21s ease-out;
+  }
+  .product [data-unread] {
+    transition: background-color 0.22s;
+  }
+  .product [data-unread="false"] {
+    animation: pd-read 0.42s ease-out;
+  }
+  .product [role="meter"] circle + circle {
+    animation: pd-score 0.7s ease-out;
+  }
+  .product [data-selected="true"] {
+    transition:
+      border-color 0.18s,
+      box-shadow 0.18s;
+  }
+  .product [aria-current="page"] {
+    transition:
+      background-color 0.18s,
+      color 0.18s,
+      border-color 0.18s;
+  }
+  .product [data-workspace] [role="switch"]::before {
+    transition: transform 0.18s;
+  }
+}
+@keyframes pd-enter {
+  from {
+    opacity: 0.4;
+    translate: 0 6px;
+  }
+}
+@keyframes pd-read {
+  from {
+    background-color: #f2f0fc;
+  }
+}
+@keyframes pd-pop {
+  from {
+    scale: 0.78;
+  }
+  65% {
+    scale: 1.09;
+  }
+}
+@keyframes pd-score {
+  from {
+    stroke-dasharray: 0 100;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .product *,
+  .product *::before,
+  .product *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -48,10 +48,12 @@
   background: white;
   padding: 10px;
 }
-.chat form:focus-within {
-  border-color: #624dcc;
+.chat form:has(textarea:focus) {
+  border-color: var(--pd-focus);
+  box-shadow: 0 0 0 1px var(--pd-focus);
 }
-.chat form textarea {
+.chat form textarea[aria-label],
+.chat form textarea[aria-label]:focus-visible {
   background: transparent;
   border: none;
   padding: 6px;
@@ -76,4 +78,42 @@
 .chat button.cancel {
   padding: 4px;
   background: none;
+}
+
+.chat {
+  padding: 18px;
+  border-radius: 14px;
+  background: #f8f8fc;
+  border: 1px solid var(--pd-line);
+  min-width: 0;
+}
+.chat form textarea {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.5;
+}
+.chat .prompts button {
+  border-radius: 10px;
+  font-weight: 450;
+}
+.chat form {
+  border-radius: 12px;
+  align-items: flex-end;
+}
+.chat .preview {
+  gap: 16px;
+}
+
+.chat {
+  scroll-margin-bottom: 158px;
+}
+@container (max-width: 890px) {
+  .chat {
+    scroll-margin-bottom: 230px;
+  }
+}
+@media (max-width: 540px), (max-height: 600px) {
+  .chat {
+    scroll-margin-bottom: 18px;
+  }
 }

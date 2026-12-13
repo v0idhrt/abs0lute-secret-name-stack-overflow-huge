@@ -56,7 +56,7 @@
   padding: 14px;
   text-align: left;
   min-width: 155px;
-  border-radius: 16px;
+  border-radius: 10px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -64,9 +64,30 @@
   cursor: pointer;
 }
 .queue button.team[aria-pressed="true"] {
-  background: var(--pd-surface);
-  box-shadow: 0 0 0 1px var(--pd-line);
+  background: #ebe9fb;
+  color: #392d84;
 }
 .team:hover {
   color: var(--pd-brand);
+}
+
+.queue button.team {
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.queue .team small {
+  font-size: 13px;
+}
+.queue button.team:hover {
+  background: white;
+  color: #392d84;
+}
+.facts dd {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.history li {
+  border-top: 1px solid var(--pd-line);
+  padding-block: 12px;
 }

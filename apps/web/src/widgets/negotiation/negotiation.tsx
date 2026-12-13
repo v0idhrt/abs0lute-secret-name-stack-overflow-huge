@@ -19,8 +19,7 @@ import {
   useDemo,
 } from '@/entities/session';
 import { NavigationMode } from '@/shared/routing/navigation';
-import { ChevronDown } from '@/shared/ui/icons';
-import { Button } from '@/shared/ui/kit';
+import { ArrowUp, ChevronDown, Paperclip, X } from '@/shared/ui/icons';
 import s from './negotiation.module.css';
 
 type Side = 'customer' | 'contractor';
@@ -94,6 +93,8 @@ export function Chat({
   const prefix = JSON.stringify(['podelu-chat', mode, team.identity, id]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [filename, setFilename] = useState('');
+  const attachmentInput = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const messages = team.threads[id];
   const customer = side === 'customer';
@@ -143,6 +144,7 @@ export function Chat({
             ),
           );
         form.reset();
+        setFilename('');
         return;
       }
       const attachment = file
@@ -170,6 +172,7 @@ export function Chat({
         return;
       }
       form.reset();
+      setFilename('');
     } catch (error) {
       setError(
         remoteThreadId
@@ -192,17 +195,14 @@ export function Chat({
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: the demo chat log is append-only
             <div key={i} className={s.bubble} data-mine={mine}>
-              <small>
-                {mine ? 'Вы' : peer}{' '}
-                {message.at && (
-                  <time dateTime={message.at}>
-                    {new Date(message.at).toLocaleString('ru-RU', {
-                      dateStyle: 'short',
-                      timeStyle: 'short',
-                    })}
-                  </time>
-                )}
-              </small>
+              {message.at && (
+                <time dateTime={message.at}>
+                  {new Date(message.at).toLocaleString('ru-RU', {
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                  })}
+                </time>
+              )}
               {message.text && <span>{message.text}</span>}
               {message.file && (
                 <Download
@@ -224,32 +224,74 @@ export function Chat({
       </div>
       {writable && (
         <form onSubmit={send}>
-          <textarea
-            disabled={busy}
-            name="message"
-            rows={2}
-            maxLength={3000}
-            aria-label={customer ? 'Сообщение для ' + peer : 'Сообщение'}
-            placeholder="Напишите сообщение"
-          />
-          <div className={s.actions}>
+          {filename && (
+            <div className={s.file}>
+              <Paperclip size={16} />
+              <span>{filename}</span>
+              <button
+                type="button"
+                aria-label="Убрать файл"
+                disabled={busy}
+                onClick={() => {
+                  if (attachmentInput.current) attachmentInput.current.value = '';
+                  setFilename('');
+                  setError('');
+                }}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+          <div className={s.composer}>
             <input
+              ref={attachmentInput}
+              hidden
               disabled={busy}
               aria-label="Прикрепить файл"
               type="file"
               name="attachment"
               accept=".pdf,.docx,.xlsx,.png,.jpeg,.jpg,.txt"
-              onChange={() => setError('')}
+              onChange={(event) => {
+                setFilename(event.target.files?.[0]?.name || '');
+                setError('');
+              }}
             />
-            <Button disabled={busy} type="submit">
-              {customer ? 'Отправить сообщение' : 'Отправить'}
-            </Button>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="Добавить вложение"
+              title={
+                remoteThreadId
+                  ? 'Файл до 10 МБ · хранится на сервере проекта'
+                  : 'Файл до 10 МБ · хранится в этом браузере'
+              }
+              onClick={() => attachmentInput.current?.click()}
+            >
+              <Paperclip size={21} />
+            </button>
+            <textarea
+              disabled={busy}
+              name="message"
+              rows={1}
+              maxLength={3000}
+              aria-label={customer ? 'Сообщение для ' + peer : 'Сообщение'}
+              placeholder="Напишите сообщение"
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+            />
+            <button
+              disabled={busy}
+              type="submit"
+              aria-label={customer ? 'Отправить сообщение' : 'Отправить'}
+              title="Отправить"
+            >
+              <ArrowUp size={22} />
+            </button>
           </div>
-          <small>
-            {remoteThreadId
-              ? 'До 10 МБ · файлы хранятся на сервере проекта.'
-              : 'До 10 МБ · только тестовые файлы. Хранятся в этом браузере.'}
-          </small>
           {error && <span role="alert">{error}</span>}
         </form>
       )}

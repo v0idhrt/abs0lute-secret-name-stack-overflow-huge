@@ -1,0 +1,54 @@
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+.gallery > div {
+  position: relative;
+  min-width: 0;
+}
+.gallery button.preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 360px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: #f3f3f7;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+.gallery img {
+  object-fit: contain;
+}
+.gallery button.remove {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #dedde5;
+  border-radius: 50%;
+  background: white;
+  color: #201e26;
+  cursor: pointer;
+}
+.gallery dialog.viewer {
+  margin: auto;
+  width: 92vw;
+  max-width: 1500px;
+  height: 86dvh;
+  border: 0;
+  border-radius: 14px;
+  background: #18181d;
+  padding: 0;
+}
+.viewer::backdrop {
+  background: #11121bbc;
+}

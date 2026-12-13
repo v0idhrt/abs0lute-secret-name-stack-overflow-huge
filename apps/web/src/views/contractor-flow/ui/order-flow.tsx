@@ -34,8 +34,10 @@ import { useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Link } from '@/shared/routing/next-compat';
 import type { ContractorStep } from '@/shared/routing/routes';
 import { Form, field, str, strings, type Values } from '@/shared/ui/form';
-import { Bookmark, ChevronDown, Search } from '@/shared/ui/icons';
+import { ArrowRight, Bookmark, ChevronDown, Search } from '@/shared/ui/icons';
+import { EmptyState } from '@/shared/ui/illustration';
 import { Badge, Button } from '@/shared/ui/kit';
+import { SelectField } from '@/shared/ui/select-field';
 import { Inbox, Notifications, ReplyHistory } from '@/widgets/negotiation';
 import { Action, Card, Frame } from './cabinet';
 import ui from './cabinet.module.css';
@@ -77,14 +79,15 @@ function MarketFilters({
       change({ ...values, [name]: event.target.value }),
   });
   const select = (name: string, label: string, options: readonly string[], all: string) => (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the SelectField rendered below
     <label>
       {label}
-      <select {...bind(name)}>
+      <SelectField {...bind(name)}>
         <option value="">{all}</option>
         {options.map((option) => (
           <option key={option}>{option}</option>
         ))}
-      </select>
+      </SelectField>
     </label>
   );
   const count = ['solution', 'service', 'budget', 'weeks'].filter((key) => values[key]).length;
@@ -566,7 +569,9 @@ export function OrderFlow({ screen }: { screen: string }) {
                 {matches.length ? (
                   matches.map((item) => row(item, 'Смотреть заказ', () => go('order', item)))
                 ) : (
-                  <Card title="Заказы не найдены" />
+                  <EmptyState subject="search" title="Заказы не найдены">
+                    <p>Попробуйте другой запрос или уберите один из фильтров.</p>
+                  </EmptyState>
                 )}
               </div>
             </div>
@@ -586,7 +591,10 @@ export function OrderFlow({ screen }: { screen: string }) {
               row(item, 'Открыть приглашение', () => go('order', item), item.status),
             )
           ) : (
-            <Card title="Пока нет предложений" />
+            <EmptyState subject="envelope" title="Пока нет предложений">
+              <p>Добавьте примеры работ, чтобы заказчикам было проще оценить ваш опыт.</p>
+              <Action to="provider-portfolio">К портфолио</Action>
+            </EmptyState>
           )}
         </>,
       );
@@ -633,7 +641,12 @@ export function OrderFlow({ screen }: { screen: string }) {
               </>,
             );
           })}
-          {!Object.keys(responses).length && <Card title="Откликов пока нет" />}
+          {!Object.keys(responses).length && (
+            <EmptyState subject="response" title="Откликов пока нет">
+              <p>Здесь можно следить за ответами заказчиков и уточнять условия.</p>
+              <Action to="provider-market">Найти заказ</Action>
+            </EmptyState>
+          )}
         </>,
       );
     case 'provider-projects':
@@ -643,25 +656,53 @@ export function OrderFlow({ screen }: { screen: string }) {
         <>
           {Object.entries(dealProjects).map(([id, item]) => {
             const target = find(id);
+            if (!target) return null;
+            const needsReview =
+              item.status === 'Оффер отправлен' && item.agreement?.proposer === 'customer';
+            const status =
+              item.status !== 'Оффер отправлен'
+                ? item.status
+                : needsReview
+                  ? 'Проверьте условия заказчика'
+                  : 'Ждём ответа заказчика';
+            const step =
+              item.kind === 'external'
+                ? 'external'
+                : negotiating.includes(item.status)
+                  ? 'offer'
+                  : 'work';
+            const amount = Number(item.terms.amount) || target.budget;
+            const weeks = Number(item.terms.weeks) || target.weeks;
             return (
-              target &&
-              row(
-                target,
-                'Открыть проект',
-                () =>
-                  go(
-                    item.kind === 'external'
-                      ? 'external'
-                      : negotiating.includes(item.status)
-                        ? 'offer'
-                        : 'work',
-                    target,
-                  ),
-                item.status,
-              )
+              <button
+                key={id}
+                type="button"
+                className={ui.projectRow}
+                onClick={() => go(step, target)}
+              >
+                <span className={ui.projectName}>
+                  <strong>{target.title}</strong>
+                  <span>{[target.industry, target.problem].filter(Boolean).join(' · ')}</span>
+                </span>
+                <span className={ui.projectStatus} data-action={needsReview}>
+                  {status}
+                </span>
+                <span className={ui.projectTerms}>
+                  <strong>
+                    {amount == null ? 'По договорённости' : amount.toLocaleString('ru-RU') + ' ₽'}
+                  </strong>
+                  {weeks && <span>{weeks} нед.</span>}
+                </span>
+                <ArrowRight size={19} aria-hidden="true" />
+              </button>
             );
           })}
-          {!Object.keys(dealProjects).length && <Card title="Проектов пока нет" />}
+          {!Object.keys(dealProjects).length && (
+            <EmptyState subject="deal" title="Проектов пока нет">
+              <p>Когда согласуете условия с заказчиком, проект появится здесь.</p>
+              <Action to="provider-market">Открыть биржу</Action>
+            </EmptyState>
+          )}
         </>,
       );
     case 'provider-chat':
@@ -681,10 +722,10 @@ export function OrderFlow({ screen }: { screen: string }) {
         saved.length ? (
           saved.map((item) => row(item, 'Смотреть заказ', () => go('order', item)))
         ) : (
-          <Card title="Нет сохранённых заказов">
+          <EmptyState subject="bookmark" title="Нет сохранённых заказов">
             <p>Нажмите на закладку рядом с заказом на бирже.</p>
             <Action to="provider-market">Открыть биржу</Action>
-          </Card>
+          </EmptyState>
         ),
       );
     }
@@ -736,7 +777,10 @@ export function OrderFlow({ screen }: { screen: string }) {
           {invite && (
             <>
               <details>
-                <summary>История приглашения</summary>
+                <summary>
+                  <ChevronDown size={16} />
+                  История приглашения
+                </summary>
                 <ol>
                   {invitationHistory(state, invite).map((status) => (
                     <li key={status}>{status}</li>

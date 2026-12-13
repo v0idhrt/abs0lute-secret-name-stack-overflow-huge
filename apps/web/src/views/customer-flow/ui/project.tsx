@@ -14,6 +14,7 @@ import {
   useReadCustomerNotifications,
 } from '@/entities/session';
 import { useNavigate } from '@/shared/routing/navigation';
+import { CaseGallery } from '@/shared/ui/case-gallery';
 import { Action } from '@/shared/ui/flow';
 import {
   ArrowRight,
@@ -25,6 +26,7 @@ import {
   FileText,
   X,
 } from '@/shared/ui/icons';
+import { Illustration } from '@/shared/ui/illustration';
 import { offers, winner } from '../model/market';
 import {
   backendCandidate,
@@ -53,9 +55,9 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
     preview.caseIndex === undefined ? undefined : preview.team.entries[preview.caseIndex]?.title,
   );
   useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
+    const node = dialog.current;
+    node?.showModal?.();
+    return () => node?.close?.();
   }, []);
   const { data } = useCustomerQuery(['contractor', preview.team.id], async () => {
     const [detail, portfolio] = await Promise.all([
@@ -94,6 +96,7 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
         </>
       ) : entry ? (
         <>
+          <CaseGallery title={entry.title} photos={(entry.photos ?? []).map((id) => ({ id }))} />
           <p>{team.name}</p>
           <p>{entry.summary}</p>
           {entry.outcome && <strong>{entry.outcome}</strong>}
@@ -137,6 +140,82 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
       <button type="button" className={s.primary} onClick={close}>
         Вернуться к проекту
       </button>
+    </dialog>
+  );
+}
+
+function Comparison({ teams, close }: { teams: Recommendation[]; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [ids, setIds] = useState(() => teams.slice(0, 2).map((team) => team.id));
+  const pair = ids.every((id) => teams.some((team) => team.id === id))
+    ? ids.map((id) => teams.find((team) => team.id === id)!)
+    : teams.slice(0, 2);
+  useEffect(() => {
+    const node = dialog.current;
+    node?.showModal?.();
+    return () => node?.close?.();
+  }, []);
+  return (
+    <dialog ref={dialog} className={s.comparison} aria-labelledby="compare-title" onCancel={close}>
+      <header>
+        <div className={s.row}>
+          <h2 id="compare-title">Сравнение команд</h2>
+          <button type="button" aria-label="Закрыть сравнение" onClick={close}>
+            <X size={18} />
+          </button>
+        </div>
+        <div className={s.pair}>
+          {pair.map((team, i) => (
+            <div key={team.id}>
+              <strong>{team.name}</strong>
+              {teams.length > 2 && (
+                <button
+                  type="button"
+                  aria-label={'Сменить команду ' + (i + 1)}
+                  onClick={() => {
+                    const options = teams.filter((t) => t !== pair[1 - i]);
+                    const next = options[(options.indexOf(team) + 1) % options.length];
+                    setIds(pair.map((t, j) => (i === j ? next.id : t.id)));
+                  }}
+                >
+                  Сменить
+                  <ArrowRight size={15} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </header>
+      <div className={s.matrix}>
+        {pair.map((team) => {
+          const result = team.history.result;
+          return (
+            <section key={team.id} aria-label={team.name}>
+              <h3>{team.name}</h3>
+              <div>
+                <small>{result && team.useExamples ? 'Результат · демо' : 'Результат'}</small>
+                {result?.outcome || team.featured?.outcome || 'Нет данных о результате'}
+              </div>
+              <div>
+                <small>Компетенции</small>
+                {team.skills.join(' · ') || team.about}
+              </div>
+              <div>
+                <small>Проверка</small>
+                <span className={s.verified}>
+                  <BadgeCheck size={17} />
+                  Компания проверена
+                </span>
+                Подтверждено кейсов · {team.entries.filter((entry) => !entry.demo).length}
+              </div>
+              <div>
+                <small>Надёжность</small>
+                {team.useExamples && result ? result.delivery + ' · демо' : team.level}
+              </div>
+            </section>
+          );
+        })}
+      </div>
     </dialog>
   );
 }
@@ -217,26 +296,63 @@ function TeamCard({
         </div>
       </div>
       <p>{team.about}</p>
-      <div className={s.skills}>
-        {!!team.directions.length && (
-          <div>
-            <small>Направления</small>
-            <div className={s.tags}>
-              {team.directions.map((item) => (
-                <span key={item}>{item}</span>
-              ))}
-            </div>
-          </div>
-        )}
-        {!!stack.length && (
-          <div>
-            <small>Стек</small>
-            <span>{stack.join(' · ')}</span>
-          </div>
-        )}
-      </div>
       <div className={s.reason}>
         <strong>Почему рекомендуем</strong>
+        {team.reasons.map((reason) => (
+          <p key={reason}>{reason}</p>
+        ))}
+        {result ? (
+          <button
+            type="button"
+            className={s.caseRow}
+            onClick={() => open({ team, result, showCase: true })}
+          >
+            <span>
+              {team.useExamples ? 'Демокейс' : 'Проверенный кейс'} · {result.title}
+              <small>{result.outcome}</small>
+            </span>
+            <ArrowRight size={17} />
+          </button>
+        ) : (
+          team.featured && (
+            <button
+              type="button"
+              className={s.caseRow}
+              onClick={() => open({ team, caseIndex: team.entries.indexOf(team.featured!) })}
+            >
+              <span>
+                {team.featured.demo && 'Пример · '}
+                {team.featured.title}
+                {team.featured.outcome && <small>{team.featured.outcome}</small>}
+              </span>
+              <ArrowRight size={17} />
+            </button>
+          )
+        )}
+      </div>
+      <details className={s.details}>
+        <summary>
+          <ChevronDown size={16} />
+          Компетенции и расчёт рейтинга
+        </summary>
+        <div className={s.skills}>
+          {!!team.directions.length && (
+            <div>
+              <small>Направления</small>
+              <div className={s.tags}>
+                {team.directions.map((item) => (
+                  <span key={item}>{item}</span>
+                ))}
+              </div>
+            </div>
+          )}
+          {!!stack.length && (
+            <div>
+              <small>Стек</small>
+              <span>{stack.join(' · ')}</span>
+            </div>
+          )}
+        </div>
         <div className={s.position}>
           <b>Место №{withHistory ? rank : base}</b>
           {base !== rank && (
@@ -245,9 +361,6 @@ function TeamCard({
             </span>
           )}
         </div>
-        {team.reasons.map((reason) => (
-          <p key={reason}>{reason}</p>
-        ))}
         <p>
           {!withHistory
             ? 'Учитываем только соответствие задаче.'
@@ -264,46 +377,17 @@ function TeamCard({
         {withHistory && base !== rank && !adjustment && (
           <p>Место изменилось из-за результатов других команд.</p>
         )}
-        {result && (
-          <button
-            type="button"
-            className={s.link}
-            onClick={() => open({ team, result, showCase: true })}
-          >
-            {team.useExamples ? 'Демокейс' : 'Проверенный кейс'} · {result.title}
-            <ArrowRight size={16} />
-          </button>
-        )}
-      </div>
-      {team.featured && (
-        <div>
-          <button
-            type="button"
-            className={s.link}
-            onClick={() =>
-              open({
-                team,
-                result,
-                caseIndex: team.entries.indexOf(team.featured!),
-              })
-            }
-          >
-            {team.featured.title}
-            <ArrowRight size={16} />
-          </button>
-          {team.featured.outcome && <p>{team.featured.outcome}</p>}
+        <div className={s.stats}>
+          <span>
+            Профессиональный опыт
+            <b>Подтверждено кейсов · {team.entries.filter((entry) => !entry.demo).length}</b>
+          </span>
+          <span>
+            Надёжность по сделкам
+            <b>{team.useExamples && result ? result.delivery : team.level}</b>
+          </span>
         </div>
-      )}
-      <div className={s.stats}>
-        <span>
-          Профессиональный опыт
-          <b>Подтверждено кейсов · {team.entries.filter((entry) => !entry.demo).length}</b>
-        </span>
-        <span>
-          Надёжность по сделкам
-          <b>{team.useExamples && result ? result.delivery : team.level}</b>
-        </span>
-      </div>
+      </details>
       <button type="button" onClick={() => open({ team, result })}>
         Открыть профиль
       </button>
@@ -419,11 +503,13 @@ export function CustomerProject({ screen }: { screen: string }) {
     ? (project?.proposals ?? []).map((item) => item.contractorId)
     : state.invites.filter((i) => i.id === c.draftId).map((i) => i.recipient);
   const available = teams.filter((team) => !sent.includes(team.id));
+  const [comparing, setComparing] = useState(false);
   const ranked = backend
     ? (recommendations.data ?? []).filter((team) => !sent.includes(team.id))
     : rankTeams(available, withHistory);
   const chosen = backend ? project?.contractorId : winner(c);
   const picked = list(c, 'picked').filter((id) => !sent.includes(id));
+  const chosenTeams = ranked.filter((team) => picked.includes(team.id));
   const failed = list(c, 'failed').filter((id) => picked.includes(id));
   const { price, time } = terms(c);
   const patch = (values: typeof c) =>
@@ -508,7 +594,10 @@ export function CustomerProject({ screen }: { screen: string }) {
       {dashboard ? (
         <>
           <div className={s.row}>
-            <h2>Приглашено команд · {sent.length}</h2>
+            <h2 className={s.withArt}>
+              <Illustration subject="plane" size={48} />
+              Приглашено команд · {sent.length}
+            </h2>
             <Action to="client-exchange" primary>
               Открыть биржу
             </Action>
@@ -581,7 +670,10 @@ export function CustomerProject({ screen }: { screen: string }) {
             )}
           </div>
           <aside className={s.panel}>
-            <h2>Выбрано · {picked.length}</h2>
+            <h2 className={s.withArt}>
+              <Illustration subject="puzzle" />
+              Выбрано · {picked.length}
+            </h2>
             {picked.map((id) => (
               <div key={id} className={s.row}>
                 <span>{name(id)}</span>
@@ -599,6 +691,14 @@ export function CustomerProject({ screen }: { screen: string }) {
                 </button>
               </div>
             ))}
+            {chosenTeams.length >= 2 && (
+              <button type="button" onClick={() => setComparing(true)}>
+                Сравнить команды
+              </button>
+            )}
+            {comparing && chosenTeams.length >= 2 && (
+              <Comparison teams={chosenTeams} close={() => setComparing(false)} />
+            )}
             {!picked.length && (
               <p>Выберите одну или несколько команд. Каждая получит отдельное предложение.</p>
             )}

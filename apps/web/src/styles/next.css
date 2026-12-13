@@ -207,12 +207,8 @@
     font: var(--pd-body);
   }
   select::picker-icon {
-    color: #615b71;
-    margin-inline-start: auto;
-    align-self: center;
-  }
-  select:open::picker-icon {
-    rotate: 180deg;
+    display: none;
+    content: none;
   }
   select option {
     background: white;
@@ -299,4 +295,107 @@
   .next-viewer #product > #top {
     zoom: 1;
   }
+}
+
+/* Common form controls retain native keyboard and form behaviour. */
+.product input[type="search"]::-webkit-search-cancel-button {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  background:
+    linear-gradient(45deg, transparent 45%, #65687a 45% 55%, transparent 55%),
+    linear-gradient(-45deg, transparent 45%, #65687a 45% 55%, transparent 55%);
+}
+.product textarea:not([readonly]) {
+  resize: none;
+  field-sizing: content;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+.product
+  .next-body
+  :is(input[type="radio"], input[type="checkbox"]):not([role="switch"]):not([hidden]):not(
+    :disabled
+  ) {
+  appearance: none;
+  flex-shrink: 0;
+  accent-color: var(--pd-brand);
+}
+.product
+  .next-body
+  :is(input[type="radio"], input[type="checkbox"]):not([role="switch"]):not([hidden]) {
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid #9297a6;
+  border-radius: 5px;
+  background-color: white;
+}
+.product .next-body input[type="radio"]:not([role="switch"]):not([hidden]) {
+  border-radius: 50%;
+}
+.product .next-body input[type="radio"]:checked:not([hidden]) {
+  background: white;
+  border: 5px solid var(--pd-brand);
+}
+.product .next-body input[type="checkbox"]:checked:not([role="switch"]) {
+  background: var(--pd-brand)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='white' stroke-width='2' d='m3 8 3 3 7-7'/%3E%3C/svg%3E")
+    center no-repeat;
+  border-color: var(--pd-brand);
+}
+.product .next-body input[type="file"]:not([hidden]) {
+  max-width: 100%;
+  font-size: 14px;
+  color: #575c70;
+}
+.product .next-body input[type="file"]::file-selector-button {
+  background: #f1efff;
+  color: #4934ab;
+  border: 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+  margin-right: 12px;
+  cursor: pointer;
+}
+.product .next-body input[type="date"] {
+  font: inherit;
+  color-scheme: light;
+}
+.product .next-body input[type="date"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  background:
+    center / 18px no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23595671' stroke-width='1.7' stroke-linecap='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='4'/%3E%3Cpath d='M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2'/%3E%3C/svg%3E");
+}
+.product .next-body textarea {
+  resize: none;
+}
+.product .next-body :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--pd-focus);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .product .next-body input:is([type="radio"], [type="checkbox"]) {
+    appearance: auto !important;
+  }
+}
+
+.product .next-body .optional-field {
+  color: var(--pd-muted);
+  font-size: 12px;
+  line-height: 1.2;
+  font-weight: 400;
+}
+.product .next-body :is(input, textarea)::placeholder {
+  color: #6b7080;
+  opacity: 1;
+  font-weight: 400;
+}
+.product .next-body :is(input, textarea, select)[aria-invalid="true"] {
+  border-color: var(--pd-danger);
+}
+.product .next-body :is(input, textarea, select):disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }

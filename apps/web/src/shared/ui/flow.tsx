@@ -95,7 +95,8 @@ export function Frame({
     </Link>
   );
   const content = (
-    <section className="next-body">
+    <section className="next-body" key={auth ? title : undefined}>
+      {auth && <h1>{title}</h1>}
       {breadcrumb}
       {intro && <p className="next-intro">{intro}</p>}
       {tabs}
@@ -114,8 +115,16 @@ export function Frame({
   if (auth)
     return (
       <div className={s.auth}>
-        {header}
-        {content}
+        <aside className={s.art}>
+          <Image src="/coil.webp" alt="" width={680} height={680} priority />
+          <p>
+            {role === 'client' ? 'От задачи бизнеса к ИТ-решению' : 'ИТ-проекты для вашей команды'}
+          </p>
+        </aside>
+        <div className={s.entry}>
+          {logo}
+          {content}
+        </div>
       </div>
     );
   return (

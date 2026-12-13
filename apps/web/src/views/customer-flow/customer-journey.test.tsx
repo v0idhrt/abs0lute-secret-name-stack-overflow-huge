@@ -132,6 +132,10 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
   it('guards landing against pre-auth API calls and navigates to /customer/login', async () => {
     renderApp('/customer');
 
+    // Verify ProcessSteps and demo case covers are rendered on the landing page
+    expect(screen.getByText('Уточняем задачу')).toBeInTheDocument();
+    expect(screen.getAllByRole('img', { name: /Интерфейс ·/ }).length).toBeGreaterThanOrEqual(1);
+
     expect(screen.getAllByRole('radio')).toHaveLength(3);
     fireEvent.click(screen.getByRole('radio', { name: 'Ищу решение' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Опишите задачу' }), {
@@ -428,7 +432,8 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       { timeout: 5000 },
     );
 
-    // 2. Step through the Brief wizard
+    // 2. Step through the Brief wizard (with collapsible "Мой запрос")
+    expect(screen.getByText('Мой запрос')).toBeInTheDocument();
     const industrySelect = screen.queryByLabelText('В какой отрасли работает компания?');
     if (industrySelect) {
       fireEvent.change(industrySelect, { target: { value: 'Торговля' } });
@@ -461,10 +466,12 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
     await waitFor(() => {
-      expect(screen.getByPlaceholderText(/Опишите, что должно измениться/)).toBeInTheDocument();
+      expect(
+        screen.getByPlaceholderText(/Например, сократить обработку заявки/),
+      ).toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByPlaceholderText(/Опишите, что должно измениться/), {
+    fireEvent.change(screen.getByPlaceholderText(/Например, сократить обработку заявки/), {
       target: { value: 'Сократить время первого ответа клиенту до 15 минут' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
@@ -482,6 +489,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     );
     expect(screen.getByText('Результат диагностики')).toBeInTheDocument();
     expect(screen.getByText('Оценка проекта')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Назад' })).toHaveAttribute('href', '/customer/brief');
 
     // 3. SolutionChat preview (apply: false) -> apply (apply: true)
     fireEvent.click(screen.getByRole('button', { name: 'Уточнить в чате' }));
@@ -510,6 +518,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       bridge.calls.some((call) => call.path.endsWith('/generate-tz') && call.status === 200),
     ).toBe(true);
     expect(screen.getByRole('heading', { name: /Версия 1/ })).toBeInTheDocument();
+    expect(screen.getAllByRole('navigation', { name: 'Разделы ТЗ' }).length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText('Примечания'), {
       target: { value: 'Пилот для отдела продаж' },
@@ -552,7 +561,8 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     });
 
     // Bookmark the first recommended contractor -> persists via PATCH /auth/me
-    const firstCard = screen.getAllByRole('article')[0];
+    const teamCards = screen.getAllByRole('article');
+    const firstCard = teamCards[0];
     expect(firstCard).toBeDefined();
     const firstTeamName = firstCard?.querySelector('h3')?.textContent?.trim() ?? '';
     expect(firstTeamName).toBeTruthy();
@@ -569,8 +579,18 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       ).toBe(true);
     });
 
-    // Select the first contractor and continue to /customer/exchange to send invitation
+    // Select first two contractors to verify the Comparison modal, then keep only the first for invitation
     fireEvent.click(screen.getByRole('checkbox', { name: firstTeamName }));
+    const secondTeamName = teamCards[1]?.querySelector('h3')?.textContent?.trim() ?? '';
+    if (secondTeamName) {
+      fireEvent.click(screen.getByRole('checkbox', { name: secondTeamName }));
+      const compareBtn = screen.getByRole('button', { name: 'Сравнить команды' });
+      fireEvent.click(compareBtn);
+      expect(screen.getByRole('heading', { name: 'Сравнение команд' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Закрыть сравнение' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: secondTeamName }));
+    }
+
     fireEvent.click(screen.getByRole('button', { name: 'Продолжить на бирже' }));
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/exchange');
@@ -771,13 +791,23 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       );
     });
 
-    // 10. Verify /customer/dashboard shows workspace overview via "Мои проекты"
-    fireEvent.click(screen.getByRole('button', { name: /Мои проекты/ }));
+    // 10. Verify /customer/projects search/filter and navigation to /customer/dashboard via "Мои проекты"
+    fireEvent.click(screen.getByRole('link', { name: /Мои проекты/ }));
     await waitFor(() => {
-      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/customer/projects');
     });
-    const projectButtons = screen.getByRole('dialog').querySelectorAll('button');
-    const firstProjectButton = projectButtons[1];
+    const projectsRegion = screen.getByRole('region', { name: 'Список проектов' });
+    expect(projectsRegion).toBeInTheDocument();
+
+    const searchInput = screen.getByRole('searchbox', { name: 'Поиск проектов' });
+    fireEvent.change(searchInput, { target: { value: 'несуществующий проект' } });
+    expect(screen.getByText('По этим условиям проектов нет')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтры' }));
+
+    const statusSelect = screen.getByRole('combobox', { name: 'Статус проекта' });
+    expect(statusSelect).toBeInTheDocument();
+
+    const firstProjectButton = projectsRegion.querySelector('button');
     expect(firstProjectButton).toBeDefined();
     if (firstProjectButton) fireEvent.click(firstProjectButton);
     await waitFor(() => {

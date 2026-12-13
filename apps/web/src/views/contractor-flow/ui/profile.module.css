@@ -31,3 +31,58 @@
     grid-column: 1 / -1;
   }
 }
+
+.identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.identity article {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 24px;
+}
+.identity article p {
+  margin: 0;
+}
+.identity article:first-child h2 {
+  font-size: 25px;
+}
+.identity article:last-child > strong {
+  color: #126448;
+  font-size: 17px;
+}
+.identity small {
+  color: var(--pd-muted);
+  line-height: 1.5;
+}
+.expertise summary {
+  color: #5141aa;
+  font-weight: 550;
+  cursor: pointer;
+}
+.expertise[open] p {
+  padding-top: 10px;
+}
+.editor fieldset {
+  border: 0;
+  border-top: 1px solid var(--pd-line);
+  padding: 14px 0 4px;
+}
+.editor legend {
+  font-weight: 600;
+  font-size: 16px;
+  padding-right: 10px;
+}
+.editor form label:has(input[type="checkbox"]) {
+  border-radius: 8px;
+  min-height: 36px;
+  font-size: 14px;
+}
+@container (max-width: 800px) {
+  .identity {
+    grid-template-columns: 1fr;
+  }
+}

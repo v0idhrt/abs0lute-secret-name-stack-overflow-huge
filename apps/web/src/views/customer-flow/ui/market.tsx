@@ -1,7 +1,7 @@
 // @role заказчик
 
 import type { OrderBid, OrderChatThread } from '@app/shared';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
   chooseTeam,
   customerThreadAccount,
@@ -14,6 +14,7 @@ import {
 import { useScreenPath } from '@/shared/routing/navigation';
 import { Link } from '@/shared/routing/next-compat';
 import { ChevronDown, LockKeyhole, Radio, Search, SlidersHorizontal } from '@/shared/ui/icons';
+import { EmptyState } from '@/shared/ui/illustration';
 import { SelectField } from '@/shared/ui/select-field';
 import { Agreement, Results, Work } from '@/widgets/agreement';
 import { Chat, ReplyHistory } from '@/widgets/negotiation';
@@ -34,6 +35,17 @@ export function Catalog<T extends Candidate>({
   directory?: boolean;
   children: (team: T) => ReactNode;
 }) {
+  const panel = useRef<HTMLElement>(null);
+  const hasSidebar = Boolean(sidebar);
+  useEffect(() => {
+    const node = panel.current;
+    if (!hasSidebar || !node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) node.style.setProperty('--panel-height', entry.contentRect.height + 'px');
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasSidebar]);
   const [filters, set] = useState(emptyFilters);
   const [expanded, toggle] = useState(false);
   const results = teams.filter((team) => matches(team, filters));
@@ -140,22 +152,30 @@ export function Catalog<T extends Candidate>({
       )}
     </>
   );
+  const cards =
+    active && !results.length ? (
+      <EmptyState subject="search" title="Нет совпадений">
+        <p>Попробуйте другую специализацию или измените бюджет.</p>
+      </EmptyState>
+    ) : (
+      results.map(children)
+    );
   if (!sidebar)
     return (
       <>
         {fields}
-        {results.map(children)}
+        {cards}
       </>
     );
   return (
     <div className={e.layout}>
-      <aside>
+      <aside ref={panel}>
         <div className={e.filters}>{fields}</div>
         {sidebar}
       </aside>
       <div className={e.results}>
-        {results.map(children)}
-        {!results.length && (
+        {cards}
+        {!active && !results.length && (
           <p className={s.panel}>
             {teams.length ? 'Измените фильтры или запрос.' : 'Нет доступных подрядчиков.'}
           </p>

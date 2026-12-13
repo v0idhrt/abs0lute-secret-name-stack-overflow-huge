@@ -1,0 +1,60 @@
+.object {
+  flex: none;
+  object-fit: contain;
+  vertical-align: middle;
+}
+.empty {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  text-align: center;
+  gap: 12px;
+  min-height: 320px;
+  padding: 32px 18px;
+  background: white;
+  border: 1px solid var(--pd-line);
+  border-radius: 16px;
+  grid-column: 1 / -1;
+}
+.empty h2 {
+  margin: 4px 0 0;
+  font: var(--pd-section);
+  letter-spacing: -0.025em;
+}
+.empty p {
+  margin: 0;
+  color: var(--pd-muted);
+  max-width: 44ch;
+  line-height: 1.55;
+}
+.empty a {
+  margin-top: 6px;
+  font-weight: 550;
+  color: var(--pd-hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .object {
+    animation: arrive 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .object[data-object="layers"] {
+    animation: float 1.6s ease-in-out alternate infinite;
+  }
+}
+@keyframes arrive {
+  from {
+    transform: translateY(7px) rotate(-5deg) scale(0.92);
+    opacity: 0.2;
+  }
+}
+@keyframes float {
+  to {
+    transform: translateY(-5px) rotate(4deg);
+  }
+}
+
+.empty > :is(button, a) {
+  justify-self: center;
+}
+.empty a:focus-visible {
+  outline-offset: 4px;
+}

@@ -17,6 +17,7 @@ import {
 } from '@/entities/session';
 import { ChevronDown } from '@/shared/ui/icons';
 import { Button } from '@/shared/ui/kit';
+import { Upload } from '@/shared/ui/upload';
 import { MaterialLink, withMaterial } from './material';
 import s from './work.module.css';
 
@@ -101,20 +102,27 @@ function Review({ team, id, role, remote }: Props) {
         <h2>Эффект внедрения</h2>
         <strong role="status">{p.metricsStatus || 'Ожидает замера'}</strong>
       </div>
-      <div className={s.stats}>
+      <div className={s.metrics}>
         {keys.map((k) => (
           <div key={k}>
             <strong>{t['metric' + k]}</strong>
-            <b>
-              {t['baseline' + k] || 'Нет базы'}
-              {m && ' → ' + (m['measured' + k] || '—')} {t['unit' + k]}
-            </b>
+            <dl>
+              <div>
+                <dt>До внедрения</dt>
+                <dd>{t['baseline' + k] ? t['baseline' + k] + ' ' + t['unit' + k] : 'Нет базы'}</dd>
+              </div>
+              <div>
+                <dt>После внедрения</dt>
+                <dd>
+                  {m?.['measured' + k] ? m['measured' + k] + ' ' + t['unit' + k] : 'Нет замера'}
+                </dd>
+              </div>
+            </dl>
             {!t['baseline' + k] && (
               <small>Без исходного значения эффект не сравниваем. {t['plan' + k]}</small>
             )}
-            <small>
-              {[t['source' + k], t['method' + k], t['owner' + k]].filter(Boolean).join(' · ')}
-            </small>
+            <small>Источник · {t['source' + k] || 'Не указан'}</small>
+            <small>{[t['method' + k], t['owner' + k]].filter(Boolean).join(' · ')}</small>
             <small>Повторный замер · {t['date' + k] || 'Дата не назначена'}</small>
           </div>
         ))}
@@ -178,6 +186,7 @@ function Review({ team, id, role, remote }: Props) {
                   <label key={k}>
                     {['Итоговый', 'Второй итоговый', 'Третий итоговый'][i]} замер, {t['unit' + k]}
                     <input
+                      placeholder="Например, 15"
                       name={'measured' + k}
                       required
                       type="number"
@@ -201,6 +210,7 @@ function Review({ team, id, role, remote }: Props) {
                 <label>
                   Фактические затраты, ₽
                   <input
+                    placeholder="Например, 350000"
                     name="cost"
                     type="number"
                     min="0"
@@ -215,6 +225,7 @@ function Review({ team, id, role, remote }: Props) {
                 <textarea
                   aria-label="Эффект внедрения"
                   name="effect"
+                  placeholder="Например, отдел экономит 12 часов в неделю"
                   required
                   defaultValue={m?.effect}
                 />
@@ -229,13 +240,10 @@ function Review({ team, id, role, remote }: Props) {
                   placeholder="Укажите источник и способ проверки"
                 />
               </label>
+              {/* biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the Upload input rendered below */}
               <label>
                 Приложить доказательство до 10 МБ
-                <input
-                  type="file"
-                  name="file"
-                  accept=".pdf,.docx,.xlsx,.png,.jpeg,.jpg,.txt,.zip"
-                />
+                <Upload name="file" accept=".pdf,.docx,.xlsx,.png,.jpeg,.jpg,.txt,.zip" />
               </label>
             </>
           )}
@@ -247,7 +255,7 @@ function Review({ team, id, role, remote }: Props) {
           {role === 'curator' && (
             <label>
               Комментарий к проверке
-              <textarea name="note" />
+              <textarea placeholder="Какие данные удалось подтвердить?" name="note" />
             </label>
           )}
           {error && <p role="alert">{error}</p>}

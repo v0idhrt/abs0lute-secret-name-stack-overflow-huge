@@ -35,9 +35,17 @@
 }
 .layout {
   display: grid;
-  grid-template-columns: clamp(234px, 28%, 310px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(234px, 28%, 310px);
   align-items: start;
   gap: 18px;
+}
+@container (width > 740px) {
+  .layout > aside {
+    grid-area: 1 / 2;
+  }
+  .layout > .results {
+    grid-area: 1 / 1;
+  }
 }
 .layout aside,
 .results,
@@ -49,9 +57,7 @@
 }
 .layout aside {
   position: sticky;
-  top: 86px;
-  max-height: calc(var(--workspace-height, 100dvh) - 102px);
-  overflow: auto;
+  top: min(86px, calc(var(--workspace-height, 100dvh) - var(--panel-height, 0px) - 16px));
 }
 .filters,
 .box,
@@ -119,7 +125,8 @@
   gap: 18px;
 }
 .card {
-  padding: clamp(22px, 2.25vw, 34px);
+  padding: clamp(20px, 2vw, 28px);
+  border-radius: var(--pd-panel-radius);
 }
 .card[data-picked="true"] {
   border-color: #624dcc;
@@ -197,8 +204,6 @@
   }
   .layout aside {
     position: static;
-    max-height: none;
-    overflow: visible;
   }
   .actions > div {
     width: 100%;

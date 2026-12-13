@@ -10,6 +10,7 @@ import {
   useDemo,
 } from '@/entities/session';
 import { Badge, Button } from '@/shared/ui/kit';
+import { SelectField } from '@/shared/ui/select-field';
 import {
   example,
   fieldsFor,
@@ -94,6 +95,18 @@ export function Verification({ account, order }: { account: Account; order?: str
     setSaved(draftOnly);
     setEditing(draftOnly);
   }
+  const examples: Record<string, string> = {
+    inn: data.type === types[0] ? '10 цифр' : '12 цифр',
+    otherInn: '10 цифр',
+    registrationId: data.type === types[0] ? '13 цифр' : '15 цифр',
+    legalName: data.type === types[0] ? 'ООО «Маяк»' : 'Иванов Александр Сергеевич',
+    representative: 'Иванов Александр Сергеевич',
+    role: 'Генеральный директор',
+    authority: 'Устав или реквизиты доверенности',
+    turnover: '1500000',
+    relation: 'Например, работали по договору субподряда',
+    comment: 'Что учесть при проверке документов?',
+  };
   function input(key: string, label: string) {
     const check = key === 'selfStatus' || key === 'other';
     const numeric = ['inn', 'registrationId', 'otherInn'].includes(key);
@@ -129,6 +142,7 @@ export function Verification({ account, order }: { account: Account; order?: str
         {key === 'comment' || key === 'relation' ? (
           <textarea
             {...props}
+            placeholder={examples[key]}
             rows={3}
             value={data[key] ?? ''}
             onChange={(e) => change({ ...data, [key]: e.target.value })}
@@ -138,7 +152,7 @@ export function Verification({ account, order }: { account: Account; order?: str
             {...props}
             inputMode={numeric ? 'numeric' : 'text'}
             value={data[key] ?? ''}
-            placeholder={key === 'authority' ? 'Устав или реквизиты доверенности' : undefined}
+            placeholder={examples[key]}
             onChange={(e) => change({ ...data, [key]: e.target.value })}
           />
         )}
@@ -208,9 +222,10 @@ export function Verification({ account, order }: { account: Account; order?: str
             persist(false);
           }}
         >
+          {/* biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the SelectField rendered below */}
           <label className="field">
             <span>Юридический статус</span>
-            <select
+            <SelectField
               value={data.type ?? ''}
               onChange={(e) => change({ type: e.target.value, comment: data.comment ?? '' })}
             >
@@ -218,7 +233,7 @@ export function Verification({ account, order }: { account: Account; order?: str
               {types.map((type) => (
                 <option key={type}>{type}</option>
               ))}
-            </select>
+            </SelectField>
           </label>
           {data.type && (
             <>

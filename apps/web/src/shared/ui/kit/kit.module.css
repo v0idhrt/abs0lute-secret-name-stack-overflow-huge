@@ -178,13 +178,6 @@
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 8%, var(--pd-surface));
 }
-.badge::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  background: currentColor;
-  border-radius: 50%;
-}
 .alert {
   padding: 14px 18px;
   border-radius: var(--pd-radius-md);

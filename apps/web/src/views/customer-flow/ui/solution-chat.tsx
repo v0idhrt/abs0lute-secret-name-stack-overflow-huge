@@ -2,7 +2,7 @@
 // biome-ignore-all lint/a11y/noAutofocus: the chat composer is focused as the primary action
 
 import { useMutation } from '@tanstack/react-query';
-import { useContext, useState } from 'react';
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
 import {
   customerApi,
   customerErrorMessage,
@@ -104,6 +104,11 @@ export function SolutionChat({
     changes?: string[];
     previewToken?: string;
   }>();
+  const chat = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    void proposal;
+    chat.current?.scrollIntoView?.({ block: 'end', behavior: 'instant' });
+  }, [proposal]);
   const changes = proposal
     ? (proposal.changes ??
       fields.flatMap((field, i) =>
@@ -138,7 +143,7 @@ export function SolutionChat({
     type('');
   }
   return (
-    <section className={s.chat} aria-label="Чат по диагностике">
+    <section ref={chat} className={s.chat} aria-label="Чат по диагностике">
       <strong>
         <MessageCircle size={18} />
         Уточнение диагностики

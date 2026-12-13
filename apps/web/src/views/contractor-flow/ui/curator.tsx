@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { due, negotiating, threadOrder, useDemo } from '@/entities/session';
 import { Frame } from '@/shared/ui/flow';
+import { ChevronDown } from '@/shared/ui/icons';
 import { Results, Work } from '@/widgets/agreement';
 import { Card } from './cabinet';
 import s from './verification.module.css';
@@ -67,7 +68,10 @@ export function Curator() {
               {active.team.company} · ТЗ №{active.p.terms.version}
             </p>
             <details>
-              <summary>Договорённости сторон</summary>
+              <summary>
+                <ChevronDown size={16} />
+                Договорённости сторон
+              </summary>
               <p>{active.p.terms.scope}</p>
               <p>Изменения · {active.p.terms.changes}</p>
               <p>Отмена · {active.p.terms.cancel}</p>

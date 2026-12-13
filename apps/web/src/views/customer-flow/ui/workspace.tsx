@@ -1,6 +1,5 @@
 // @role заказчик
 
-import { Dialog } from 'radix-ui';
 import { type ReactNode, useState } from 'react';
 import {
   alerts,
@@ -19,18 +18,20 @@ import { Link } from '@/shared/routing/next-compat';
 import { Frame } from '@/shared/ui/flow';
 import {
   ArrowLeftRight,
+  ArrowRight,
   Bell,
   Bookmark,
   Briefcase,
   Building2,
-  ChevronDown,
   CircleUserRound,
   FolderOpen,
   MessageCircle,
   Plus,
+  Search,
   Settings,
-  X,
 } from '@/shared/ui/icons';
+import { EmptyState } from '@/shared/ui/illustration';
+import { SelectField } from '@/shared/ui/select-field';
 import { Inbox, Notifications } from '@/widgets/negotiation';
 import { candidates, list, useCatalogue } from '../model/project';
 import { text } from '../model/specification';
@@ -70,7 +71,6 @@ export function Workspace({
   const favorite = useCustomerFavorite();
   const showcaseProjects =
     state.phone.client === showcaseClient ? state.showcaseProjects : undefined;
-  const [projectsOpen, setProjectsOpen] = useState(false);
   const c = state.customer;
   const project = text(c, 'draftId');
   const teams = backend ? (catalogue ?? []) : candidates(state);
@@ -84,6 +84,13 @@ export function Workspace({
       ? 0
       : (notifications?.unreadCount ?? 0)
     : alerts(state, 'customer').filter((item) => !item.read).length;
+
+  const demoEntries = showcaseProjects
+    ? Object.entries(showcaseProjects)
+    : project
+      ? ([[project, { customer: c }]] as const)
+      : [];
+
   const projectEntries: ProjectEntry[] = backend
     ? (sessions?.sessions ?? []).map((session) => ({
         id: session.id,
@@ -91,70 +98,64 @@ export function Workspace({
         status: session.projectStatus || (session.tzApproved ? 'Подбор исполнителя' : 'Черновик'),
         budget: session.budgetMax ?? undefined,
       }))
-    : showcaseProjects
-      ? Object.entries(showcaseProjects).map(([id, { customer }]) => {
-          const selected = state.selections?.[id];
-          const team = Object.values(state.accounts).find((a) => a.identity === selected);
-          const invite = state.invites.find((i) => i.id === id);
-          return {
-            id,
-            title: text(customer, 'problem') || 'Новый проект',
-            status:
-              team?.projects[id]?.status ||
-              (selected
-                ? 'Исполнитель выбран'
-                : invite?.status ||
-                  (customer.publishedAt
-                    ? 'На бирже'
-                    : customer.approval
-                      ? 'Подбор исполнителя'
-                      : 'Черновик')),
-            budget: customer.priceMax ? Number(customer.priceMax) : undefined,
-          };
-        })
-      : [];
+    : demoEntries.map(([id, entry]) => {
+        const customer = id === project ? c : entry.customer;
+        const selected = state.selections?.[id];
+        const team = Object.values(state.accounts).find((a) => a.identity === selected);
+        const invite = state.invites.find((i) => i.id === id);
+        return {
+          id,
+          title: text(customer, 'problem') || text(customer, 'goal') || 'Новый проект',
+          status:
+            team?.projects[id]?.status ||
+            (selected
+              ? 'Исполнитель выбран'
+              : invite?.status ||
+                (customer.publishedAt
+                  ? 'На бирже'
+                  : customer.approval
+                    ? 'Подбор исполнителя'
+                    : 'Черновик')),
+          budget: customer.priceMax ? Number(customer.priceMax) : undefined,
+        };
+      });
   const hasProjects = projectEntries.length > 0;
+
   function selectProject(id: string) {
     if (backend) {
       switcher.mutate(id, {
         onSuccess: (ok) => {
           if (!ok) return;
-          setProjectsOpen(false);
           navigate('client-dashboard');
         },
       });
       return;
     }
-    update((draft) => {
-      const entry = draft.showcaseProjects?.[id];
-      if (!entry) return;
-      draft.customer = entry.customer;
-      draft.publication = entry.publication;
-      draft.orderId = id;
-    });
-    setProjectsOpen(false);
+    if (showcaseProjects && id !== project) {
+      update((draft) => {
+        const entry = draft.showcaseProjects?.[id];
+        if (!entry) return;
+        draft.customer = entry.customer;
+        draft.publication = entry.publication;
+        draft.orderId = id;
+      });
+    }
     navigate('client-dashboard');
   }
+
   const navigation = (
     <>
       <Link href={path('home-client') + '#request'}>
         <Plus />
         Новый проект
       </Link>
-      {hasProjects ? (
-        <button type="button" onClick={() => setProjectsOpen(true)}>
-          <FolderOpen />
-          Мои проекты · {projectEntries.length}
-        </button>
-      ) : (
-        <Link
-          href={path('client-dashboard')}
-          aria-current={screen === 'client-dashboard' ? 'page' : undefined}
-        >
-          <FolderOpen />
-          Мои проекты
-        </Link>
-      )}
+      <Link
+        href={path('client-projects')}
+        aria-current={['client-projects', 'client-dashboard'].includes(screen) ? 'page' : undefined}
+      >
+        <FolderOpen />
+        Мои проекты{hasProjects && ' · ' + projectEntries.length}
+      </Link>
       <Link
         href={path('client-match')}
         aria-current={screen === 'client-match' ? 'page' : undefined}
@@ -223,7 +224,9 @@ export function Workspace({
     </>
   );
   const content =
-    screen === 'client-chat' ? (
+    screen === 'client-projects' ? (
+      <Projects rows={projectEntries} open={selectProject} />
+    ) : screen === 'client-chat' ? (
       <Inbox side="customer" />
     ) : screen === 'client-notifications' ? (
       <Notifications side="customer" />
@@ -274,11 +277,10 @@ export function Workspace({
             );
           })
         ) : (
-          <article>
-            <h2>Пока нет сохранённых команд</h2>
-            <p>Нажмите на закладку в карточке подрядчика.</p>
+          <EmptyState subject="bookmark" title="Пока нет сохранённых команд">
+            <p>Сохраняйте подрядчиков с подходящими кейсами, чтобы позже сравнить команды.</p>
             <Link href={path('client-match')}>Найти подрядчика</Link>
-          </article>
+          </EmptyState>
         )}
       </section>
     ) : (
@@ -292,13 +294,7 @@ export function Workspace({
       : title;
   const trail = projectPage && (
     <div className={s.trail}>
-      {hasProjects ? (
-        <button type="button" className={s.projectPicker} onClick={() => setProjectsOpen(true)}>
-          Все заказы · {projectEntries.length} <ChevronDown size={16} />
-        </button>
-      ) : (
-        <Link href={path('client-dashboard')}>Мои проекты</Link>
-      )}
+      <Link href={path('client-projects')}>Мои проекты</Link>
       <span>/</span>
       {tabs.find(([id]) => id === screen)?.[1]}
     </div>
@@ -313,53 +309,96 @@ export function Workspace({
     </nav>
   );
   return (
-    <>
-      <Frame
-        role="client"
-        barTitle={exchange}
-        breadcrumb={trail}
-        title={heading.length > 95 ? heading.slice(0, 92) + '…' : heading}
-        intro={intro || (heading !== title ? title : undefined)}
-        navigation={navigation}
-        toolbar={toolbar}
-        tabs={tabsBar}
-      >
-        <div
-          key={screen === 'client-done' ? 'client-done' : project}
-          style={{ display: 'contents' }}
+    <Frame
+      role="client"
+      barTitle={exchange}
+      breadcrumb={trail}
+      title={heading.length > 95 ? heading.slice(0, 92) + '…' : heading}
+      intro={intro || (heading !== title ? title : undefined)}
+      navigation={navigation}
+      toolbar={toolbar}
+      tabs={tabsBar}
+    >
+      <div key={screen === 'client-done' ? 'client-done' : project} style={{ display: 'contents' }}>
+        {content}
+      </div>
+    </Frame>
+  );
+}
+
+function Projects({ rows, open }: { rows: ProjectEntry[]; open: (id: string) => void }) {
+  const navigate = useNavigate();
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('');
+  const shown = rows.filter(
+    (row) =>
+      (!filter || row.status === filter) &&
+      row.title.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  if (!rows.length) {
+    return (
+      <EmptyState subject="folder" title="Пока нет проектов">
+        <p>
+          Опишите, что отнимает время у вашей команды. Поможем составить задание и найти
+          исполнителя.
+        </p>
+        <button type="button" className="primary" onClick={() => navigate('home-client')}>
+          Создать проект <ArrowRight />
+        </button>
+      </EmptyState>
+    );
+  }
+  return (
+    <section className={s.orders} aria-label="Список проектов">
+      <div className={s.tools}>
+        <label>
+          <Search />
+          <input
+            type="search"
+            aria-label="Поиск проектов"
+            placeholder="Поиск по названию"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <SelectField
+          aria-label="Статус проекта"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
         >
-          {content}
-        </div>
-      </Frame>
-      <Dialog.Root open={projectsOpen} onOpenChange={setProjectsOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay className={s.overlay} />
-          <Dialog.Content className={s.modal} aria-describedby={undefined}>
-            <Dialog.Close aria-label="Закрыть">
-              <X />
-            </Dialog.Close>
-            <Dialog.Title>Мои проекты</Dialog.Title>
-            {projectEntries.length > 0 && (
-              <div className={s.orders}>
-                {projectEntries.map(({ id, title, status, budget }) => (
-                  <button
-                    type="button"
-                    key={id}
-                    aria-current={id === project ? 'true' : undefined}
-                    onClick={() => selectProject(id)}
-                  >
-                    <strong>{title}</strong>
-                    <span>
-                      {status}
-                      {budget && ' · ' + budget.toLocaleString('ru-RU') + ' ₽'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-    </>
+          <option value="">Все статусы</option>
+          {[...new Set(rows.map((row) => row.status))].map((status) => (
+            <option key={status}>{status}</option>
+          ))}
+        </SelectField>
+      </div>
+      <div className={s.columns}>
+        <span>Проект</span>
+        <span>Статус</span>
+        <span>Бюджет</span>
+      </div>
+      {shown.map((row) => (
+        <button type="button" key={row.id} onClick={() => open(row.id)}>
+          <strong>{row.title}</strong>
+          <span>{row.status}</span>
+          <b>{row.budget ? row.budget.toLocaleString('ru-RU') + ' ₽' : 'По договорённости'}</b>
+          <ArrowRight />
+        </button>
+      ))}
+      {!shown.length && (
+        <EmptyState subject="search" title="По этим условиям проектов нет">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setFilter('');
+              setSearch('');
+            }}
+          >
+            Сбросить фильтры
+          </button>
+        </EmptyState>
+      )}
+    </section>
   );
 }

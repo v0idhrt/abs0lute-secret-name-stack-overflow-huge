@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { type Account, type PortfolioCase, useDemo } from '@/entities/session';
+import { CaseGallery } from '@/shared/ui/case-gallery';
 import { Button } from '@/shared/ui/kit';
 import { documents, history, labels, problem, readDocument } from '../model/cases';
 import { Card } from './cabinet';
@@ -77,12 +78,14 @@ export function CaseReview({ account, item }: { account: Account; item: Portfoli
             </div>
           ),
       )}
+      <CaseGallery title={fields.title} photos={(item.photos ?? []).map((id) => ({ id }))} />
       <CaseHistory item={item} />
       {item.status === 'На проверке' && (
         <>
           <label className="field">
             <span>Комментарий по кейсу</span>
             <textarea
+              placeholder="Что следует исправить в кейсе?"
               rows={3}
               value={note}
               onChange={(e) => {

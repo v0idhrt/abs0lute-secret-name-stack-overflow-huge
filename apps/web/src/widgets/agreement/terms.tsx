@@ -36,6 +36,23 @@ const options: Record<string, string[]> = {
   payment: ['По приёмке', 'По этапам'],
   direction: ['Рост', 'Снижение'],
 };
+const examples: Record<string, string> = {
+  amount: '350000',
+  weeks: '8',
+  scope: 'Например, настроить импорт заявок из CRM',
+  stages: 'Анализ, прототип, пилот и запуск',
+  responsibility: 'Кто предоставляет данные и согласует результат?',
+  acceptance: 'Как проверим готовность работы?',
+  changes: 'Где фиксируем изменения объёма и сроков?',
+  cancel: 'Как оплатим уже выполненные этапы?',
+  metric: 'Время обработки заявки',
+  unit: 'минуты',
+  baseline: '30',
+  plan: 'Замерим время на первых 50 заявках',
+  source: 'Отчёт CRM за октябрь',
+  method: 'Среднее время от создания до закрытия заявки',
+  owner: 'Руководитель отдела продаж',
+};
 const metrics = ['', '2', '3'];
 
 function groups(safe: boolean, count: number) {
@@ -169,10 +186,11 @@ export function Editor({
                       ))}
                     </SelectField>
                   ) : text ? (
-                    <textarea rows={2} {...props} />
+                    <textarea rows={2} placeholder={examples[key]} {...props} />
                   ) : (
                     <input
                       {...props}
+                      placeholder={examples[key]}
                       type={number ? 'number' : date ? 'date' : 'text'}
                       min={number ? (key === 'baseline' ? 0 : 1) : undefined}
                       step={key === 'baseline' ? 'any' : undefined}

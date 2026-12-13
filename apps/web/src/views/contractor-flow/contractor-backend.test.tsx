@@ -5,6 +5,23 @@ import { App } from '@/App';
 import { createQueryClient } from '@/core/query-client';
 import { CONTRACTOR_REFRESH_TOKEN_KEY, CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
 
+const idbStore = new Map<string, unknown>();
+vi.mock('idb-keyval', () => ({
+  get: vi.fn(async (key: string) => idbStore.get(key)),
+  set: vi.fn(async (key: string, value: unknown) => {
+    idbStore.set(key, value);
+  }),
+  del: vi.fn(async (key: string) => {
+    idbStore.delete(key);
+  }),
+  setMany: vi.fn(async (entries: [string, unknown][]) => {
+    for (const [key, value] of entries) idbStore.set(key, value);
+  }),
+  delMany: vi.fn(async (keys: string[]) => {
+    for (const key of keys) idbStore.delete(key);
+  }),
+}));
+
 const order = {
   id: 'order-demo-bi-sales-margin',
   sessionId: '00000000-0000-4000-8000-000000000112',
@@ -268,10 +285,12 @@ function route(url: string) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('contractor backend wiring', () => {
   beforeEach(() => {
+    idbStore.clear();
     window.history.replaceState(null, '', '/');
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -319,7 +338,11 @@ describe('contractor backend wiring', () => {
       </QueryClientProvider>,
     );
 
-    const open = await screen.findByRole('button', { name: 'Открыть проект' });
+    const open = await screen.findByRole('button', {
+      name: /BI-отчётность по продажам и марже/,
+    });
+    expect(open).toHaveTextContent('В работе');
+    expect(open).toHaveTextContent('650');
     fireEvent.click(open);
 
     await waitFor(() => {
@@ -328,10 +351,192 @@ describe('contractor backend wiring', () => {
     await waitFor(() => {
       expect(screen.getByText('Исполнение сделки')).toBeInTheDocument();
     });
+    expect(screen.getByText('Следующий шаг')).toBeInTheDocument();
+    expect(screen.getByText('Этапы и критерии приёмки')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Передать материалы' })).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Передать результат на приёмку' }),
     ).toBeInTheDocument();
+  });
+
+  it('shows customer-proposed offer action cue on compact project rows', async () => {
+    const negotiatingDeal = {
+      ...deal,
+      safeDealStatus: 'negotiating_terms',
+      offerVersions: [
+        {
+          version: 1,
+          proposedByRole: 'customer',
+          scopeOfWork: 'Обновлённый объём',
+          costRub: 700000,
+          paymentTerms: 'По этапам',
+          timelineDays: 35,
+          startCondition: 'После резервирования',
+          expectedDeliverables: 'Витрина',
+          acceptanceCriteria: 'Критерии приёмки',
+          milestones: [],
+          changeManagementOrder: 'Письменно',
+          cancellationTerms: 'По этапам',
+        },
+      ],
+    };
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if (pathname.endsWith('/deals')) return json({ deals: [negotiatingDeal] });
+      return json(route(url));
+    });
+
+    window.history.replaceState(null, '', '/contractor/projects');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    const status = await screen.findByText('Проверьте условия заказчика');
+    expect(status).toHaveAttribute('data-action', 'true');
+  });
+
+  it('uploads case photos via IndexedDB and syncs photo:<id> mediaLinks while rendering gallery', async () => {
+    let createdPayload: Record<string, unknown> | undefined;
+    const savedCases: Record<string, unknown>[] = [
+      {
+        id: 'case-existing-1',
+        title: 'Синхронизация складов',
+        projectKind: 'commercial',
+        nonCommercialSubtype: null,
+        clientIndustry: 'Логистика',
+        businessProblem: 'Ручной учёт остатков',
+        solutionType: 'Интеграция',
+        usedAi: false,
+        solutionDescription: 'Автоматический обмен с 1С',
+        servicesProvided: ['Разработка ИИ-решений'],
+        technologies: ['Python', 'PostgreSQL'],
+        contractorRole: 'Ведущий разработчик',
+        contractorContribution: 'Архитектура и код',
+        periodLabel: '2026',
+        resultDescription: 'Ускорили инвентаризацию в 4 раза',
+        costRub: 500000,
+        executionLegalEntityName: null,
+        executionLegalEntityInn: null,
+        executionLegalEntityRelationNote: null,
+        mediaLinks: ['contour', 'https://github.com/example/private-repo'],
+        isNda: false,
+        publicDisclosureScope: {
+          hideClientName: false,
+          hideProjectCost: false,
+          hideArchitectureDetails: false,
+          allowedResultSummary: null,
+        },
+        supportingDocuments: [],
+        verificationStatus: 'verified',
+        managerReviewComment: null,
+        createdAt: '2026-10-01T00:00:00.000Z',
+        updatedAt: '2026-10-02T00:00:00.000Z',
+      },
+    ];
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if (pathname.endsWith('/contractor/me')) return json({ ...profile, cases: savedCases });
+      if (pathname.endsWith('/contractor/me/cases') && init?.method === 'POST') {
+        createdPayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const created = {
+          id: 'case-created-2',
+          ...createdPayload,
+          supportingDocuments: [],
+          verificationStatus: 'draft',
+          managerReviewComment: null,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        };
+        savedCases.push(created);
+        return json(created);
+      }
+      return json(route(url));
+    });
+
+    window.history.replaceState(null, '', '/contractor/portfolio');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    // Lead case renders with its cover photo, ignoring non-image GitHub link
+    await waitFor(() => {
+      expect(screen.getByText('Синхронизация складов')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Ускорили инвентаризацию в 4 раза')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Увеличить фото/ })).toHaveLength(1);
+
+    // Open case editor and upload a PNG photo
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить кейс' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/case');
+    });
+
+    fireEvent.change(screen.getByLabelText('Название проекта'), {
+      target: { value: 'Новый кейс с фото' },
+    });
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => ({ close: vi.fn() })),
+    );
+    const photoInput = screen.getByLabelText('Добавить фото работы') as HTMLInputElement;
+    const photoFile = new File([new Uint8Array([137, 80, 78, 71])], 'screen.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(photoInput, { target: { files: [photoFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Удалить фото 1' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+
+    await waitFor(() => {
+      expect(createdPayload).toBeDefined();
+    });
+    const mediaLinks = createdPayload?.mediaLinks as string[];
+    expect(mediaLinks).toHaveLength(1);
+    expect(mediaLinks[0]).toMatch(/^photo:/);
+    const storedKey = `podelu-work-photo:${mediaLinks[0].slice(6)}`;
+    expect(idbStore.get(storedKey)).toBe(photoFile);
+  });
+
+  it('renders ProcessSteps on /contractor landing and compact chat composer on /contractor/chat', async () => {
+    window.history.replaceState(null, '', '/contractor');
+    const first = render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Как работает ПоДелу')).toBeInTheDocument();
+    });
+    expect(screen.getByText('01')).toBeInTheDocument();
+    expect(screen.getByText('02')).toBeInTheDocument();
+    expect(screen.getByText('03')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Кабинет/ })).toBeInTheDocument();
+    first.unmount();
+
+    window.history.replaceState(null, '', '/contractor/chat');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Добавить вложение' })).toBeInTheDocument();
+    expect(screen.getAllByText('Готовы подтвердить этап').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: 'Отправить' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Напишите сообщение')).toHaveAttribute('rows', '1');
   });
 
   it('silently refreshes expired contractor access token and revokes refresh token on logout', async () => {

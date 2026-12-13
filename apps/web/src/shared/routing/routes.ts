@@ -11,6 +11,7 @@ export const productRoutes = {
   'client-spec': '/customer/spec',
   'client-match': '/customer/match',
   'client-exchange': '/customer/exchange',
+  'client-projects': '/customer/projects',
   'client-chat': '/customer/chat',
   'client-favorites': '/customer/favorites',
   'client-notifications': '/customer/notifications',

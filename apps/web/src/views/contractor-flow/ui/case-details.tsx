@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { PortfolioCase } from '@/entities/session';
+import { ChevronDown } from '@/shared/ui/icons';
 import { Button } from '@/shared/ui/kit';
 import { type Files, readDocument, type Slot } from '../model/cases';
 import s from './verification.module.css';
@@ -36,7 +37,10 @@ export function CaseHistory({ item }: { item: PortfolioCase }) {
   if (!item.history?.length) return null;
   return (
     <details>
-      <summary>История кейса · {item.history.length}</summary>
+      <summary>
+        <ChevronDown size={16} />
+        История кейса · {item.history.length}
+      </summary>
       <ol className={s.history}>
         {item.history
           .slice()

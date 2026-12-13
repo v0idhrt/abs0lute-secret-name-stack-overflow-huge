@@ -146,6 +146,22 @@ export function contractorWorkFormatLabel(value: string) {
   return workFormat[value] ?? 'Удалённо';
 }
 
+const EXAMPLE_CASE_COVERS = new Set(['contour', 'metric', 'studio']);
+const DIRECT_IMAGE_URL_RE = /^https?:\/\/.+\.(webp|png|jpe?g)(\?.*)?$/i;
+
+function extractCasePhotoId(link: string): string | null {
+  if (link.startsWith('photo:')) return link.slice(6) || null;
+  if (
+    EXAMPLE_CASE_COVERS.has(link) ||
+    link.startsWith('data:image/') ||
+    link.startsWith('/') ||
+    DIRECT_IMAGE_URL_RE.test(link)
+  ) {
+    return link;
+  }
+  return null;
+}
+
 export function contractorCaseFields(item: ContractorPortfolioCase): Record<string, string> {
   const documents: PortfolioCase['documents'] = {};
   for (const document of item.supportingDocuments ?? []) {
@@ -158,6 +174,7 @@ export function contractorCaseFields(item: ContractorPortfolioCase): Record<stri
     if (slot && !documents[slot])
       documents[slot] = { id: document.id, name: document.fileName ?? 'Документ' };
   }
+  const externalMediaLinks = (item.mediaLinks ?? []).filter((link) => !extractCasePhotoId(link));
   return {
     type: item.projectKind === 'commercial' ? 'Коммерческий' : 'Некоммерческий',
     title: item.title,
@@ -172,6 +189,7 @@ export function contractorCaseFields(item: ContractorPortfolioCase): Record<stri
     entity: item.executionLegalEntityName ?? '',
     entityRelation: item.executionLegalEntityRelationNote ?? '',
     nda: item.isNda ? 'yes' : '',
+    ...(externalMediaLinks.length ? { externalMediaLinks: externalMediaLinks.join('\n') } : {}),
     summary: [
       item.clientIndustry,
       item.periodLabel,
@@ -198,12 +216,17 @@ export function contractorCase(item: ContractorPortfolioCase): PortfolioCase {
     if (slot && !documents[slot])
       documents[slot] = { id: document.id, name: document.fileName ?? 'Документ' };
   }
+  const photos = (item.mediaLinks ?? []).flatMap((link) => {
+    const photoId = extractCasePhotoId(link);
+    return photoId ? [photoId] : [];
+  });
   return {
     id: item.id,
     status:
       caseStatus[item.verificationStatus] ??
       CASE_VERIFICATION_STATUS_LABELS[item.verificationStatus],
     fields: contractorCaseFields(item),
+    photos,
     documents,
     history: [
       {
@@ -598,7 +621,8 @@ export function projectFromDeal(deal: ProjectDeal): Project {
       ),
     ].filter(Boolean),
     agreement: {
-      proposer: 'contractor',
+      proposer:
+        deal.offerVersions.at(-1)?.proposedByRole === 'customer' ? 'customer' : 'contractor',
       revision: [deal.updatedAt, deal.safeDealStatus ?? deal.externalStatus ?? '', stageCount].join(
         ':',
       ),

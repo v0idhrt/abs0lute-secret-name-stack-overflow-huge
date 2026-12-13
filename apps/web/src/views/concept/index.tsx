@@ -17,14 +17,12 @@ import {
   ArrowUpRight,
   Check,
   CircleHelp,
-  FileText,
   Lightbulb,
   Plus,
-  ScanSearch,
   TrendingUp,
-  Users,
   X,
 } from '@/shared/ui/icons';
+import { ProcessSteps } from '@/shared/ui/process-steps';
 import s from './concept.module.css';
 
 const choices = [
@@ -62,11 +60,13 @@ function RelatedCases({ problem }: { problem: string }) {
   const ranked = [
     ...published.map((item) => ({
       ...item,
+      cover: undefined,
       score: 1 + tokens.filter((w) => item.title.toLowerCase().includes(w.slice(0, 5))).length * 3,
       source: 'Проверенный кейс',
     })),
-    ...Object.values(caseExamples).map((item) => ({
+    ...Object.entries(caseExamples).map(([id, item]) => ({
       ...item,
+      cover: `/cases/${id}.webp`,
       score: item.keywords.filter((re) => re.test(problem)).length * 2,
       source: 'Демокейс',
     })),
@@ -78,15 +78,37 @@ function RelatedCases({ problem }: { problem: string }) {
     <section className={s.showcase} id="cases">
       <h2>{hasMatch ? 'Похожие проекты и их результаты' : 'Примеры проектов'}</h2>
       <div className={s.cases}>
-        {ranked.map((item, i) => (
+        {ranked.map((item) => (
           <article key={item.source + item.title}>
+            {item.cover ? (
+              <Image
+                className={s.caseCover}
+                src={item.cover}
+                width={1200}
+                height={750}
+                unoptimized
+                alt={`Интерфейс · ${item.title}`}
+              />
+            ) : (
+              <div className={s.measurement}>
+                <span>{item.title}</span>
+                <b>{item.outcome.replace('Итоговый замер — ', '')}</b>
+                <span>{item.summary}</span>
+              </div>
+            )}
             <small>
               {item.source}
               {item.score >= 2 && ' · По вашему запросу'}
             </small>
             <h3>{item.title}</h3>
-            <p>{item.summary}</p>
-            <strong>{item.outcome}</strong>
+            {item.cover ? (
+              <>
+                <p>{item.summary}</p>
+                <strong>{item.outcome}</strong>
+              </>
+            ) : (
+              <p>Результат внедрения после приёмки проекта.</p>
+            )}
           </article>
         ))}
       </div>
@@ -190,18 +212,12 @@ function RequestForm() {
 }
 
 const steps = [
+  ['Уточняем задачу', 'Вы описываете ситуацию и отвечаете на несколько вопросов о бизнесе.'],
   [
-    ScanSearch,
-    'Уточняем задачу',
-    'Вы описываете ситуацию и отвечаете на несколько вопросов о бизнесе.',
-  ],
-  [
-    FileText,
     'Готовим ТЗ',
     'Вы уточняете решение в чате, проверяете ТЗ и указываете желаемый бюджет и сроки.',
   ],
   [
-    Users,
     'Подбираем команду',
     'Вы сравниваете опыт подрядчиков и приглашаете одного или нескольких обсудить проект.',
   ],
@@ -334,18 +350,7 @@ export function Concept() {
         <RequestForm />
         <section id="how" className={s.details}>
           <h2>Как работает ПоДелу</h2>
-          <ol className={s.steps}>
-            {steps.map(([Icon, title, text], index) => (
-              <li key={title}>
-                <span>0{index + 1}</span>
-                <Icon size={28} />
-                <div>
-                  <h3>{title}</h3>
-                  <p>{text}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
+          <ProcessSteps steps={steps} />
         </section>
         <section id="faq" className={s.faq}>
           <h2>Частые вопросы</h2>

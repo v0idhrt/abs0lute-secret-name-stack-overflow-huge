@@ -41,35 +41,68 @@
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
 }
-.chat textarea {
-  border: 1px solid #dedce8;
-  border-radius: 14px;
-  resize: vertical;
-  font: inherit;
-  padding: 12px;
-  width: 100%;
-  box-sizing: border-box;
-}
-.actions {
+
+.composer,
+.file {
   display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-}
-.actions input {
+  gap: 8px;
   min-width: 0;
-  max-width: 100%;
-  font: inherit;
-  font-size: 14px;
 }
-.actions input::file-selector-button {
-  border: 0;
+.composer {
+  border: 1px solid #dedde8;
   border-radius: 22px;
-  padding: 10px 14px;
-  background: #efebff;
-  color: #413292;
+  background: white;
+  padding: 7px;
+}
+.composer:focus-within {
+  border-color: #8976e7;
+}
+.chat .composer textarea[name="message"] {
+  field-sizing: content;
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 130px;
+  padding: 8px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font: inherit;
+  font-size: 15px;
+  line-height: 22px;
+}
+.chat :is(.composer, .file) button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #666378;
   cursor: pointer;
+}
+.chat .composer button[type="submit"] {
+  background: #624dcc;
+  color: white;
+}
+.chat .composer button:hover {
+  background: #eeebff;
+  color: #4934aa;
+}
+.file {
+  font-size: 14px;
+  color: #5541b7;
+}
+.bubble time {
+  order: 1;
+  justify-self: end;
+  font-size: 11px;
+  color: #666377;
 }
 .chat button.download {
   color: #4835ab;
@@ -95,4 +128,27 @@
   border-top: 1px solid #e6e5ed;
   padding: 12px 0;
   gap: 5px;
+}
+
+.chat .file {
+  justify-self: start;
+  max-width: 100%;
+  padding-left: 12px;
+  border-radius: 12px;
+  background: #f4f2fc;
+}
+.file span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file svg {
+  flex: none;
+}
+.chat .composer textarea[name="message"]:focus-visible {
+  outline: none;
+}
+.chat .composer:has(textarea:focus) {
+  border-color: var(--pd-focus);
+  box-shadow: 0 0 0 1px var(--pd-focus);
 }

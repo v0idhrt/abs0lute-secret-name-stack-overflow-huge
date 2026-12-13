@@ -17,10 +17,6 @@
     display: flex;
     align-items: center;
   }
-  .select select::picker-icon {
-    content: none;
-    display: none;
-  }
 }
 .select > svg {
   pointer-events: none;

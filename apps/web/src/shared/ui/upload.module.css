@@ -1,0 +1,35 @@
+.upload {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  width: fit-content;
+  padding: 10px 14px;
+  border: 1px dashed #aca7c3;
+  border-radius: 10px;
+  color: #4938a4;
+  background: white;
+  font: var(--pd-caption);
+  overflow: hidden;
+}
+.upload:hover {
+  background: #f5f3ff;
+}
+.upload:focus-within {
+  outline: 2px solid var(--pd-focus);
+  outline-offset: 2px;
+}
+.upload span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload input[type="file"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}

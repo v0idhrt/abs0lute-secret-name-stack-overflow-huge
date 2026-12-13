@@ -70,9 +70,13 @@ export function readDocument(id: string) {
   return get<File>('podelu-case:' + id);
 }
 
-export async function storeDocuments(files: Files, uploads: Partial<Record<Slot, File>>) {
+export async function storeDocuments(
+  files: Files,
+  uploads: Partial<Record<Slot, File>>,
+  photos: [string, File][] = [],
+) {
   const next = { ...files };
-  const entries: [string, File][] = [];
+  const entries: [string, File][] = [...photos];
   for (const slot of documents) {
     const file = uploads[slot];
     if (!file) continue;

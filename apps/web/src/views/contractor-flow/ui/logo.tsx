@@ -5,6 +5,7 @@ import { useDemo } from '@/entities/session';
 
 import { Image } from '@/shared/routing/next-compat';
 import { Button } from '@/shared/ui/kit';
+import { Upload } from '@/shared/ui/upload';
 import ui from './cabinet.module.css';
 
 export function Logo({ value }: { value?: string | string[] }) {
@@ -66,8 +67,7 @@ export function LogoEditor() {
       <p>Фото или логотип сохраняется сразу. PNG, JPEG или WebP до 5 МБ.</p>
       <div className={ui.actions}>
         <Logo value={profile.logo} />
-        <input
-          type="file"
+        <Upload
           aria-label="Фото или логотип"
           style={{ maxWidth: '100%' }}
           disabled={busy}

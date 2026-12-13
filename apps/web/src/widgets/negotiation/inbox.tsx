@@ -1,7 +1,7 @@
 // @role заказчик, исполнитель
 
 import type { OrderChatThread } from '@app/shared';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { providerMarketOrders } from '@/entities/order';
 import {
   type AlertItem,
@@ -27,11 +27,30 @@ import {
 } from '@/entities/session';
 import { useScreenPath } from '@/shared/routing/navigation';
 import { Link, useRouter, useSearchParams } from '@/shared/routing/next-compat';
-import { Bell, Check, MessageCircle, Search } from '@/shared/ui/icons';
+import {
+  BadgeCheck,
+  Briefcase,
+  Check,
+  FileText,
+  FolderOpen,
+  MessageCircle,
+  Search,
+} from '@/shared/ui/icons';
+import { EmptyState } from '@/shared/ui/illustration';
 import { Button } from '@/shared/ui/kit';
 import { SelectField } from '@/shared/ui/select-field';
 import s from './inbox.module.css';
 import { Chat, ReplyHistory } from './negotiation';
+
+const eventIcons = {
+  chat: MessageCircle,
+  invite: Briefcase,
+  reply: MessageCircle,
+  project: FolderOpen,
+  verification: BadgeCheck,
+  case: FileText,
+  result: BadgeCheck,
+};
 
 function threadRow(thread: OrderChatThread) {
   const last = thread.messages.at(-1);
@@ -49,6 +68,14 @@ function threadRow(thread: OrderChatThread) {
 
 function query(peer: string, id: string) {
   return '?' + new URLSearchParams({ peer, order: id }).toString();
+}
+
+function messageTime(at: string) {
+  const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 }
 
 function contractorThreadRow(thread: OrderChatThread) {
@@ -99,6 +126,10 @@ function Threads({ side }: { side: InboxSide }) {
   const { data: remoteThreads } = useCustomerQuery(['threads'], customerApi.threads, {
     enabled: customer && !!backend,
   });
+  const { data: remoteNotifications } = useCustomerNotifications(customer && !!backend);
+  const markRemote = useReadCustomerNotifications();
+  const markContractor = useReadContractorAlerts();
+  const autoMarkedRef = useRef(new Set<string>());
   const base = path(customer ? 'client-chat' : 'provider-chat');
   const rows = customer
     ? backend
@@ -110,8 +141,33 @@ function Threads({ side }: { side: InboxSide }) {
   const wanted = params.get('order') || (customer ? state.customer.draftId : state.orderId);
   const requested = params.get('peer');
   const active =
-    rows.find((r) => r.id === wanted && (!requested || r.peer === requested)) ||
-    (!requested && rows[0]);
+    rows.find((r) => r.id === wanted && (!requested || r.peer === requested)) ??
+    (requested ? undefined : rows[0]);
+  const readKeys = state.active ? (state.accounts[state.active]?.readAlerts ?? []) : [];
+  const allAlerts = customer
+    ? backend
+      ? (remoteNotifications?.notifications ?? []).map(customerAlert)
+      : alerts(state, side)
+    : contractor
+      ? workspace
+        ? contractorAlerts(workspace, readKeys)
+        : []
+      : alerts(state, side);
+  const unread = allAlerts.filter((item) => item.kind === 'chat' && !item.read);
+  const opened = unread.find((item) => item.peer === active?.peer && item.id === active?.id);
+  useEffect(() => {
+    if (!opened || autoMarkedRef.current.has(opened.key)) return;
+    autoMarkedRef.current.add(opened.key);
+    if (customer && backend) {
+      markRemote.mutate([opened.key]);
+      return;
+    }
+    if (!customer && contractor) {
+      markContractor([opened.key]);
+      return;
+    }
+    update((draft) => markRead(draft, side, [opened]));
+  }, [backend, contractor, customer, markContractor, markRemote, opened, side, update]);
   if (!active && requested)
     return (
       <section className={s.empty}>
@@ -121,16 +177,14 @@ function Threads({ side }: { side: InboxSide }) {
     );
   if (!active)
     return (
-      <section className={s.empty}>
-        <MessageCircle size={32} />
-        <h2>Пока нет переписок</h2>
+      <EmptyState subject="chat" title="Пока нет переписок">
         <p>
           {customer
             ? 'Диалоги появятся, когда команды ответят на предложение.'
             : 'Откройте заказ и уточните детали у заказчика.'}
         </p>
         <Link href={path(customer ? 'client-exchange' : 'provider-market')}>Перейти на биржу</Link>
-      </section>
+      </EmptyState>
     );
   const { id } = active;
   const team = active.team;
@@ -144,6 +198,7 @@ function Threads({ side }: { side: InboxSide }) {
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
   );
+  const unreadPeers = new Set(unread.map((item) => item.peer));
   const contacts = matches
     .filter((row, i) => matches.findIndex((r) => r.peer === row.peer) === i)
     .map((row) => (row.peer === peer && !search.trim() ? active : row));
@@ -206,10 +261,15 @@ function Threads({ side }: { side: InboxSide }) {
               scroll={false}
             >
               {avatar(row.name)}
-              <span>
-                <strong>{row.name}</strong>
-                <small>{row.title}</small>
-                <small>{row.preview}</small>
+              <span title={row.title}>
+                <span className={s.contactTitle}>
+                  {unreadPeers.has(row.peer) && (
+                    <span className={s.unread} role="img" aria-label="Новые сообщения" />
+                  )}
+                  <strong>{row.name}</strong>
+                  {row.at && <time dateTime={row.at}>{messageTime(row.at)}</time>}
+                </span>
+                <small>{row.preview || row.title}</small>
               </span>
             </Link>
           ))}
@@ -236,29 +296,29 @@ function Threads({ side }: { side: InboxSide }) {
                   ? 'Предложить условия'
                   : 'К заказу'}
           </Link>
+          {projects.length > 1 ? (
+            // biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the SelectField rendered below
+            <label className={s.choose}>
+              Проект
+              <SelectField
+                value={id}
+                onChange={(e) =>
+                  router.push(base + query(peer, e.target.value), {
+                    scroll: false,
+                  })
+                }
+              >
+                {projects.map((row) => (
+                  <option value={row.id} key={row.id}>
+                    {row.title}
+                  </option>
+                ))}
+              </SelectField>
+            </label>
+          ) : (
+            <strong className={s.chatTitle}>{active.title}</strong>
+          )}
         </header>
-        {projects.length > 1 ? (
-          // biome-ignore lint/a11y/noLabelWithoutControl: the label wraps the SelectField rendered below
-          <label className={s.choose}>
-            Проект
-            <SelectField
-              value={id}
-              onChange={(e) =>
-                router.push(base + query(peer, e.target.value), {
-                  scroll: false,
-                })
-              }
-            >
-              {projects.map((row) => (
-                <option value={row.id} key={row.id}>
-                  {row.title}
-                </option>
-              ))}
-            </SelectField>
-          </label>
-        ) : (
-          <strong>{active.title}</strong>
-        )}
         {response && <ReplyHistory key={id} reply={response} />}
         {!writable && <p>Обсуждение закрыто. История доступна для чтения.</p>}
         <Chat
@@ -272,6 +332,11 @@ function Threads({ side }: { side: InboxSide }) {
       </section>
     </div>
   );
+}
+
+function EventIcon({ kind }: { kind: AlertItem['kind'] }) {
+  const Icon = eventIcons[kind];
+  return <Icon size={19} />;
 }
 
 export function Notifications({ side }: { side: InboxSide }) {
@@ -333,10 +398,9 @@ export function Notifications({ side }: { side: InboxSide }) {
         )}
       </div>
       {!list.length && (
-        <div className={s.empty}>
-          <Bell size={30} />
-          <h2>{onlyNew ? 'Всё прочитано' : 'Уведомлений пока нет'}</h2>
-        </div>
+        <EmptyState subject="bell" title={onlyNew ? 'Всё прочитано' : 'Уведомлений пока нет'}>
+          <p>Здесь появятся сообщения о новых ответах и изменениях в проектах.</p>
+        </EmptyState>
       )}
       {list.map((item) => (
         <article className={s.notice} data-unread={!item.read} key={item.key}>
@@ -351,7 +415,7 @@ export function Notifications({ side }: { side: InboxSide }) {
             }}
           >
             <span className={s.avatar}>
-              {item.kind === 'chat' ? <MessageCircle size={20} /> : <Bell size={20} />}
+              <EventIcon kind={item.kind} />
             </span>
             <span>
               <strong>{item.title}</strong>
