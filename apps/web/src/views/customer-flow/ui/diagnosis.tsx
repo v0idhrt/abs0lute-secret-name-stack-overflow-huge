@@ -6,7 +6,7 @@ import {
   UpdateCustomerCompanySchema,
 } from '@app/shared';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { del, get } from 'idb-keyval';
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
@@ -31,6 +31,7 @@ import {
 } from '@/features/web-crawler';
 import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { useRouter } from '@/shared/routing/next-compat';
+import { Action } from '@/shared/ui/flow';
 import { Form, field, str, strings } from '@/shared/ui/form';
 import { ArrowRight, Check, ChevronDown, FileText, LoaderCircle } from '@/shared/ui/icons';
 import { Illustration } from '@/shared/ui/illustration';
@@ -103,13 +104,17 @@ function Sources() {
 export function CompanyContext() {
   const { customer, value, key, save, mode, customerHydrating } = useContextData();
   const navigate = useNavigate();
+  const needsProblem = mode === 'product' && !value('problem') && !value('attachment');
   return (
     <div className={s.layout}>
       <div className={s.context}>
         <Form
-          key={String(customerHydrating)}
+          key={`${customerHydrating}:${needsProblem}`}
           draftKey={value('draftId') && value('draftId') + ':company'}
           fields={[
+            ...(needsProblem
+              ? [field('problem', 'Какую задачу хотите решить?', { type: 'textarea', max: 3000 })]
+              : []),
             field('website', 'Сайт компании', { type: 'url' }),
             field('business', 'Чем занимается компания', { type: 'textarea' }),
           ]}
@@ -117,14 +122,45 @@ export function CompanyContext() {
           label="Отправить заявку"
           submit={(values) => {
             if (mode === 'product') {
-              if (!value('draftId')) return 'Сначала опишите задачу или прикрепите ТЗ на главной';
               const parsed = UpdateCustomerCompanySchema.safeParse({
                 website: str(values, 'website'),
                 business: str(values, 'business'),
               });
               if (!parsed.success)
                 return 'Укажите сайт до 255 символов и описание до 2000 символов';
-              save({ ...parsed.data, analysisProfileReady: '' });
+              const existingDraftId = value('draftId');
+              const draftId = existingDraftId || crypto.randomUUID();
+              const existingProblem = value('problem');
+              const enteredProblem = str(values, 'problem');
+              const fallbackProblem = (
+                enteredProblem ||
+                existingProblem ||
+                parsed.data.business ||
+                value('company') ||
+                parsed.data.website ||
+                'Автоматизация бизнес-процессов'
+              ).trim();
+              const resolvedProblem =
+                fallbackProblem.length >= 5 ? fallbackProblem : 'Автоматизация бизнес-процессов';
+              save({
+                ...parsed.data,
+                ...(!existingDraftId
+                  ? {
+                      draftId,
+                      ...(!value('sessionId') ? { onboardingDraftId: draftId } : {}),
+                      segment: value('segment') || 'Есть боль, но нет решения',
+                      requestType: value('requestType') || 'knows_problem',
+                    }
+                  : {}),
+                ...(!existingProblem && !value('attachment')
+                  ? {
+                      problem: resolvedProblem,
+                      segment: value('segment') || 'Есть боль, но нет решения',
+                      requestType: value('requestType') || 'knows_problem',
+                    }
+                  : {}),
+                analysisProfileReady: '',
+              });
               navigate('client-done');
               return;
             }
@@ -155,6 +191,7 @@ const VIEWER_SHOWCASE_STEP_MS = 2100;
 
 export function Analysis() {
   const { value, save, mode, update, customerHydrating } = useContextData();
+  const queryClient = useQueryClient();
   const attachment = value('attachment');
   const router = useRouter();
   const next = useScreenPath()('client-brief');
@@ -214,7 +251,8 @@ export function Analysis() {
       setStep(1);
       let website = value('website');
       let business = value('business');
-      if (!value('analysisProfileReady') && !value('sessionId')) {
+      const targetSig = `ready:${website}|${business}`;
+      if (value('analysisProfileReady') !== targetSig) {
         let patchedWebsite = website;
         if (website || business) {
           const patched = await customerApi.updateBusinessProfile({
@@ -252,29 +290,39 @@ export function Analysis() {
         });
         ensureCurrent();
         const context = businessContext(enriched);
-        website = website ? context.website : '';
+        website = website ? context.website || patchedWebsite : '';
         business = business || context.business;
+        const doneSig = `ready:${website}|${business}`;
         update((state) => {
           syncCustomerBusiness(state, enriched);
           Object.assign(state.customer, context, {
             website,
             business,
             profileIndustry: context.industry,
-            analysisProfileReady: 'yes',
+            analysisProfileReady: doneSig,
           });
         });
       }
       setStep(2);
       if (!value('sessionId')) {
+        const rawProblem = value('problem').trim();
+        const safeRawQuery =
+          rawProblem.length >= 5 || documentId
+            ? rawProblem
+            : (business || value('company') || website || 'Автоматизация бизнес-процессов').trim();
         const session = await customerApi.startSession({
           requestType: customerRequestType(value('segment')),
-          rawQuery: value('problem'),
+          rawQuery:
+            safeRawQuery.length >= 5 || documentId
+              ? safeRawQuery
+              : 'Автоматизация бизнес-процессов',
           documentIds: documentId ? [documentId] : [],
           websiteUrl: website || undefined,
           businessDescription: business || undefined,
         });
         ensureCurrent();
         update((state) => syncDiagnosticSession(state, session));
+        void queryClient.invalidateQueries({ queryKey: ['customer-flow'] });
       }
       setStep(stages.length - 1);
     },
@@ -432,7 +480,28 @@ function watchStep(refresh: () => void) {
 }
 
 export function Brief() {
+  const { value, mode, customerHydrating } = useContextData();
+  const real = mode === 'product';
+  const sessionId = value('sessionId');
+  if (real && !customerHydrating && !sessionId) {
+    return (
+      <section className={s.panel}>
+        <h2>Анализ заявки ещё не завершён</h2>
+        <p>Запустите анализ заявки, чтобы подготовить вопросы брифа и сохранить проект.</p>
+        <div className={s.actions}>
+          <Action primary to={value('draftId') ? 'client-done' : 'client-company'}>
+            Запустить анализ заявки
+          </Action>
+        </div>
+      </section>
+    );
+  }
+  return <BriefForm key={`${customerHydrating}:${sessionId}`} />;
+}
+
+function BriefForm() {
   const { customer, value, key, save, mode, update, customerHydrating } = useContextData();
+  const queryClient = useQueryClient();
   const { mutateAsync: submitBrief } = useMutation({
     mutationFn: async (answers: Answers) => {
       const sessionId = value('sessionId');
@@ -563,6 +632,7 @@ export function Brief() {
                     if (workspace) syncCustomerBusiness(state, workspace);
                     syncDiagnosticSession(state, session, workspace?.documents);
                   });
+                  void queryClient.invalidateQueries({ queryKey: ['customer-flow'] });
                   draft.clear();
                   navigate('client-review');
                 } catch (issue) {

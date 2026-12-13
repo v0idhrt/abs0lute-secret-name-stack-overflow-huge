@@ -1,13 +1,17 @@
 // @role исполнитель, менеджер
 
-import { useState } from 'react';
-import type { PortfolioCase } from '@/entities/session';
+import { useContext, useState } from 'react';
+import { type PortfolioCase, useDemo } from '@/entities/session';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { ChevronDown } from '@/shared/ui/icons';
 import { Button } from '@/shared/ui/kit';
 import { type Files, readDocument, type Slot } from '../model/cases';
 import s from './verification.module.css';
 
 export function DocumentLink({ file }: { file: NonNullable<Files[Slot]> }) {
+  const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const [failed, setFailed] = useState(false);
   async function download() {
     setFailed(false);
@@ -28,7 +32,13 @@ export function DocumentLink({ file }: { file: NonNullable<Files[Slot]> }) {
       <Button variant="outline" onClick={download}>
         Скачать · {file.name}
       </Button>
-      {failed && <p role="alert">Файл недоступен в этом браузере. Загрузите его повторно.</p>}
+      {failed && (
+        <p role="alert">
+          {isDemoUi
+            ? 'Файл недоступен в этом браузере. Загрузите его повторно.'
+            : 'Не удалось открыть файл. Попробуйте загрузить его повторно.'}
+        </p>
+      )}
     </>
   );
 }

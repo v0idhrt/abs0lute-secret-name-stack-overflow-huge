@@ -67,7 +67,13 @@ function Download({
       <button className={s.download} type="button" onClick={download}>
         Скачать {file.name} · {Math.ceil(file.size / 1024)} КБ
       </button>
-      {failed && <span role="alert">Файл недоступен в этом браузере.</span>}
+      {failed && (
+        <span role="alert">
+          {remote
+            ? 'Не удалось скачать файл. Попробуйте ещё раз.'
+            : 'Файл недоступен в этом браузере.'}
+        </span>
+      )}
     </>
   );
 }
@@ -87,6 +93,7 @@ export function Chat({
 }) {
   const { state, update } = useDemo();
   const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const backend = useCustomerConnection();
   const contractor = useContractorConnection();
   const query = useQueryClient();
@@ -108,7 +115,6 @@ export function Chat({
     !customer &&
     state.active &&
     state.accounts[state.active]?.identity === team.identity &&
-    team.verification === 'approved' &&
     !!messages;
   if (!writable && !ownArchive) return null;
 
@@ -261,7 +267,7 @@ export function Chat({
               disabled={busy}
               aria-label="Добавить вложение"
               title={
-                remoteThreadId
+                remoteThreadId || !isDemoUi
                   ? 'Файл до 10 МБ · хранится на сервере проекта'
                   : 'Файл до 10 МБ · хранится в этом браузере'
               }

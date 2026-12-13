@@ -106,7 +106,11 @@ function proposalRequest(
 export function contractorWorkActions(deal: ProjectDeal | undefined): WorkAction[] {
   if (!deal || deal.format !== 'safe_deal') return [];
   const status = deal.safeDealStatus;
-  if (status === 'returned_for_rework' || status === 'in_progress') return ['materials', 'deliver'];
+  if (status === 'disputed' || status === 'partially_completed' || status === 'cancelled')
+    return [];
+  if (status === 'returned_for_rework' || status === 'in_progress')
+    return ['materials', 'deliver', 'dispute'];
+  if (status === 'delivered' || status === 'under_acceptance') return ['materials', 'dispute'];
   return [];
 }
 
@@ -218,6 +222,24 @@ export function useContractorRemote(state: ContractorProjectState | undefined) {
               input.note || 'Материалы этапа',
               input.file,
             );
+          return;
+        }
+        if (action === 'dispute') {
+          const note = input.note.trim();
+          if (note.length < 4) throw new Error('Опишите суть спора или вопроса к куратору');
+          const stage =
+            deal?.stages?.find((item) =>
+              ['in_progress', 'in_rework', 'under_acceptance', 'delivered'].includes(item.status),
+            ) ?? null;
+          await contractorApi.openDispute(dealId, {
+            category: 'other',
+            stageId: stage?.id ?? null,
+            description: note.slice(0, 3000),
+            relatedCriteriaIds: [],
+            evidence: [],
+            desiredResolution: 'Помощь куратора по текущему этапу сделки',
+          });
+          if (input.file) await contractorApi.uploadMaterial(dealId, 'dispute', note, input.file);
           return;
         }
         throw new Error('Действие недоступно для текущего состояния сделки');

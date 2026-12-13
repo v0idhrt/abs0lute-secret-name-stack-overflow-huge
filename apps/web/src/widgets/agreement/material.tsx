@@ -53,7 +53,11 @@ export function MaterialLink({
     }
   }
   return failed ? (
-    <span role="alert">Файл недоступен в этом браузере</span>
+    <span role="alert">
+      {download
+        ? 'Не удалось скачать файл. Попробуйте ещё раз.'
+        : 'Файл недоступен в этом браузере'}
+    </span>
   ) : (
     <button type="button" onClick={open}>
       Скачать · {file.name}

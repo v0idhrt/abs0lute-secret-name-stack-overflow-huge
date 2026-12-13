@@ -1,6 +1,6 @@
 // @role заказчик
 
-import { type ReactNode, useSyncExternalStore } from 'react';
+import { type ReactNode, useContext, useSyncExternalStore } from 'react';
 import {
   customerErrorMessage,
   useCustomerAction,
@@ -9,6 +9,7 @@ import {
   useCustomerProject,
   useDemo,
 } from '@/entities/session';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { Action } from '@/shared/ui/flow';
 import { Bookmark, Check, X } from '@/shared/ui/icons';
 import { EmptyState } from '@/shared/ui/illustration';
@@ -17,6 +18,7 @@ import { type Candidate, list, send, sendCustomerInvitations } from '../model/pr
 import { approved, text } from '../model/specification';
 import e from './exchange.module.css';
 import { Catalog, Market } from './market';
+import { OnboardingGate } from './onboarding-gate';
 import s from './project.module.css';
 
 const sections = {
@@ -39,6 +41,9 @@ export function Exchange({
   open: (value: { team: Candidate; caseIndex?: number }) => void;
 }) {
   const { state, update } = useDemo();
+  const mode = useContext(NavigationMode);
+  const real = mode === 'product';
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const c = state.customer;
   const backend = useCustomerConnection();
   const { data: project } = useCustomerProject();
@@ -107,16 +112,7 @@ export function Exchange({
     }
   }
   const draft = !ready ? (
-    <div className={e.box}>
-      <strong>Сначала утвердите актуальную версию ТЗ</strong>
-      {c.draftId ? (
-        <Action to={c.confirmed ? 'client-spec' : 'client-review'}>
-          {c.confirmed ? 'Проверить ТЗ' : 'К диагностике'}
-        </Action>
-      ) : (
-        <Action to="home-client">Описать задачу</Action>
-      )}
-    </div>
+    <OnboardingGate c={c} real={real} compact boxClass={e.box} />
   ) : chosen ? (
     <div className={e.box}>
       Исполнитель выбран ·{' '}
@@ -286,7 +282,7 @@ export function Exchange({
         <Action to="client-dashboard">Главная заказчика</Action>
         {ready && <Action to="client-spec">ТЗ №{c.version || '1'}</Action>}
         {active === 'catalog' && (
-          <small>{backend ? 'Ориентиры каталога' : 'Ориентиры каталога · демоданные'}</small>
+          <small>{isDemoUi ? 'Ориентиры каталога · демоданные' : 'Ориентиры каталога'}</small>
         )}
       </div>
     </div>

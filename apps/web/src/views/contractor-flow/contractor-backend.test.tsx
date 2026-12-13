@@ -399,7 +399,7 @@ describe('contractor backend wiring', () => {
     expect(status).toHaveAttribute('data-action', 'true');
   });
 
-  it('uploads case photos via IndexedDB and syncs photo:<id> mediaLinks while rendering gallery', async () => {
+  it('encodes case photos as cross-browser data:image/... URLs in mediaLinks instead of local photo:<uuid>', async () => {
     let createdPayload: Record<string, unknown> | undefined;
     const savedCases: Record<string, unknown>[] = [
       {
@@ -504,9 +504,9 @@ describe('contractor backend wiring', () => {
     });
     const mediaLinks = createdPayload?.mediaLinks as string[];
     expect(mediaLinks).toHaveLength(1);
-    expect(mediaLinks[0]).toMatch(/^photo:/);
-    const storedKey = `podelu-work-photo:${mediaLinks[0].slice(6)}`;
-    expect(idbStore.get(storedKey)).toBe(photoFile);
+    expect(mediaLinks[0]).toMatch(/^data:image\/png;base64,/);
+    expect(mediaLinks[0]).not.toMatch(/^photo:/);
+    expect(idbStore.size).toBe(0);
   });
 
   it('renders ProcessSteps on /contractor landing and compact chat composer on /contractor/chat', async () => {
@@ -607,5 +607,352 @@ describe('contractor backend wiring', () => {
     expect(logoutBody).toContain('rt_contractor_rotated_refresh_token_999999');
     expect(window.localStorage.getItem(CONTRACTOR_TOKEN_KEY)).toBeNull();
     expect(window.localStorage.getItem(CONTRACTOR_REFRESH_TOKEN_KEY)).toBeNull();
+  });
+
+  it('keeps access to active projects, deal stages and chats when verificationStatus becomes pending_review', async () => {
+    const pendingProfile = { ...profile, verificationStatus: 'pending_review' };
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if (pathname.endsWith('/contractor/me')) return json(pendingProfile);
+      return json(route(url));
+    });
+
+    window.history.replaceState(null, '', '/contractor/projects');
+    const first = render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    const projectRow = await screen.findByRole('button', {
+      name: /BI-отчётность по продажам и марже/,
+    });
+    expect(screen.getByText('Юридические данные на проверке')).toBeInTheDocument();
+    fireEvent.click(projectRow);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/work');
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Исполнение сделки')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Деморежим/)).not.toBeInTheDocument();
+    first.unmount();
+
+    window.history.replaceState(null, '', '/contractor/chat');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Готовы подтвердить этап').length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.getByText('Юридические данные на проверке')).toBeInTheDocument();
+  });
+
+  it('selects the matching chat thread by orderId when navigating from an order card', async () => {
+    const secondOrder = {
+      ...order,
+      id: 'order-demo-crm-sync',
+      sessionId: '00000000-0000-4000-8000-000000000222',
+      title: 'Синхронизация CRM и телефонии',
+      publicCompanyLabel: 'ООО «АльфаТех»',
+    };
+    const secondThread = {
+      ...thread,
+      id: 'thread-demo-2',
+      sessionId: secondOrder.sessionId,
+      orderId: secondOrder.id,
+      dealId: null,
+      projectTitle: secondOrder.title,
+      customerDisplayLabel: 'ООО «АльфаТех»',
+      messages: [
+        {
+          id: 'message-2',
+          threadId: 'thread-demo-2',
+          senderUserId: order.createdByUserId,
+          senderRole: 'customer',
+          senderName: 'Ирина',
+          body: 'Уточняем схему вебхуков CRM',
+          isSystem: false,
+          createdAt: '2026-12-10T12:00:00.000Z',
+        },
+      ],
+    };
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if (pathname.endsWith('/matching/marketplace/orders'))
+        return json({ orders: [order, secondOrder], canSubmitBid: true, bidBlockedReason: null });
+      if (pathname.endsWith('/matching/threads')) return json({ threads: [thread, secondThread] });
+      if (pathname.endsWith(`/collaboration/threads/${secondThread.id}`))
+        return json({
+          ...collaboration,
+          threadId: secondThread.id,
+          sessionId: secondOrder.sessionId,
+          projectTitle: secondOrder.title,
+          customerDisplayLabel: secondThread.customerDisplayLabel,
+          proposalVersions: [],
+          formatNegotiation: {
+            ...collaboration.formatNegotiation,
+            threadId: secondThread.id,
+            sessionId: secondOrder.sessionId,
+            linkedDealId: null,
+            lifecycleStatus: 'negotiating',
+          },
+        });
+      return json(route(url));
+    });
+
+    window.history.replaceState(null, '', '/contractor/market');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Синхронизация CRM и телефонии')).toBeInTheDocument();
+    });
+    const viewButtons = screen.getAllByRole('button', { name: 'Смотреть заказ' });
+    fireEvent.click(viewButtons[1]);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/order');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Уточнить детали перед оценкой' }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/chat');
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'ООО «АльфаТех»' })).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('Уточняем схему вебхуков CRM').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('connects /contractor/review to the real manager API (login -> queue -> approve)', async () => {
+    const pendingApplicant = {
+      ...profile,
+      id: 'contractor-applicant-77',
+      displayName: 'ООО «Вектор ИТ»',
+      verificationStatus: 'pending_review',
+      legalProfile: {
+        ...profile.legalProfile,
+        legalStatus: 'legal_entity',
+        inn: '7707083893',
+        legalName: 'ООО «Вектор ИТ»',
+        ogrnOrOgrnip: '1027700132195',
+        representativeFullName: 'Петров Пётр Петрович',
+        representativePosition: 'Директор',
+        authorityConfirmed: true,
+        selfEmployedStatusConfirmed: false,
+      },
+      financialDiscrepancyAlert: {
+        hasDiscrepancy: false,
+        claimedPortfolioCostRub: 0,
+        reportedRevenueRub: null,
+        ratio: null,
+        explanationHint: '',
+      },
+      customDictionaryProposals: [],
+      professionalReputation: {
+        verifiedCommercialCasesCount: 0,
+        verifiedNdaCasesCount: 0,
+        nonCommercialCasesCount: 0,
+        verifiedAchievementsCount: 0,
+        score: 0,
+        summaryLabel: 'Портфолио формируется',
+      },
+      transactionalReputation: {
+        level: 'no_safe_deals',
+        totalSafeDealsCount: 0,
+        completedSafeDealsCount: 0,
+        onTimeProjectsCount: 0,
+        contractorFaultDelaysCount: 0,
+        justifiedClaimsCount: 0,
+        verifiedMetricsProjectsCount: 0,
+        achievedKpiProjectsCount: 0,
+        completionRatePercent: null,
+        onTimeRatePercent: null,
+        rankingModifier: 0,
+        summaryLabel: 'Нет безопасных сделок',
+      },
+    };
+    let currentStatus = 'pending_review';
+    let decidePayload: Record<string, unknown> | undefined;
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if (pathname.endsWith('/auth/login/manager') && init?.method === 'POST') {
+        return json({
+          token: 'manager-jwt-token',
+          expiresAt: '2026-12-14T00:00:00.000Z',
+          user: {
+            id: '00000000-0000-4000-8000-000000000009',
+            role: 'manager',
+            email: 'manager@demo.platform.ru',
+            fullName: 'Менеджер Проверки',
+            isDemo: false,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        });
+      }
+      if (pathname.endsWith('/contractor/manager/applications')) {
+        return json({
+          items: [
+            {
+              contractor: { ...pendingApplicant, verificationStatus: currentStatus },
+              relatedLegalEntities: [],
+              duplicateDocumentFlagsCount: 0,
+              pendingCasesCount: 0,
+            },
+          ],
+          recentDocumentAccessLog: [],
+        });
+      }
+      if (
+        pathname.endsWith(`/contractor/manager/applications/${pendingApplicant.id}/decide`) &&
+        init?.method === 'POST'
+      ) {
+        decidePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+        currentStatus = String(decidePayload.decision);
+        return json({ ...pendingApplicant, verificationStatus: currentStatus });
+      }
+      return json(route(url));
+    });
+
+    window.localStorage.removeItem(CONTRACTOR_TOKEN_KEY);
+    window.history.replaceState(null, '', '/contractor/review');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Вход в кабинет менеджера')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Email'), {
+      target: { value: 'manager@demo.platform.ru' },
+    });
+    fireEvent.change(screen.getByLabelText('Пароль'), {
+      target: { value: 'ManagerDemo2026!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Войти в кабинет менеджера' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Кабинет менеджера')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Менеджер · демо/)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: 'ООО «Вектор ИТ»' }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Допустить' }));
+
+    await waitFor(() => {
+      expect(decidePayload).toBeDefined();
+    });
+    expect(decidePayload?.decision).toBe('approved');
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent('Допущен');
+    });
+  });
+
+  it('does not leak seeded demo orders on /contractor/market in product mode when unauthenticated', async () => {
+    window.localStorage.removeItem(CONTRACTOR_TOKEN_KEY);
+    window.history.replaceState(null, '', '/contractor/market');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Войдите, чтобы смотреть актуальные заказы')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Показаны исходные демозаказы/)).not.toBeInTheDocument();
+  });
+
+  it('connects /contractor/curator to the real curator API (login -> queue -> checkpoint)', async () => {
+    let checkpointPayload: Record<string, unknown> | undefined;
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url, 'http://localhost').pathname;
+      if (pathname.endsWith('/auth/login/curator') && init?.method === 'POST') {
+        return json({
+          token: 'curator-jwt-token',
+          expiresAt: '2026-12-14T00:00:00.000Z',
+          user: {
+            id: '00000000-0000-4000-8000-000000000010',
+            role: 'curator',
+            email: 'curator@demo.platform.ru',
+            fullName: 'Куратор Сделок',
+            isDemo: false,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        });
+      }
+      if (pathname.endsWith('/deals/curator/queue')) {
+        return json({
+          deals: [deal],
+          openDisputesCount: 0,
+          pendingMetricsValidationCount: 0,
+          overdueDealsCount: 0,
+        });
+      }
+      if (
+        pathname.endsWith(`/deals/curator/deals/${deal.id}/checkpoint`) &&
+        init?.method === 'POST'
+      ) {
+        checkpointPayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return json(deal);
+      }
+      return json(route(url));
+    });
+
+    window.localStorage.removeItem(CONTRACTOR_TOKEN_KEY);
+    window.history.replaceState(null, '', '/contractor/curator');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Вход в кабинет куратора')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Email'), {
+      target: { value: 'curator@demo.platform.ru' },
+    });
+    fireEvent.change(screen.getByLabelText('Пароль'), {
+      target: { value: 'CuratorDemo2026!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Войти в кабинет куратора' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Кабинет куратора')).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 2, name: 'Интеграция 1С и Битрикс24' }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Согласовать план сделки' }));
+
+    await waitFor(() => {
+      expect(checkpointPayload).toBeDefined();
+    });
+    expect(checkpointPayload?.action).toBe('approve_offer_and_plan');
   });
 });

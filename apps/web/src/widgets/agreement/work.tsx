@@ -1,6 +1,6 @@
 // @role заказчик, исполнитель, куратор
 
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useContext, useState } from 'react';
 import { providerMarketOrders } from '@/entities/order';
 import {
   type Account,
@@ -17,6 +17,7 @@ import {
   workRoles,
   workVersion,
 } from '@/entities/session';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { ChevronDown } from '@/shared/ui/icons';
 import { Illustration } from '@/shared/ui/illustration';
 import { Button } from '@/shared/ui/kit';
@@ -39,8 +40,15 @@ const labels: Record<string, string> = {
 };
 
 export function Work(props: Props) {
+  const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const [preview, setPreview] = useState(false);
-  const sample = props.role === 'contractor' && providerMarketOrders.some((o) => o.id === props.id);
+  const sample =
+    !props.remote &&
+    isDemoUi &&
+    props.role === 'contractor' &&
+    providerMarketOrders.some((o) => o.id === props.id);
   const role = sample && preview ? 'customer' : props.role;
   const project = props.team.projects[props.id];
   return (
@@ -60,7 +68,9 @@ export function Work(props: Props) {
 }
 
 function Stage({ team, id, role, remote }: Props) {
-  const { updateAgreement } = useDemo();
+  const { state, updateAgreement } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const p = team.projects[id];
   const [action, choose] = useState<WorkAction>();
   const [error, setError] = useState('');
@@ -77,7 +87,7 @@ function Stage({ team, id, role, remote }: Props) {
     ? {
         delay: 'Ожидает переноса срока',
         cancel: 'Запрошена отмена',
-        dispute: 'Открыт спор',
+        dispute: 'Спор на рассмотрении куратора',
       }[request.kind]
     : p.status;
   const balance =
@@ -124,7 +134,11 @@ function Stage({ team, id, role, remote }: Props) {
       });
       if (issue) setError(issue);
     } catch {
-      setError('Не удалось сохранить действие. Проверьте хранилище браузера.');
+      setError(
+        remote || !isDemoUi
+          ? 'Не удалось сохранить действие. Попробуйте ещё раз.'
+          : 'Не удалось сохранить действие. Проверьте хранилище браузера.',
+      );
     } finally {
       setBusy(false);
     }
@@ -137,7 +151,7 @@ function Stage({ team, id, role, remote }: Props) {
           {p.status === 'Принят' && <Illustration subject="trophy" />}
           Исполнение сделки
         </h2>
-        <small>Куратор · Елена</small>
+        <small>{!remote && isDemoUi ? 'Куратор · Елена' : 'Сопровождение куратора'}</small>
       </div>
       <div className={s.overview}>
         <div>
@@ -166,7 +180,11 @@ function Stage({ team, id, role, remote }: Props) {
             ? 'Заказчик должен зарезервировать сумму сделки.'
             : p.status === 'Принят'
               ? 'Ожидаем подтверждения расчёта заказчиком.'
-              : 'Ожидаем действия участников сделки.'}
+              : p.status === 'Спор на рассмотрении куратора'
+                ? 'Операции по сделке приостановлены до решения куратора.'
+                : p.status === 'Выполнен частично'
+                  ? 'Сделка завершена частично по согласованным этапам.'
+                  : 'Ожидаем действия участников сделки.'}
         </p>
       )}
       {request && (
@@ -274,7 +292,9 @@ function Stage({ team, id, role, remote }: Props) {
           <strong>Критерии приёмки</strong> · {p.terms.acceptance}
         </p>
       </details>
-      <small>Деморежим · Деньги не переводятся. Файлы хранятся в этом браузере.</small>
+      {!remote && isDemoUi && (
+        <small>Деморежим · Деньги не переводятся. Файлы хранятся в этом браузере.</small>
+      )}
       <details>
         <summary>
           <ChevronDown size={16} />

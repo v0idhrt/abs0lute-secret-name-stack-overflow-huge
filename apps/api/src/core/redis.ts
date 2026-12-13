@@ -19,6 +19,9 @@ export function getRedis(): Redis {
       connectTimeout: 3_000,
       lazyConnect: false,
     });
+    redisInstance.on('error', () => {
+      // Callers handle Redis unavailability via fallback; avoid unhandled error events.
+    });
   }
   return redisInstance;
 }

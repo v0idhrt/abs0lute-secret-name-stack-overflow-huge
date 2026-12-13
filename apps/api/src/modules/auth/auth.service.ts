@@ -452,27 +452,26 @@ export async function getCurrentUserFromHeader(authHeader: string | undefined): 
 
 async function findCustomerByPhone(phone: string) {
   const user = await getAuthRepository().findByPhone(phone);
-  if (user && user.role !== 'customer') {
-    if (isSwitchableAccount(user) && user.customerProfile !== null) {
-      return user;
-    }
-    recordDomainEvent('auth', 'customer_phone', 'role_mismatch');
-    throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
+  if (!user) return null;
+  if (user.role === 'customer') return user;
+  if (isSwitchableAccount(user)) {
+    return user.customerProfile !== null ? user : null;
   }
-  return user;
+  recordDomainEvent('auth', 'customer_phone', 'role_mismatch');
+  throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
 }
 
 export async function sendCustomerPhoneCode(
   input: SendCustomerPhoneCodeRequest,
 ): Promise<SendCustomerPhoneCodeResponse> {
   const existing = await resolveOtpUser({ phone: input.phone, role: 'customer' });
-  const devCode = issuePhoneCode(input.phone);
+  const devCode = await issuePhoneCode(input.phone);
   recordDomainEvent('auth', 'customer_phone_code_sent', 'ok');
   return {
     normalizedPhone: input.phone,
     isExistingAccount: existing !== null,
     expiresInSeconds: PHONE_CODE_TTL_SECONDS,
-    devCode,
+    ...(devCode !== undefined ? { devCode } : {}),
   };
 }
 
@@ -480,30 +479,76 @@ export async function verifyCustomerPhoneCode(
   input: VerifyCustomerPhoneCodeRequest,
 ): Promise<CustomerPhoneVerifyResponse> {
   const existing = await resolveOtpUser({ phone: input.phone, role: 'customer' });
-  consumePhoneCode(input.phone, input.code);
+  await consumePhoneCode(input.phone, input.code);
   const repository = getAuthRepository();
-  const user = existing
-    ? existing.role === 'customer'
-      ? existing
-      : await repository.updateRolesAndProfiles(existing.id, { role: 'customer' })
-    : await repository.create({
+  const defaultCustomerProfile: CustomerProfile = {
+    companyName: input.companyName?.trim() || 'Компания заказчика',
+    companyWebsite: input.companyWebsite?.trim() || null,
+    businessDescription: input.businessDescription?.trim() || null,
+    position: null,
+    industry: null,
+    businessGoal: null,
+  };
+
+  let user: StoredAuthUser;
+  let reusedExistingAccount = false;
+
+  if (existing) {
+    reusedExistingAccount = true;
+    const customerProfile = existing.customerProfile ?? defaultCustomerProfile;
+    if (!existing.customerProfile) {
+      await ensureCustomerBusinessProfileForRoleActivation({
+        userId: existing.id,
+        fullName: existing.fullName,
+        phone: existing.phone,
+        companyName: customerProfile.companyName,
+        website: customerProfile.companyWebsite,
+        businessDescription: customerProfile.businessDescription,
+      });
+    }
+    user =
+      existing.role === 'customer' && existing.customerProfile
+        ? existing
+        : await repository.updateRolesAndProfiles(existing.id, {
+            role: 'customer',
+            customerProfile,
+          });
+  } else {
+    const existingByPhone = await repository.findByPhone(input.phone);
+    if (existingByPhone && isSwitchableAccount(existingByPhone)) {
+      reusedExistingAccount = true;
+      const customerProfile = existingByPhone.customerProfile ?? defaultCustomerProfile;
+      await ensureCustomerBusinessProfileForRoleActivation({
+        userId: existingByPhone.id,
+        fullName: existingByPhone.fullName,
+        phone: existingByPhone.phone,
+        companyName: customerProfile.companyName,
+        website: customerProfile.companyWebsite,
+        businessDescription: customerProfile.businessDescription,
+      });
+      user = await repository.updateRolesAndProfiles(existingByPhone.id, {
+        role: 'customer',
+        customerProfile,
+      });
+    } else {
+      user = await repository.create({
         phone: input.phone,
         email: `phone-${input.phone.replace(/\D+/g, '')}-${randomUUID().slice(0, 8)}@customer.local`,
         passwordHash: hashPassword(randomUUID()),
         role: 'customer',
         fullName: input.fullName.trim(),
-        customerProfile: {
-          companyName: input.companyName?.trim() || 'Компания заказчика',
-          companyWebsite: input.companyWebsite?.trim() || null,
-          businessDescription: input.businessDescription?.trim() || null,
-          position: null,
-          industry: null,
-          businessGoal: null,
-        },
+        customerProfile: defaultCustomerProfile,
       });
+    }
+  }
+
   const session = await createSession(user, 'customer');
-  recordDomainEvent('auth', existing ? 'customer_phone_login' : 'customer_phone_registered', 'ok');
-  return { ...session, reusedExistingAccount: existing !== null };
+  recordDomainEvent(
+    'auth',
+    reusedExistingAccount ? 'customer_phone_login' : 'customer_phone_registered',
+    'ok',
+  );
+  return { ...session, reusedExistingAccount };
 }
 
 export { resetPhoneVerificationCodesForTests } from './phone-codes';
@@ -571,27 +616,26 @@ export async function findExecutorById(id: string): Promise<ExecutorUser | null>
 
 async function findExecutorByPhone(phone: string) {
   const user = await getAuthRepository().findByPhone(phone);
-  if (user && user.role !== 'executor') {
-    if (isSwitchableAccount(user) && user.executorProfile !== null) {
-      return user;
-    }
-    recordDomainEvent('auth', 'executor_phone', 'role_mismatch');
-    throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
+  if (!user) return null;
+  if (user.role === 'executor') return user;
+  if (isSwitchableAccount(user)) {
+    return user.executorProfile !== null ? user : null;
   }
-  return user;
+  recordDomainEvent('auth', 'executor_phone', 'role_mismatch');
+  throw new AppError('ROLE_MISMATCH', 'Этот номер телефона привязан к аккаунту другой роли', 403);
 }
 
 export async function sendExecutorPhoneCode(
   input: SendExecutorPhoneCodeRequest,
 ): Promise<SendExecutorPhoneCodeResponse> {
   const existing = await resolveOtpUser({ phone: input.phone, role: 'executor' });
-  const devCode = issuePhoneCode(`executor:${input.phone}`);
+  const devCode = await issuePhoneCode(`executor:${input.phone}`);
   recordDomainEvent('auth', 'executor_phone_code_sent', 'ok');
   return {
     normalizedPhone: input.phone,
     isExistingAccount: existing !== null,
     expiresInSeconds: PHONE_CODE_TTL_SECONDS,
-    devCode,
+    ...(devCode !== undefined ? { devCode } : {}),
   };
 }
 
@@ -611,33 +655,83 @@ export async function verifyExecutorPhoneCode(
   input: VerifyExecutorPhoneCodeRequest,
 ): Promise<ExecutorPhoneVerifyResponse> {
   const existing = await resolveOtpUser({ phone: input.phone, role: 'executor' });
-  consumePhoneCode(`executor:${input.phone}`, input.code);
+  await consumePhoneCode(`executor:${input.phone}`, input.code);
+  const repository = getAuthRepository();
+  const defaultExecutorProfile: ExecutorProfile = {
+    specialization: 'ИТ-специалист',
+    experienceLevel: 'junior',
+    skills: ['ИТ'],
+    mentorReady: false,
+    bio: null,
+    verifiedCasesCount: 0,
+  };
+
   if (existing) {
+    const executorProfile = existing.executorProfile ?? defaultExecutorProfile;
+    if (!existing.executorProfile) {
+      await ensureContractorProfileForRoleActivation({
+        userId: existing.id,
+        fullName: existing.fullName,
+        phone: existing.phone,
+        displayName: existing.fullName,
+        specialization: executorProfile.specialization,
+        skills: executorProfile.skills,
+        bio: executorProfile.bio,
+        city: null,
+        mentorReady: executorProfile.mentorReady,
+        inn: null,
+        preferredOrganizationId: null,
+      });
+    }
     const activeExecutor =
-      existing.role === 'executor'
+      existing.role === 'executor' && existing.executorProfile
         ? existing
-        : await getAuthRepository().updateRolesAndProfiles(existing.id, { role: 'executor' });
+        : await repository.updateRolesAndProfiles(existing.id, {
+            role: 'executor',
+            executorProfile,
+          });
     recordDomainEvent('auth', 'executor_phone_login', 'ok');
     return { ...(await createSession(activeExecutor, 'executor')), reusedExistingAccount: true };
   }
+
+  const existingByPhone = await repository.findByPhone(input.phone);
+  if (existingByPhone && isSwitchableAccount(existingByPhone)) {
+    if (input.email) {
+      await ensureAvailableEmail(normalizeEmail(input.email), existingByPhone.id);
+    }
+    const executorProfile = existingByPhone.executorProfile ?? defaultExecutorProfile;
+    await ensureContractorProfileForRoleActivation({
+      userId: existingByPhone.id,
+      fullName: existingByPhone.fullName,
+      phone: existingByPhone.phone,
+      displayName: input.fullName.trim() || existingByPhone.fullName,
+      specialization: executorProfile.specialization,
+      skills: executorProfile.skills,
+      bio: executorProfile.bio,
+      city: null,
+      mentorReady: executorProfile.mentorReady,
+      inn: null,
+      preferredOrganizationId: null,
+    });
+    const activeExecutor = await repository.updateRolesAndProfiles(existingByPhone.id, {
+      role: 'executor',
+      executorProfile,
+    });
+    recordDomainEvent('auth', 'executor_phone_login', 'ok');
+    return { ...(await createSession(activeExecutor, 'executor')), reusedExistingAccount: true };
+  }
+
   const email = input.email
     ? normalizeEmail(input.email)
     : `phone-${input.phone.slice(1)}-${randomUUID()}@executor.local`;
   await ensureAvailableEmail(email);
-  const user = await getAuthRepository().create({
+  const user = await repository.create({
     role: 'executor',
     phone: input.phone,
     email,
     passwordHash: hashPassword(randomUUID()),
     fullName: input.fullName,
-    executorProfile: {
-      specialization: 'ИТ-специалист',
-      experienceLevel: 'junior',
-      skills: ['ИТ'],
-      mentorReady: false,
-      bio: null,
-      verifiedCasesCount: 0,
-    },
+    executorProfile: defaultExecutorProfile,
   });
   recordDomainEvent('auth', 'executor_phone_registered', 'ok');
   return { ...(await createSession(user)), reusedExistingAccount: false };
@@ -816,7 +910,11 @@ function assertDevOtpAllowed(
   { phone, role }: RequestPhoneOtp,
   existing: StoredAuthUser | null,
 ): void {
-  if (config.NODE_ENV === 'production' && !(existing?.isDemo && isDemoPhoneForRole(phone, role))) {
+  if (
+    config.NODE_ENV === 'production' &&
+    !config.OTP_DEV_FALLBACK &&
+    !(existing?.isDemo && isDemoPhoneForRole(phone, role))
+  ) {
     const demoPhone = role === 'executor' ? '+7 900 000-00-01' : '+7 900 000-00-00';
     throw new AppError(
       'SMS_UNAVAILABLE',
@@ -827,7 +925,11 @@ function assertDevOtpAllowed(
 }
 
 async function resolveOtpUser(input: RequestPhoneOtp): Promise<StoredAuthUser | null> {
-  if (config.NODE_ENV === 'production' && !isDemoPhoneForRole(input.phone, input.role)) {
+  if (
+    config.NODE_ENV === 'production' &&
+    !config.OTP_DEV_FALLBACK &&
+    !isDemoPhoneForRole(input.phone, input.role)
+  ) {
     assertDevOtpAllowed(input, null);
   }
   const existing =
@@ -840,7 +942,7 @@ async function resolveOtpUser(input: RequestPhoneOtp): Promise<StoredAuthUser | 
 
 export async function requestPhoneOtp(input: RequestPhoneOtp) {
   const existing = await resolveOtpUser(input);
-  const challenge = issuePhoneOtp(input.phone, input.role);
+  const challenge = await issuePhoneOtp(input.phone, input.role);
   recordDomainEvent('auth', 'otp_request', 'ok');
   return { ...challenge, existingUser: existing !== null };
 }
@@ -865,13 +967,13 @@ async function phoneOtpSession(user: StoredAuthUser, role: SwitchableAccountRole
 
 export async function verifyPhoneOtp(input: VerifyPhoneOtp) {
   const existing = await resolveOtpUser(input);
-  const challenge = consumePhoneOtp(input.phone, input.role, input.code);
+  const challenge = await consumePhoneOtp(input.phone, input.role, input.code);
   if (!existing) {
     recordDomainEvent('auth', 'otp_verify', 'registration_required');
     return {
       status: 'registration_required' as const,
       phone: input.phone,
-      verificationToken: issuePhoneRegistration(challenge),
+      verificationToken: await issuePhoneRegistration(challenge),
     };
   }
   const session = await phoneOtpSession(existing, input.role);
@@ -880,17 +982,90 @@ export async function verifyPhoneOtp(input: VerifyPhoneOtp) {
 }
 
 export async function completePhoneRegistration(input: CompletePhoneRegistration) {
-  const phone = getPhoneRegistration(input.verificationToken, input.role);
+  const phone = await getPhoneRegistration(input.verificationToken, input.role);
   assertDevOtpAllowed({ phone, role: input.role }, null);
+  const repository = getAuthRepository();
+  const existingByPhone = await repository.findByPhone(phone);
+
+  if (existingByPhone) {
+    const canActivateCustomer =
+      input.role === 'customer' &&
+      isSwitchableAccount(existingByPhone) &&
+      existingByPhone.customerProfile === null;
+    const canActivateExecutor =
+      input.role === 'executor' &&
+      isSwitchableAccount(existingByPhone) &&
+      existingByPhone.executorProfile === null;
+
+    if (!canActivateCustomer && !canActivateExecutor) {
+      throw new AppError('PHONE_ALREADY_EXISTS', 'Номер телефона уже зарегистрирован', 409);
+    }
+
+    if (input.email) {
+      await ensureAvailableEmail(normalizeEmail(input.email), existingByPhone.id);
+    }
+
+    await consumePhoneRegistration(input.verificationToken, input.role);
+
+    if (canActivateCustomer) {
+      const customerProfile: CustomerProfile = {
+        companyName: 'Компания заказчика',
+        companyWebsite: null,
+        businessDescription: null,
+        position: null,
+        industry: null,
+        businessGoal: null,
+      };
+      await ensureCustomerBusinessProfileForRoleActivation({
+        userId: existingByPhone.id,
+        fullName: existingByPhone.fullName,
+        phone: existingByPhone.phone,
+        companyName: customerProfile.companyName,
+      });
+      const updated = await repository.updateRolesAndProfiles(existingByPhone.id, {
+        role: 'customer',
+        customerProfile,
+      });
+      const session = await phoneOtpSession(updated, 'customer');
+      recordDomainEvent('auth', 'otp_complete_registration', 'activated_customer_role');
+      return session;
+    }
+
+    const executorProfile: ExecutorProfile = {
+      specialization: 'ИТ-специалист',
+      experienceLevel: 'junior',
+      skills: ['ИТ'],
+      mentorReady: false,
+      bio: null,
+      verifiedCasesCount: 0,
+    };
+    await ensureContractorProfileForRoleActivation({
+      userId: existingByPhone.id,
+      fullName: existingByPhone.fullName,
+      phone: existingByPhone.phone,
+      displayName: input.fullName.trim() || existingByPhone.fullName,
+      specialization: executorProfile.specialization,
+      skills: executorProfile.skills,
+      bio: executorProfile.bio,
+      city: null,
+      mentorReady: executorProfile.mentorReady,
+      inn: null,
+      preferredOrganizationId: null,
+    });
+    const updated = await repository.updateRolesAndProfiles(existingByPhone.id, {
+      role: 'executor',
+      executorProfile,
+    });
+    const session = await phoneOtpSession(updated, 'executor');
+    recordDomainEvent('auth', 'otp_complete_registration', 'activated_executor_role');
+    return session;
+  }
+
   const email = normalizeEmail(
     input.email ?? `phone-${phone.slice(1)}-${randomUUID()}@${input.role}.local`,
   );
-  const repository = getAuthRepository();
   await ensureAvailableEmail(email);
-  if (await repository.findByPhone(phone)) {
-    throw new AppError('PHONE_ALREADY_EXISTS', 'Номер телефона уже зарегистрирован', 409);
-  }
-  consumePhoneRegistration(input.verificationToken, input.role);
+  await consumePhoneRegistration(input.verificationToken, input.role);
   const user = await repository.create({
     role: input.role,
     phone,

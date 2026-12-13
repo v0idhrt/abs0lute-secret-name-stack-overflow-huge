@@ -91,10 +91,22 @@ export function syncDiagnosticSession(
   const sameSession = c.sessionId === session.id;
   const pairs = session.diagnosisPairs ?? [];
   const tz = session.tzDocument;
+  const spec =
+    !tz && session.status === 'completed' ? (session.result?.technicalSpec ?? null) : null;
+  const specSection = (...ids: string[]) =>
+    spec?.sections.find((item) => ids.includes(item.id))?.content ?? '';
+  const fallbackResult = !pairs.length && session.status === 'completed' ? session.result : null;
+  const hasBriefDone =
+    session.status !== 'questioning' ||
+    Boolean(session.brief) ||
+    pairs.length > 0 ||
+    Boolean(session.result);
   const ranges = session.deadline ?? tz;
   const documentId = session.attachedDocumentIds[0] ?? '';
   const document = documents.find((item) => item.id === documentId);
   const fileName = document?.originalName ?? (c.documentId === documentId ? c.fileName : '');
+  const previousAnalysisReady =
+    typeof c.analysisProfileReady === 'string' ? c.analysisProfileReady : '';
   for (const key of Object.keys(c)) {
     if (key.startsWith('chat:')) delete c[key];
   }
@@ -107,8 +119,40 @@ export function syncDiagnosticSession(
       'ПоДелу · ' + item.changes.join(' · '),
     ];
   }
+  const resolvedProblems = pairs.length
+    ? pairs.map((pair) => pair.problem)
+    : fallbackResult
+      ? [fallbackResult.taskCard.confirmedProblem || session.rawQuery]
+      : [];
+  const resolvedCauses = pairs.length
+    ? pairs.map((pair) => pair.cause)
+    : fallbackResult
+      ? [fallbackResult.taskCard.rootCauses.map((item) => item.cause).join('; ')]
+      : [];
+  const resolvedTargets = pairs.length
+    ? pairs.map((pair) => pair.target)
+    : fallbackResult
+      ? [fallbackResult.taskCard.desiredOutcome]
+      : [];
+  const resolvedSolutions = pairs.length
+    ? pairs.map((pair) => pair.solution)
+    : fallbackResult
+      ? [fallbackResult.aiAssessment.suggestedNextStep || fallbackResult.aiAssessment.rationale]
+      : [];
+  const resolvedReasons = pairs.length
+    ? pairs.map((pair) => pair.reason)
+    : fallbackResult
+      ? [fallbackResult.aiAssessment.rationale]
+      : [];
+  const resolvedAiNeeds = pairs.length
+    ? pairs.map((pair) => pair.aiNeeded)
+    : fallbackResult
+      ? [fallbackResult.aiAssessment.isAiNeeded ? 'Нужно проверить на пилоте' : 'Не требуется']
+      : [];
   Object.assign(c, session.brief, session.companyContext, {
     sessionId: session.id,
+    sessionStatus: session.status,
+    briefDone: hasBriefDone ? 'yes' : '',
     draftId: session.id,
     businessRequestId: session.businessRequestId,
     businessProfileId: session.businessProfileId,
@@ -120,39 +164,67 @@ export function syncDiagnosticSession(
     attachment: documentId ? 'doc:' + documentId : '',
     fileName: documentId ? fileName : '',
     pairIds: pairs.map((pair) => pair.id),
-    problems: pairs.map((pair) => pair.problem),
-    causes: pairs.map((pair) => pair.cause),
-    targets: pairs.map((pair) => pair.target),
-    solutions: pairs.map((pair) => pair.solution),
-    reasons: pairs.map((pair) => pair.reason),
-    aiNeeds: pairs.map((pair) => pair.aiNeeded),
-    estimatePriceMin: String(session.estimate?.priceMin ?? ''),
-    estimatePriceMax: String(session.estimate?.priceMax ?? ''),
+    problems: resolvedProblems,
+    causes: resolvedCauses,
+    targets: resolvedTargets,
+    solutions: resolvedSolutions,
+    reasons: resolvedReasons,
+    aiNeeds: resolvedAiNeeds,
+    estimatePriceMin: String(session.estimate?.priceMin ?? spec?.estimatedBudgetRange.minRub ?? ''),
+    estimatePriceMax: String(session.estimate?.priceMax ?? spec?.estimatedBudgetRange.maxRub ?? ''),
     estimateWeeksMin: String(session.estimate?.weeksMin ?? ''),
     estimateWeeksMax: String(session.estimate?.weeksMax ?? ''),
-    context: tz?.context ?? '',
-    goal: tz?.goal ?? '',
-    scope: tz?.scope ?? '',
-    acceptance: tz?.acceptance ?? '',
-    requirements: tz?.requirements ?? '',
+    context:
+      tz?.context ??
+      (spec ? specSection('business_context', 'context') || spec.executiveSummary : ''),
+    goal:
+      tz?.goal ??
+      (spec ? specSection('outcome', 'goal') || session.result?.taskCard.desiredOutcome || '' : ''),
+    scope:
+      tz?.scope ??
+      (spec
+        ? [specSection('problem'), specSection('approach')].filter(Boolean).join('\n\n') ||
+          spec.executiveSummary
+        : ''),
+    acceptance:
+      tz?.acceptance ??
+      (spec
+        ? specSection('acceptance', 'outcome') || session.result?.taskCard.desiredOutcome || ''
+        : ''),
+    requirements:
+      tz?.requirements ??
+      (spec
+        ? [specSection('requirements'), specSection('integrations')].filter(Boolean).join('\n\n')
+        : ''),
     deliverables: tz?.deliverables ?? '',
-    timeline: tz?.timeline ?? '',
+    timeline: tz?.timeline ?? (spec ? specSection('timeline_budget', 'timeline') : ''),
     risks: tz?.risks ?? '',
-    version: String(tz?.version ?? ''),
-    confirmed: tz?.confirmed ? 'yes' : '',
-    approval: String(tz?.approvedVersion ?? ''),
-    notes: tz?.notes ?? '',
-    priceMin: String(tz?.budgetMin ?? ''),
-    priceMax: String(tz?.budgetMax ?? ''),
+    version: String(tz?.version ?? (spec ? spec.version || 1 : '')),
+    confirmed: tz?.confirmed || spec ? 'yes' : '',
+    approval: String(tz?.approvedVersion ?? (spec?.approvedAt ? spec.version || 1 : '')),
+    notes: tz?.notes ?? session.result?.customerNote ?? '',
+    priceMin: String(
+      tz?.budgetMin ?? spec?.definedBudgetRub ?? spec?.estimatedBudgetRange.minRub ?? '',
+    ),
+    priceMax: String(
+      tz?.budgetMax ?? spec?.definedBudgetRub ?? spec?.estimatedBudgetRange.maxRub ?? '',
+    ),
     weeksMin: String(ranges?.weeksMin ?? ''),
     weeksMax: String(ranges?.weeksMax ?? ''),
   });
-  if (!sameSession || !tz?.approvedVersion) c.picked = [];
+  const isApproved = Boolean(tz?.approvedVersion || (spec && spec.approvedAt));
+  if (!sameSession || !isApproved) c.picked = [];
   c.contextSources = ['problem', 'fileName', 'website', 'business', 'profileIndustry'].filter(
     (key) => c[key],
   );
   delete c.onboardingDraftId;
-  delete c.analysisProfileReady;
+  const syncedWebsite = typeof c.website === 'string' ? c.website : '';
+  const syncedBusiness = typeof c.business === 'string' ? c.business : '';
+  if (previousAnalysisReady === `ready:${syncedWebsite}|${syncedBusiness}`) {
+    c.analysisProfileReady = previousAnalysisReady;
+  } else {
+    delete c.analysisProfileReady;
+  }
 }
 
 export async function loadCustomerSession(token?: string, preferredSessionId?: string) {
@@ -191,6 +263,8 @@ export function startCustomerProjectDraft(
     ...preserved,
     ...request,
     onboardingDraftId: request.draftId,
+    sessionStatus: '',
+    briefDone: '',
   };
   delete state.pendingRequest;
   delete state.customerProject;
@@ -267,7 +341,7 @@ export function activateCustomerProject(
 ) {
   if (state.customer.sessionId !== session.id) {
     const { userId, favorites, readAlerts } = state.customer;
-    state.customer = { userId, favorites, readAlerts };
+    state.customer = { userId, favorites, readAlerts, sessionStatus: '', briefDone: '' };
   }
   syncDiagnosticSession(state, session, documents);
   state.customerProject = project;

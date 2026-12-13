@@ -177,13 +177,16 @@ export const customerApi = {
     json(auth.otp['complete-registration'].$post({ json: { ...data, role: 'customer' } })),
   async logout() {
     const refreshToken = getCustomerRefreshToken();
-    clearCustomerTokens();
     try {
       await auth.logout.$post({ json: refreshToken ? { refreshToken } : {} });
     } catch {
-      /* Local tokens are already cleared; ignore transient logout network errors. */
+      /* Ignore transient logout network errors; local tokens are cleared in finally. */
+    } finally {
+      clearCustomerTokens();
     }
   },
+  switchRole: (targetRole: 'customer' | 'executor') =>
+    jsonWithAuth((authOptions) => auth['switch-role'].$post({ json: { targetRole } }, authOptions)),
   me: (token?: string) => jsonWithAuth((authOptions) => auth.me.$get({}, authOptions), token),
   updateAccount: (data: UpdateCustomerAccountRequest) =>
     jsonWithAuth((authOptions) => auth.me.$patch({ json: data }, authOptions)),

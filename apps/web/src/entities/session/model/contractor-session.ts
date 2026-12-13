@@ -246,11 +246,17 @@ export function contractorAccountFrom(
   const projects = Object.fromEntries(
     deals.deals.map((deal) => [deal.sourceOrderId ?? deal.sessionId, projectFromDeal(deal)]),
   );
+  const mappedVerification =
+    profile.verificationStatus === 'draft' && legal.legalStatus === 'individual_no_status'
+      ? 'unresolved'
+      : (verification[profile.verificationStatus] ?? 'none');
+  const preservedLogo =
+    profile.avatarUrl || (typeof previous?.profile.logo === 'string' ? previous.profile.logo : '');
   return {
     name: user.fullName,
     company: profile.displayName,
     identity: profile.id,
-    verification: verification[profile.verificationStatus] ?? 'none',
+    verification: mappedVerification,
     favorites: previous?.favorites ?? [],
     readAlerts: previous?.readAlerts ?? [],
     legalDraft: previous?.legalDraft,
@@ -273,10 +279,12 @@ export function contractorAccountFrom(
       minBudget: profile.minBudgetRub === null ? '' : String(profile.minBudgetRub),
       website: profile.website ?? '',
       professionalLink: profile.githubUrl ?? '',
-      portfolioLink: '',
+      portfolioLink: profile.website ?? profile.githubUrl ?? '',
+      logo: preservedLogo,
       achievements: profile.achievements.map((item) => item.title).join('; '),
       email: user.email,
       mail: profile.settings.emailNotifications ? 'yes' : '',
+      hideTeamSize: profile.settings.hideExactTeamSizePublicly ? 'yes' : '',
       headline: profile.headline,
     },
     legal: {
@@ -438,6 +446,7 @@ const safeStatus: Record<string, string> = {
   returned_for_rework: 'Нужна доработка',
   accepted: 'Принят',
   completed: 'Принят',
+  partially_completed: 'Выполнен частично',
   awaiting_efficiency_evaluation: 'Принят',
   metrics_submitted: 'Принят',
   metrics_verified: 'Принят',
@@ -445,7 +454,7 @@ const safeStatus: Record<string, string> = {
   efficiency_not_evaluated: 'Принят',
   awaiting_customer_action: 'Принят',
   cancelled: 'Отменён',
-  disputed: 'В работе',
+  disputed: 'Спор на рассмотрении куратора',
 };
 
 const lifecycleStatus: Record<string, string> = {
@@ -641,7 +650,7 @@ export function projectFromState(
   deal: ProjectDeal | undefined = state.deal ?? undefined,
   collaboration: ThreadCollaborationStateResponse | null = state.collaboration,
 ): Project | undefined {
-  if (!deal && !collaboration?.proposalVersions.length) return undefined;
+  if (!deal && !collaboration?.proposalVersions?.length) return undefined;
   const tzVersion = String(
     collaboration?.currentTzVersion ?? deal?.agreedTzSnapshot.version ?? '1',
   );

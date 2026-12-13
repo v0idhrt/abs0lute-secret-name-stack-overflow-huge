@@ -1,6 +1,6 @@
 // @role заказчик
 
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Slider } from 'radix-ui';
 import { useContext, useState } from 'react';
 import {
@@ -113,6 +113,7 @@ export function Deadline({
 export function Terms({ c, save }: Props) {
   const [initial] = useState(c);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { update, customerHydrating } = useDemo();
   const real = useContext(NavigationMode) === 'product';
   const { mutateAsync: approve, isPending } = useMutation({
@@ -178,6 +179,7 @@ export function Terms({ c, save }: Props) {
               try {
                 const session = await approve(str(values, 'notes'));
                 update((state) => syncDiagnosticSession(state, session));
+                void queryClient.invalidateQueries({ queryKey: ['customer-flow'] });
                 navigate('client-match');
               } catch (issue) {
                 return customerErrorMessage(issue);

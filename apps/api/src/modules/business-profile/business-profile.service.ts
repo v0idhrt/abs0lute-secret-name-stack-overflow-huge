@@ -182,6 +182,7 @@ export async function completeCustomerOnboarding(
       companyName: input.companyName?.trim() || existing?.companyName,
       inn: input.inn ?? existing?.inn ?? undefined,
       website: validatedWebsiteUrl?.toString() ?? existing?.website ?? undefined,
+      industry: existing?.industry.value ?? undefined,
       descriptionHint:
         [
           description,
@@ -418,6 +419,7 @@ async function runBusinessProfileEnrichment(
       companyName: input.companyName?.trim() || existing.companyName,
       inn: effectiveInn,
       website: validatedWebsiteUrl?.toString(),
+      industry: existing.industry.value ?? undefined,
       descriptionHint:
         input.descriptionHint?.trim() || brief?.problem || brief?.businessHint || undefined,
     },

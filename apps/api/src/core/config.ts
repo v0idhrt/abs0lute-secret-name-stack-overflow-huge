@@ -33,6 +33,27 @@ const EnvSchema = z.object({
     .optional()
     .transform((v) => v !== 'false'),
   DADATA_API_KEY: z.string().optional(),
+  OTP_DEV_FALLBACK: z.preprocess((value) => {
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === '') return undefined;
+      if (
+        normalized === 'false' ||
+        normalized === '0' ||
+        normalized === 'no' ||
+        normalized === 'off'
+      )
+        return false;
+      if (
+        normalized === 'true' ||
+        normalized === '1' ||
+        normalized === 'yes' ||
+        normalized === 'on'
+      )
+        return true;
+    }
+    return value;
+  }, z.coerce.boolean().default(true)),
 });
 
 export type AppConfig = z.infer<typeof EnvSchema>;

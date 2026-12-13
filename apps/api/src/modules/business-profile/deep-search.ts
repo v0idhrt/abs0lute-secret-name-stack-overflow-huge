@@ -23,6 +23,7 @@ import {
 import {
   buildBriefFallbackPreview,
   buildSanitizedDomMirror,
+  buildSearchResultsPreviewPage,
   extractCrawlPreview,
   extractStylesheetHrefs,
   rewriteCssUrls,
@@ -31,9 +32,10 @@ import {
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const WEBSITE_TIMEOUT_MS = 4_000;
 const CRAWL_TIMEOUT_MS = 9_000;
-const SEARCH_TIMEOUT_MS = 3_500;
-const MAX_HTML_BYTES = 256 * 1024;
-const MAX_REDIRECTS = 2;
+const SEARCH_TIMEOUT_MS = 7_500;
+const SEARCH_PROVIDER_TIMEOUT_MS = 2_200;
+const MAX_HTML_BYTES = 512 * 1024;
+const MAX_REDIRECTS = 5;
 const MAX_INTERNAL_LINKS = 2;
 const INTERNAL_LINK_PATTERN = /about|company|o-kompanii|services|uslugi|products/i;
 
@@ -422,49 +424,99 @@ function parseHtmlPage(html: string, pageUrl: URL): ParsedHtmlPage {
   };
 }
 
-async function readResponseTextBounded(res: Response, maxBytes: number): Promise<string> {
-  if (!res.body) {
-    const text = await res.text();
-    return text.slice(0, maxBytes);
+function normalizeCharset(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^["']|["']$/g, '');
+  if (!cleaned) return null;
+  if (cleaned === 'cp1251' || cleaned === 'win-1251' || cleaned === 'windows-1251') {
+    return 'windows-1251';
   }
+  if (cleaned === 'koi8r' || cleaned === 'koi8-r') {
+    return 'koi8-r';
+  }
+  if (cleaned === 'utf8' || cleaned === 'utf-8') {
+    return 'utf-8';
+  }
+  return cleaned;
+}
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+function detectResponseCharset(contentType: string | null, bytes: Uint8Array): string {
+  const headerMatch = contentType ? /charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType) : null;
+  const fromHeader = normalizeCharset(headerMatch?.[1]);
+  if (fromHeader) return fromHeader;
 
+  const headSlice = bytes.subarray(0, Math.min(bytes.byteLength, 2048));
+  const headAscii = new TextDecoder('latin1').decode(headSlice);
+  const metaCharset =
+    /<meta\b[^>]*\bcharset\s*=\s*["']?\s*([^"';\s/>]+)/i.exec(headAscii)?.[1] ??
+    /<meta\b[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([^"';\s]+)/i.exec(
+      headAscii,
+    )?.[1] ??
+    /<meta\b[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([^"';\s]+)[^>]*http-equiv\s*=\s*["']?content-type["']?/i.exec(
+      headAscii,
+    )?.[1];
+  return normalizeCharset(metaCharset) ?? 'utf-8';
+}
+
+function decodeBytesWithCharset(bytes: Uint8Array, charset: string): string {
   try {
-    while (total < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done || !value) break;
-      const remaining = maxBytes - total;
-      if (value.byteLength <= remaining) {
-        chunks.push(value);
-        total += value.byteLength;
-      } else {
-        chunks.push(value.subarray(0, remaining));
-        total += remaining;
-        break;
+    return new TextDecoder(charset as ConstructorParameters<typeof TextDecoder>[0], {
+      fatal: false,
+    }).decode(bytes);
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+}
+
+async function readResponseTextBounded(res: Response, maxBytes: number): Promise<string> {
+  let merged: Uint8Array;
+  if (!res.body) {
+    const buffer = await res.arrayBuffer();
+    merged = new Uint8Array(buffer.slice(0, maxBytes));
+  } else {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const remaining = maxBytes - total;
+        if (value.byteLength <= remaining) {
+          chunks.push(value);
+          total += value.byteLength;
+        } else {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+          break;
+        }
       }
+    } finally {
+      await reader.cancel().catch(() => {});
     }
-  } finally {
-    await reader.cancel().catch(() => {});
+
+    merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
   }
 
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  const charset = detectResponseCharset(res.headers.get('content-type'), merged);
+  return decodeBytesWithCharset(merged, charset);
 }
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 const CRAWL_HEADERS = {
-  'user-agent': 'PlatformDeepSearchBot/1.0 (+https://platform.local)',
+  'user-agent': 'Mozilla/5.0 (compatible; PoDeluBot/1.0; +https://sad31dasd13esd.boxes-app.site)',
   accept: 'text/html,application/xhtml+xml,text/plain',
+  'accept-language': 'ru-RU,ru;q=0.9,en;q=0.7',
 };
 
 async function fetchPinnedWebsite(
@@ -494,7 +546,7 @@ async function fetchPinnedWebsite(
           if (value) responseHeaders.set(name, Array.isArray(value) ? value.join(', ') : value);
         }
         const encoding = responseHeaders.get('content-encoding')?.toLowerCase();
-        const hasBody = status === 200 && (!encoding || encoding === 'identity');
+        const hasBody = status >= 200 && status < 300 && (!encoding || encoding === 'identity');
         if (!hasBody) message.destroy();
         resolve(
           new Response(hasBody ? (Readable.toWeb(message) as ReadableStream<Uint8Array>) : null, {
@@ -529,6 +581,7 @@ async function fetchTextWithSafeRedirects(
   const headers = options?.accept ? { ...CRAWL_HEADERS, accept: options.accept } : CRAWL_HEADERS;
   const signal = AbortSignal.any([crawlSignal, AbortSignal.timeout(timeoutMs)]);
   let currentUrl = initialUrl;
+  const visitedRedirects = new Set<string>([currentUrl.href]);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     signal.throwIfAborted();
@@ -546,13 +599,19 @@ async function fetchTextWithSafeRedirects(
       const location = res.headers.get('location');
       if (!location || hop === MAX_REDIRECTS) return null;
       const nextUrl = new URL(location, currentUrl);
-      currentUrl = await validateSafePublicUrl(nextUrl.href, { skipDnsLookup: true });
+      const validatedNext = await validateSafePublicUrl(nextUrl.href, { skipDnsLookup: true });
+      if (visitedRedirects.has(validatedNext.href)) {
+        return null;
+      }
+      visitedRedirects.add(validatedNext.href);
+      currentUrl = validatedNext;
       continue;
     }
 
     const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
     if (
-      !res.ok ||
+      res.status < 200 ||
+      res.status >= 300 ||
       res.headers.get('cf-mitigated') === 'challenge' ||
       (contentType && allowContentType && !allowContentType.test(contentType))
     ) {
@@ -642,7 +701,17 @@ export async function runCrawlMirrorPage(
 ): Promise<{ page: CrawlPreviewPage; evidence: CrawlEvidenceItem[] }> {
   const target = await validateSafePublicUrl(rawUrl, { skipDnsLookup: true });
   const signal = AbortSignal.timeout(MIRROR_PAGE_TIMEOUT_MS);
-  const fetched = await fetchHtmlWithSafeRedirects(target, crawlMirrorFetchOverride, signal);
+  let fetched: { url: URL; html: string } | null;
+  try {
+    fetched = await fetchHtmlWithSafeRedirects(target, crawlMirrorFetchOverride, signal);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(
+      'CRAWL_MIRROR_UNAVAILABLE',
+      'Не удалось получить страницу сайта для зеркала',
+      502,
+    );
+  }
   if (!fetched) {
     throw new AppError(
       'CRAWL_MIRROR_UNAVAILABLE',
@@ -660,26 +729,51 @@ interface WebsiteCrawlResult {
 
 async function crawlWebsite(
   validatedUrl: URL,
-  options?: DeepSearchOptions,
+  options?: DeepSearchOptions & { maxInternalLinks?: number },
 ): Promise<WebsiteCrawlResult> {
   const notes: string[] = [];
   const deadline = AbortSignal.timeout(CRAWL_TIMEOUT_MS);
   const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const visited = new Set<string>();
   const onProgress = options?.onProgress;
+  const maxInternalLinks = options?.maxInternalLinks ?? MAX_INTERNAL_LINKS;
   let previewSent = false;
 
   async function parsePage(fetched: { url: URL; html: string }): Promise<ParsedHtmlPage> {
     const parsed = parseHtmlPage(fetched.html, fetched.url);
-    if (onProgress && !visited.has(fetched.url.href) && !signal.aborted) {
+    if (onProgress && !visited.has(fetched.url.href) && !options?.signal?.aborted) {
       visited.add(fetched.url.href);
       let mirror: Awaited<ReturnType<typeof buildCrawlMirrorPage>> | null = null;
-      try {
-        mirror = await buildCrawlMirrorPage(fetched, options?.fetchImpl, signal);
-      } catch (error) {
-        if (signal.aborted) throw error;
+      if (deadline.aborted) {
+        // Internal crawl deadline fired before CSS mirroring: degrade to local preview without 504.
+        const snapshot = extractCrawlPreview(fetched.html, fetched.url);
+        const domMirror = buildSanitizedDomMirror(fetched.html, fetched.url.href);
+        mirror = {
+          page: {
+            ...snapshot.page,
+            sanitizedHtml: domMirror.sanitizedHtml,
+            renderMode: domMirror.renderMode,
+          },
+          evidence: snapshot.evidence,
+        };
+      } else {
+        try {
+          mirror = await buildCrawlMirrorPage(fetched, options?.fetchImpl, signal);
+        } catch (error) {
+          if (options?.signal?.aborted) throw error;
+          const snapshot = extractCrawlPreview(fetched.html, fetched.url);
+          const domMirror = buildSanitizedDomMirror(fetched.html, fetched.url.href);
+          mirror = {
+            page: {
+              ...snapshot.page,
+              sanitizedHtml: domMirror.sanitizedHtml,
+              renderMode: domMirror.renderMode,
+            },
+            evidence: snapshot.evidence,
+          };
+        }
       }
-      if (mirror && mirror.page.status === 'ok' && !signal.aborted) {
+      if (mirror && mirror.page.status === 'ok' && !options?.signal?.aborted) {
         if (!previewSent) onProgress({ type: 'status', phase: 'scanning' });
         previewSent = true;
         onProgress({ type: 'page', page: mirror.page });
@@ -708,13 +802,16 @@ async function crawlWebsite(
   }
 
   const mainPage = await parsePage(mainResponse);
-  const subResults = await Promise.allSettled(
-    mainPage.internalLinks.slice(0, MAX_INTERNAL_LINKS).map(async (link) => {
-      const subUrl = await validateSafePublicUrl(link, { skipDnsLookup: true });
-      const fetched = await fetchHtmlWithSafeRedirects(subUrl, options?.fetchImpl, signal);
-      return fetched ? await parsePage(fetched) : null;
-    }),
-  );
+  const subResults =
+    maxInternalLinks > 0 && !deadline.aborted
+      ? await Promise.allSettled(
+          mainPage.internalLinks.slice(0, maxInternalLinks).map(async (link) => {
+            const subUrl = await validateSafePublicUrl(link, { skipDnsLookup: true });
+            const fetched = await fetchHtmlWithSafeRedirects(subUrl, options?.fetchImpl, signal);
+            return fetched ? await parsePage(fetched) : null;
+          }),
+        )
+      : [];
   options?.signal?.throwIfAborted();
 
   const pages = [mainPage];
@@ -725,15 +822,507 @@ async function crawlWebsite(
   return { pages, notes };
 }
 
+export interface OpenWebSearchHit {
+  title: string;
+  url: string;
+  snippet: string;
+  source: 'bing' | 'duckduckgo' | 'wikimedia';
+}
+
+export interface OpenWebSearchOutcome {
+  status: 'ok' | 'empty' | 'blocked' | 'error';
+  provider: 'bing' | 'duckduckgo' | 'wikimedia' | null;
+  results: OpenWebSearchHit[];
+}
+
+const BING_EXCLUDED_HOST = /(?:^|\.)(?:bing|microsoft|msn|live)\.com$/i;
+const DDG_EXCLUDED_HOST = /(?:^|\.)duckduckgo\.com$/i;
+const DDG_ANTIBOT_PATTERN = /anomaly|Unfortunately, bots use DuckDuckGo/i;
+const BING_ANTIBOT_PATTERN = /unusual traffic|verify you are human|challenge-form/i;
+const DEFAULT_COMPANY_PLACEHOLDERS = new Set([
+  'компания заказчика',
+  'новая компания',
+  'моя компания',
+  'компания',
+]);
+const QUERY_STOPWORDS = new Set([
+  'нам',
+  'нужно',
+  'нужен',
+  'нужна',
+  'хотим',
+  'для',
+  'как',
+  'что',
+  'это',
+  'при',
+  'или',
+  'под',
+  'без',
+  'над',
+  'про',
+  'все',
+  'всех',
+  'наш',
+  'наша',
+  'наши',
+  'наших',
+  'компании',
+  'компания',
+  'бизнеса',
+  'бизнес',
+  'сайт',
+  'задача',
+  'проблема',
+  'помогите',
+  'сделать',
+  'внедрить',
+  'нужно',
+  'очень',
+  'сейчас',
+  'через',
+  'более',
+  'the',
+  'and',
+  'for',
+  'with',
+]);
+const AGGREGATOR_HOST_PATTERN =
+  /(?:^|\.)(?:vk\.com|t\.me|telegram\.me|youtube\.com|youtu\.be|wikipedia\.org|dzen\.ru|zen\.yandex\.ru|rusprofile\.ru|list-org\.com|checko\.ru|spark-interfax\.ru|zachestnyibiznes\.ru|sbis\.ru|rbc\.ru|2gis\.ru|yandex\.ru)$/i;
+
+function normalizePublicSearchUrl(rawHref: string, excludedHost: RegExp): string | null {
+  const decoded = decodeHtmlEntities(rawHref).trim();
+  if (!decoded) return null;
+  let candidate = decoded;
+  if (candidate.startsWith('//')) {
+    candidate = `https:${candidate}`;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.hostname.endsWith('duckduckgo.com') &&
+      parsed.pathname.startsWith('/l/') &&
+      parsed.searchParams.get('uddg')
+    ) {
+      const target = parsed.searchParams.get('uddg');
+      if (!target) return null;
+      return normalizePublicSearchUrl(target, excludedHost);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host?.includes('.') || excludedHost.test(host)) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function extractBingAlgoBlocks(html: string): string[] {
+  const blocks: string[] = [];
+  const startRegex = /<li\b[^>]*class\s*=\s*["'][^"']*\bb_algo\b[^"']*["'][^>]*>/gi;
+  for (const match of html.matchAll(startRegex)) {
+    const startIndex = match.index;
+    if (startIndex === undefined) continue;
+    const tagTokenRegex = /<\/?li\b[^>]*>/gi;
+    tagTokenRegex.lastIndex = startIndex;
+    let depth = 0;
+    let endIndex = html.length;
+    for (let token = tagTokenRegex.exec(html); token; token = tagTokenRegex.exec(html)) {
+      if (token[0].startsWith('</')) {
+        depth -= 1;
+        if (depth <= 0) {
+          endIndex = token.index + token[0].length;
+          break;
+        }
+      } else {
+        depth += 1;
+      }
+    }
+    blocks.push(html.slice(startIndex, endIndex));
+    if (blocks.length >= 12) break;
+  }
+  return blocks;
+}
+
+function parseBingHtmlResults(html: string): OpenWebSearchHit[] {
+  const results: OpenWebSearchHit[] = [];
+  const seenUrls = new Set<string>();
+  for (const card of extractBingAlgoBlocks(html)) {
+    const headingMatch =
+      /<h2\b[^>]*>[\s\S]*?<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>[\s\S]*?<\/h2>/i.exec(
+        card,
+      );
+    const rawHref = headingMatch?.[1] ?? headingMatch?.[2] ?? '';
+    const url = normalizePublicSearchUrl(rawHref, BING_EXCLUDED_HOST);
+    if (!url || seenUrls.has(url)) continue;
+
+    const title = normalizeWhitespace((headingMatch?.[3] ?? '').replace(/<[^>]+>/g, ' '));
+    const captionMatch =
+      /<div\b[^>]*class\s*=\s*["'][^"']*\bb_caption\b[^"']*["'][^>]*>[\s\S]*?<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(
+        card,
+      ) ?? /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(card);
+    const snippet = normalizeWhitespace((captionMatch?.[1] ?? '').replace(/<[^>]+>/g, ' '));
+    if (!title && snippet.length < 15) continue;
+
+    seenUrls.add(url);
+    results.push({
+      title: title || new URL(url).hostname,
+      url,
+      snippet,
+      source: 'bing',
+    });
+    if (results.length >= 5) break;
+  }
+  return results;
+}
+
+function parseDuckDuckGoHtmlResults(html: string): OpenWebSearchHit[] {
+  const results: OpenWebSearchHit[] = [];
+  const seen = new Set<string>();
+
+  const cardRegex =
+    /<div\b[^>]*class\s*=\s*["'][^"']*\bresult\b[^"']*["'][^>]*>([\s\S]*?)(?=<div\b[^>]*class\s*=\s*["'][^"']*\bresult\b|$)/gi;
+  for (const match of html.matchAll(cardRegex)) {
+    const card = match[1] ?? '';
+    const linkMatch =
+      /<a\b[^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/i.exec(
+        card,
+      ) ??
+      /<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i.exec(
+        card,
+      );
+    const snippetMatch =
+      /class\s*=\s*["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div|span)>/i.exec(
+        card,
+      );
+    const url = linkMatch
+      ? normalizePublicSearchUrl(linkMatch[1] ?? linkMatch[2] ?? '', DDG_EXCLUDED_HOST)
+      : null;
+    const title = linkMatch
+      ? normalizeWhitespace((linkMatch[3] ?? '').replace(/<[^>]+>/g, ' '))
+      : '';
+    const snippet = snippetMatch
+      ? normalizeWhitespace((snippetMatch[1] ?? '').replace(/<[^>]+>/g, ' '))
+      : '';
+    if (!url && snippet.length < 15) continue;
+    const key = url ?? snippet;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push({
+      title: title || (url ? new URL(url).hostname : snippet.slice(0, 80)),
+      url: url ?? '',
+      snippet,
+      source: 'duckduckgo',
+    });
+    if (results.length >= 5) break;
+  }
+
+  if (results.length === 0) {
+    const snippetRegex =
+      /class="result__snippet"[^>]*>([\s\S]*?)<\/a>|class="result__snippet"[^>]*>([\s\S]*?)<\/div>/gi;
+    for (const match of html.matchAll(snippetRegex)) {
+      const text = normalizeWhitespace((match[1] ?? match[2] ?? '').replace(/<[^>]+>/g, ' '));
+      if (text.length >= 15 && !seen.has(text)) {
+        seen.add(text);
+        results.push({
+          title: text.slice(0, 80),
+          url: '',
+          snippet: text,
+          source: 'duckduckgo',
+        });
+      }
+      if (results.length >= 5) break;
+    }
+  }
+
+  return results;
+}
+
+const WIKIMEDIA_EXCLUDED_HOST = /(?:^|\.)(?:wikimedia|wikidata|mediawiki)\.org$/i;
+
+async function searchWikimediaOpenWeb(
+  query: string,
+  fetchImpl: FetchLike,
+  signal?: AbortSignal,
+): Promise<OpenWebSearchHit[]> {
+  const results: OpenWebSearchHit[] = [];
+  const seenUrls = new Set<string>();
+  const apiHeaders = {
+    'user-agent': CRAWL_HEADERS['user-agent'],
+    accept: 'application/json',
+    'accept-language': CRAWL_HEADERS['accept-language'],
+  };
+
+  // 1. Official Wikidata API: discover official company website (property P856) + entity description.
+  try {
+    const wdSearchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(query)}&language=ru&uselang=ru&limit=3&format=json`;
+    const wdRes = await fetchImpl(wdSearchUrl, { method: 'GET', signal, headers: apiHeaders });
+    if (wdRes.status === 200) {
+      const wdJson = (await wdRes.json()) as {
+        search?: Array<{ id?: string; label?: string; description?: string }>;
+      };
+      const candidates = (wdJson.search ?? []).filter((item) => Boolean(item.id)).slice(0, 2);
+      if (candidates.length > 0) {
+        const ids = candidates.map((item) => item.id).join('|');
+        const entUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(ids)}&props=claims|descriptions|labels&languages=ru|en&format=json`;
+        const entRes = await fetchImpl(entUrl, { method: 'GET', signal, headers: apiHeaders });
+        if (entRes.status === 200) {
+          const entJson = (await entRes.json()) as {
+            entities?: Record<
+              string,
+              {
+                labels?: Record<string, { value?: string }>;
+                descriptions?: Record<string, { value?: string }>;
+                claims?: {
+                  P856?: Array<{ mainsnak?: { datavalue?: { value?: unknown } } }>;
+                };
+              }
+            >;
+          };
+          for (const candidate of candidates) {
+            const entity = candidate.id ? entJson.entities?.[candidate.id] : undefined;
+            const rawSite = entity?.claims?.P856?.[0]?.mainsnak?.datavalue?.value;
+            if (typeof rawSite !== 'string') continue;
+            const officialUrl = normalizePublicSearchUrl(rawSite, WIKIMEDIA_EXCLUDED_HOST);
+            if (!officialUrl || seenUrls.has(officialUrl)) continue;
+            const label =
+              entity?.labels?.ru?.value ??
+              entity?.labels?.en?.value ??
+              candidate.label ??
+              new URL(officialUrl).hostname;
+            const desc =
+              entity?.descriptions?.ru?.value ??
+              entity?.descriptions?.en?.value ??
+              candidate.description ??
+              '';
+            seenUrls.add(officialUrl);
+            results.push({
+              title: normalizeWhitespace(label),
+              url: officialUrl,
+              snippet: normalizeWhitespace(
+                desc ? `${label} — ${desc}` : `Официальный сайт организации ${label}`,
+              ),
+              source: 'wikimedia',
+            });
+          }
+        } else {
+          await entRes.body?.cancel();
+        }
+      }
+    } else {
+      await wdRes.body?.cancel();
+    }
+  } catch {
+    // Non-fatal: continue to Wikipedia search API.
+  }
+
+  // 2. Official Wikipedia MediaWiki Search API (exact query, then OR-keywords fallback).
+  const keywords = extractQueryKeywordsFromHint(query);
+  const orQuery = keywords.length >= 2 ? keywords.slice(0, 3).join(' OR ') : null;
+  const searchVariants = orQuery && orQuery !== query ? [query, orQuery] : [query];
+
+  for (const srQuery of searchVariants) {
+    if (results.length >= 4) break;
+    try {
+      const wpUrl = `https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(srQuery)}&utf8=1&format=json&srlimit=3`;
+      const wpRes = await fetchImpl(wpUrl, { method: 'GET', signal, headers: apiHeaders });
+      if (wpRes.status !== 200) {
+        await wpRes.body?.cancel();
+        continue;
+      }
+      const wpJson = (await wpRes.json()) as {
+        query?: { search?: Array<{ title?: string; snippet?: string }> };
+      };
+      const items = wpJson.query?.search ?? [];
+      for (const item of items) {
+        const title = normalizeWhitespace(item.title ?? '');
+        if (!title) continue;
+        const articleUrl = `https://ru.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
+        if (seenUrls.has(articleUrl)) continue;
+        const cleanSnippet = normalizeWhitespace(
+          decodeHtmlEntities((item.snippet ?? '').replace(/<[^>]+>/g, ' ')),
+        );
+        if (cleanSnippet.length < 15) continue;
+        seenUrls.add(articleUrl);
+        results.push({
+          title,
+          url: articleUrl,
+          snippet: cleanSnippet,
+          source: 'wikimedia',
+        });
+        if (results.length >= 5) break;
+      }
+      if (items.length > 0) break;
+    } catch {
+      // Ignore individual variant errors.
+    }
+  }
+
+  return results;
+}
+
+export async function searchOpenWeb(
+  query: string,
+  fetchImpl: FetchLike,
+  signal?: AbortSignal,
+): Promise<OpenWebSearchOutcome> {
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) {
+    return { status: 'empty', provider: null, results: [] };
+  }
+
+  const providerSignal = (ms = SEARCH_PROVIDER_TIMEOUT_MS) => {
+    const deadline = AbortSignal.timeout(ms);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  };
+
+  let bingStatus: OpenWebSearchOutcome['status'] = 'empty';
+  try {
+    const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(trimmedQuery)}&setlang=ru`;
+    const bingRes = await fetchImpl(bingUrl, {
+      method: 'GET',
+      signal: providerSignal(),
+      headers: CRAWL_HEADERS,
+    });
+    if (bingRes.status === 200) {
+      const html = await readResponseTextBounded(bingRes, MAX_HTML_BYTES);
+      if (BING_ANTIBOT_PATTERN.test(html)) {
+        bingStatus = 'blocked';
+      } else {
+        const results = parseBingHtmlResults(html);
+        if (results.length > 0) {
+          return { status: 'ok', provider: 'bing', results };
+        }
+      }
+    } else {
+      await bingRes.body?.cancel();
+      if (bingRes.status === 202 || bingRes.status === 403 || bingRes.status === 429) {
+        bingStatus = 'blocked';
+      } else {
+        bingStatus = 'error';
+      }
+    }
+  } catch {
+    bingStatus = 'error';
+  }
+
+  // Layer 2: Fallback to DuckDuckGo HTML (never bypass anti-bot 202/anomaly challenges).
+  let ddgStatus: OpenWebSearchOutcome['status'] = 'empty';
+  let ddgProvider: OpenWebSearchOutcome['provider'] = null;
+  try {
+    const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(trimmedQuery)}`;
+    const ddgRes = await fetchImpl(ddgUrl, {
+      method: 'GET',
+      signal: providerSignal(),
+      headers: CRAWL_HEADERS,
+    });
+    if (ddgRes.status === 202) {
+      await ddgRes.body?.cancel();
+      ddgStatus = 'blocked';
+      ddgProvider = 'duckduckgo';
+    } else if (ddgRes.status !== 200) {
+      await ddgRes.body?.cancel();
+      ddgStatus = ddgRes.status === 403 || ddgRes.status === 429 ? 'blocked' : bingStatus;
+    } else {
+      const html = await readResponseTextBounded(ddgRes, MAX_HTML_BYTES);
+      if (DDG_ANTIBOT_PATTERN.test(html)) {
+        ddgStatus = 'blocked';
+        ddgProvider = 'duckduckgo';
+      } else {
+        const results = parseDuckDuckGoHtmlResults(html);
+        if (results.length > 0) {
+          return { status: 'ok', provider: 'duckduckgo', results };
+        }
+        ddgStatus = bingStatus === 'blocked' ? 'blocked' : 'empty';
+      }
+    }
+  } catch {
+    ddgStatus = bingStatus;
+  }
+
+  // Layer 3: Official public Wikidata (P856 official website) + Wikipedia REST API fallback
+  // for datacenter IPs where HTML search engines serve empty JS shells or 202 challenges.
+  const wikimediaResults = await searchWikimediaOpenWeb(trimmedQuery, fetchImpl, signal);
+  if (wikimediaResults.length > 0) {
+    return { status: 'ok', provider: 'wikimedia', results: wikimediaResults };
+  }
+
+  return { status: ddgStatus, provider: ddgProvider, results: [] };
+}
+
+function isConcreteCompanyName(value: string | undefined): value is string {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length < 2) return false;
+  return !DEFAULT_COMPANY_PLACEHOLDERS.has(trimmed.toLowerCase());
+}
+
+function extractQueryKeywordsFromHint(hint: string | undefined): string[] {
+  if (!hint?.trim()) return [];
+  const words = hint
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^a-zа-яё0-9-]+/gi, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length >= 3 && !QUERY_STOPWORDS.has(word.toLowerCase()));
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const word of words) {
+    const key = word.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(word);
+    }
+    if (unique.length >= 6) break;
+  }
+  return unique;
+}
+
+function buildOpenWebSearchQuery(params: {
+  inn: ParsedRussianInn | null;
+  companyName?: string;
+  websiteHost?: string;
+  industry?: string;
+  descriptionHint?: string;
+}): string {
+  const queryParts: string[] = [];
+  if (params.inn?.valid) queryParts.push(`ИНН ${params.inn.normalized}`);
+  const concreteCompany = isConcreteCompanyName(params.companyName)
+    ? params.companyName.trim()
+    : null;
+  if (concreteCompany) queryParts.push(concreteCompany);
+  if (params.websiteHost) queryParts.push(params.websiteHost);
+  if (!concreteCompany && params.industry?.trim()) {
+    queryParts.push(params.industry.trim());
+  }
+  if ((!concreteCompany || queryParts.length === 0) && params.descriptionHint?.trim()) {
+    const keywords = extractQueryKeywordsFromHint(params.descriptionHint);
+    if (keywords.length > 0) {
+      queryParts.push(keywords.join(' '));
+    }
+  }
+  return queryParts.join(' ').trim().slice(0, 160);
+}
+
 interface WebSearchResult {
+  query: string;
   dadataCompanyName: string | null;
   dadataAddress: string | null;
   snippets: string[];
+  results: OpenWebSearchHit[];
+  status: OpenWebSearchOutcome['status'];
+  provider: OpenWebSearchOutcome['provider'];
   notes: string[];
 }
 
 async function collectOpenWebEvidence(
-  params: { inn: ParsedRussianInn | null; companyName?: string; websiteHost?: string },
+  params: {
+    inn: ParsedRussianInn | null;
+    companyName?: string;
+    websiteHost?: string;
+    industry?: string;
+    descriptionHint?: string;
+  },
   fetchImpl: FetchLike,
   signal?: AbortSignal,
 ): Promise<WebSearchResult> {
@@ -788,43 +1377,68 @@ async function collectOpenWebEvidence(
     }
   }
 
-  const queryParts: string[] = [];
-  if (params.inn?.valid) queryParts.push(`ИНН ${params.inn.normalized}`);
-  if (params.companyName?.trim()) queryParts.push(params.companyName.trim());
-  if (params.websiteHost) queryParts.push(params.websiteHost);
+  const query = buildOpenWebSearchQuery(params);
+  let outcome: OpenWebSearchOutcome = { status: 'empty', provider: null, results: [] };
 
-  if (queryParts.length > 0) {
+  if (query) {
     try {
-      const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(queryParts.join(' '))}`;
-      const res = await fetchImpl(searchUrl, {
-        method: 'GET',
-        signal: timeout(),
-        headers: {
-          'user-agent': 'PlatformDeepSearchBot/1.0 (+https://platform.local)',
-          accept: 'text/html',
-        },
-      });
-      if (res.ok) {
-        const html = await readResponseTextBounded(res, MAX_HTML_BYTES);
-        const snippetRegex =
-          /class="result__snippet"[^>]*>([\s\S]*?)<\/a>|class="result__snippet"[^>]*>([\s\S]*?)<\/div>/gi;
-        for (const match of html.matchAll(snippetRegex)) {
-          const text = normalizeWhitespace((match[1] ?? match[2] ?? '').replace(/<[^>]+>/g, ' '));
-          if (text.length >= 15 && !snippets.includes(text)) {
-            snippets.push(text);
-          }
-          if (snippets.length >= 5) break;
+      outcome = await searchOpenWeb(query, fetchImpl, timeout());
+      for (const hit of outcome.results) {
+        const text = hit.snippet || hit.title;
+        if (text.length >= 15 && !snippets.includes(text)) {
+          snippets.push(text);
         }
-        if (snippets.length > 0) {
-          notes.push(`Найдено открытых веб-сниппетов: ${snippets.length}`);
-        }
+        if (snippets.length >= 5) break;
+      }
+      if (outcome.results.length > 0) {
+        notes.push(
+          `Найдено открытых веб-результатов: ${outcome.results.length}${outcome.provider ? ` (${outcome.provider})` : ''}`,
+        );
+      } else if (outcome.status === 'blocked') {
+        notes.push(
+          'Открытый веб-поиск временно ограничил выдачу, использованы остальные источники',
+        );
       }
     } catch {
       // Non-fatal: web search failures must never block onboarding
     }
   }
 
-  return { dadataCompanyName, dadataAddress, snippets, notes };
+  return {
+    query,
+    dadataCompanyName,
+    dadataAddress,
+    snippets,
+    results: outcome.results,
+    status: outcome.status,
+    provider: outcome.provider,
+    notes,
+  };
+}
+
+async function selectDiscoveredCrawlUrls(results: readonly OpenWebSearchHit[]): Promise<URL[]> {
+  const ranked = [...results]
+    .filter((hit) => Boolean(hit.url))
+    .sort((left, right) => {
+      const leftAgg = AGGREGATOR_HOST_PATTERN.test(new URL(left.url).hostname) ? 1 : 0;
+      const rightAgg = AGGREGATOR_HOST_PATTERN.test(new URL(right.url).hostname) ? 1 : 0;
+      return leftAgg - rightAgg;
+    });
+
+  const validUrls: URL[] = [];
+  const seenHosts = new Set<string>();
+  for (const hit of ranked) {
+    try {
+      const safe = await validateSafePublicUrl(hit.url, { skipDnsLookup: true });
+      if (seenHosts.has(safe.hostname)) continue;
+      seenHosts.add(safe.hostname);
+      validUrls.push(safe);
+      if (validUrls.length >= 2) break;
+    } catch {
+      // Skip unsafe/private/malformed URLs from search results
+    }
+  }
+  return validUrls;
 }
 
 interface IndustryHeuristic {
@@ -988,6 +1602,7 @@ export interface DeepSearchInput {
   companyName?: string;
   inn?: string;
   website?: string;
+  industry?: string;
   descriptionHint?: string;
 }
 
@@ -1045,29 +1660,109 @@ export async function runAgenticCompanyDeepSearch(
     Boolean(options?.fetchImpl);
   const fetchImpl = options?.fetchImpl ?? fetch;
 
-  // Layer 2: Website crawl (SSRF-safe, multi-page)
+  // Layer 2 & 3: Website crawl + open-web search (with auto-discovery when no website URL was given)
   let previewSent = false;
   const onProgress = options?.onProgress;
+  const trackProgress =
+    onProgress &&
+    ((event: CrawlStreamEvent) => {
+      if (event.type === 'page') previewSent = true;
+      onProgress(event);
+    });
   options?.signal?.throwIfAborted();
   onProgress?.({ type: 'status', phase: 'connecting' });
   let crawledPages: ParsedHtmlPage[] = [];
+  let webSearch: WebSearchResult = {
+    query: '',
+    dadataCompanyName: null,
+    dadataAddress: null,
+    snippets: [],
+    results: [],
+    status: 'empty',
+    provider: null,
+    notes: [],
+  };
+
+  const hasSearchQueryInputs = Boolean(
+    parsedInn?.valid ||
+      isConcreteCompanyName(input.companyName) ||
+      validatedUrl ||
+      input.industry?.trim() ||
+      input.descriptionHint?.trim(),
+  );
+
   if (validatedUrl && networkEnabled) {
     sourcesChecked.push('website_crawl');
     const crawlResult = await crawlWebsite(validatedUrl, {
       ...options,
-      onProgress:
-        onProgress &&
-        ((event) => {
-          if (event.type === 'page') previewSent = true;
-          onProgress(event);
-        }),
+      onProgress: trackProgress,
     });
     crawledPages = crawlResult.pages;
     notes.push(...crawlResult.notes);
+
+    if (hasSearchQueryInputs) {
+      webSearch = await collectOpenWebEvidence(
+        {
+          inn: parsedInn,
+          companyName: input.companyName,
+          websiteHost: validatedUrl.hostname,
+          industry: input.industry,
+          descriptionHint: input.descriptionHint,
+        },
+        fetchImpl,
+        options?.signal,
+      );
+      if (webSearch.results.length > 0 || webSearch.snippets.length > 0) {
+        sourcesChecked.push('web_search');
+      }
+      notes.push(...webSearch.notes);
+    }
   } else if (validatedUrl) {
     notes.push(
       `URL сайта ${validatedUrl.hostname} проверен (сетевой обход отключён в текущем режиме)`,
     );
+  } else if (networkEnabled && hasSearchQueryInputs) {
+    webSearch = await collectOpenWebEvidence(
+      {
+        inn: parsedInn,
+        companyName: input.companyName,
+        industry: input.industry,
+        descriptionHint: input.descriptionHint,
+      },
+      fetchImpl,
+      options?.signal,
+    );
+    if (webSearch.results.length > 0 || webSearch.snippets.length > 0) {
+      sourcesChecked.push('web_search');
+    }
+    notes.push(...webSearch.notes);
+
+    if (webSearch.results.length > 0) {
+      const candidateUrls = await selectDiscoveredCrawlUrls(webSearch.results);
+      for (const candidateUrl of candidateUrls) {
+        options?.signal?.throwIfAborted();
+        const crawlResult = await crawlWebsite(candidateUrl, {
+          ...options,
+          maxInternalLinks: 1,
+          onProgress: trackProgress,
+        });
+        if (crawlResult.pages.length > 0) {
+          crawledPages.push(...crawlResult.pages);
+          notes.push(...crawlResult.notes);
+          if (!sourcesChecked.includes('website_crawl')) {
+            sourcesChecked.push('website_crawl');
+          }
+          if (previewSent) break;
+        }
+      }
+
+      if (onProgress && !previewSent && !options?.signal?.aborted) {
+        const searchPage = buildSearchResultsPreviewPage(webSearch.query, webSearch.results);
+        onProgress({ type: 'status', phase: 'scanning' });
+        previewSent = true;
+        onProgress({ type: 'page', page: searchPage });
+      }
+    }
   }
 
   if (onProgress && !previewSent) {
@@ -1079,27 +1774,6 @@ export async function runAgenticCompanyDeepSearch(
         validatedUrl,
       ),
     });
-  }
-
-  // Layer 3: Open-web search / optional DaData free tier
-  let webSearch: WebSearchResult = {
-    dadataCompanyName: null,
-    dadataAddress: null,
-    snippets: [],
-    notes: [],
-  };
-  if (networkEnabled && (parsedInn?.valid || input.companyName?.trim() || validatedUrl)) {
-    sourcesChecked.push('web_search');
-    webSearch = await collectOpenWebEvidence(
-      {
-        inn: parsedInn,
-        companyName: input.companyName,
-        websiteHost: validatedUrl?.hostname,
-      },
-      fetchImpl,
-      options?.signal,
-    );
-    notes.push(...webSearch.notes);
   }
 
   const websiteTitles = crawledPages.map((p) => p.title).filter((v): v is string => Boolean(v));

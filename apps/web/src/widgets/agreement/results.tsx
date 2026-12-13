@@ -1,6 +1,6 @@
 // @role заказчик, исполнитель, куратор
 
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useContext, useState } from 'react';
 import { providerMarketOrders } from '@/entities/order';
 import {
   type Account,
@@ -15,6 +15,7 @@ import {
   type WorkRole,
   workRoles,
 } from '@/entities/session';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { ChevronDown } from '@/shared/ui/icons';
 import { Button } from '@/shared/ui/kit';
 import { Upload } from '@/shared/ui/upload';
@@ -23,10 +24,17 @@ import s from './work.module.css';
 
 type Props = { team: Account; id: string; role: WorkRole; remote?: ResultsRemote };
 export function Results(props: Props) {
+  const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const [preview, toggle] = useState(false);
   const p = props.team.projects[props.id];
   if (p?.kind !== 'safe' || p.status !== 'Принят') return null;
-  const sample = props.role === 'contractor' && providerMarketOrders.some((o) => o.id === props.id);
+  const sample =
+    !props.remote &&
+    isDemoUi &&
+    props.role === 'contractor' &&
+    providerMarketOrders.some((o) => o.id === props.id);
   const role = sample && preview ? 'customer' : props.role;
   return (
     <section className={s.panel} aria-label="Замеры">
@@ -46,6 +54,8 @@ export function Results(props: Props) {
 
 function Review({ team, id, role, remote }: Props) {
   const { state, updateAgreement } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const p = team.projects[id];
@@ -91,7 +101,11 @@ function Review({ team, id, role, remote }: Props) {
       });
       setError(issue);
     } catch {
-      setError('Не удалось сохранить данные. Проверьте хранилище браузера.');
+      setError(
+        remote || !isDemoUi
+          ? 'Не удалось сохранить данные. Попробуйте ещё раз.'
+          : 'Не удалось сохранить данные. Проверьте хранилище браузера.',
+      );
     } finally {
       setBusy(false);
     }
@@ -129,8 +143,9 @@ function Review({ team, id, role, remote }: Props) {
       </div>
       {role === 'customer' && (
         <small>
-          За подтверждённые данные возможен возврат части комиссии при любом результате. Условия
-          уточняются. В демо начислений нет.
+          {remote || !isDemoUi
+            ? 'За подтверждённые данные возможен возврат части комиссии при любом результате. Итоговые условия фиксируются после проверки куратором.'
+            : 'За подтверждённые данные возможен возврат части комиссии при любом результате. Условия уточняются. В демо начислений нет.'}
         </small>
       )}
       {role === 'contractor' && (

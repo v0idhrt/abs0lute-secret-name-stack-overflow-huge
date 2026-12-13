@@ -1,6 +1,6 @@
 // @role заказчик
 
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import {
   customerApi,
   customerInvitation,
@@ -13,7 +13,7 @@ import {
   useDemo,
   useReadCustomerNotifications,
 } from '@/entities/session';
-import { useNavigate } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import { CaseGallery } from '@/shared/ui/case-gallery';
 import { Action } from '@/shared/ui/flow';
 import {
@@ -40,6 +40,7 @@ import { type Recommendation, rankTeams, useRecommendations } from '../model/ran
 import { approved, snapshot, text } from '../model/specification';
 import { Exchange } from './exchange';
 import { Catalog, Market } from './market';
+import { OnboardingGate } from './onboarding-gate';
 import s from './project.module.css';
 
 type Preview = {
@@ -484,6 +485,9 @@ function DeliveryStatus() {
 
 export function CustomerProject({ screen }: { screen: string }) {
   const { state, update } = useDemo();
+  const mode = useContext(NavigationMode);
+  const real = mode === 'product';
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const navigate = useNavigate();
   const [withHistory, compare] = useState(true);
   const [preview, open] = useState<Preview>();
@@ -498,7 +502,7 @@ export function CustomerProject({ screen }: { screen: string }) {
     text(c, 'version'),
     withHistory,
   );
-  const teams = backend ? (catalogue ?? []) : candidates(state);
+  const teams = backend ? (catalogue ?? []) : candidates(state, real);
   const sent = backend
     ? (project?.proposals ?? []).map((item) => item.contractorId)
     : state.invites.filter((i) => i.id === c.draftId).map((i) => i.recipient);
@@ -549,18 +553,7 @@ export function CustomerProject({ screen }: { screen: string }) {
   if (!approved(c))
     return (
       <div className={s.root}>
-        <section className={s.panel}>
-          <h2>Сначала утвердите актуальную версию ТЗ</h2>
-          {c.draftId ? (
-            <Action primary to={c.confirmed ? 'client-spec' : 'client-review'}>
-              {c.confirmed ? 'Проверить ТЗ' : 'К диагностике'}
-            </Action>
-          ) : (
-            <Action primary to="home-client">
-              Описать задачу
-            </Action>
-          )}
-        </section>
+        <OnboardingGate c={c} real={real} panelClass={s.panel} actionsClass={s.row} />
         <DeliveryStatus />
         {!dashboard && (
           <>
@@ -638,7 +631,9 @@ export function CustomerProject({ screen }: { screen: string }) {
                 <small>
                   {recommendations.error && backend
                     ? recommendations.error.message
-                    : 'Место среди доступных команд до фильтрации. Совместимость оценивает только соответствие задаче. Примеры отмечены как демо.'}
+                    : isDemoUi
+                      ? 'Место среди доступных команд до фильтрации. Совместимость оценивает только соответствие задаче. Примеры отмечены как демо.'
+                      : 'Место среди доступных команд до фильтрации. Совместимость оценивает только соответствие задаче.'}
                 </small>
                 <Catalog teams={ranked}>
                   {(team) => (
@@ -706,7 +701,9 @@ export function CustomerProject({ screen }: { screen: string }) {
               Продолжить на бирже
               <ArrowRight size={17} />
             </button>
-            <small>Результаты из демопроектов этого браузера. Примеры отмечены отдельно.</small>
+            {isDemoUi && (
+              <small>Результаты из демопроектов этого браузера. Примеры отмечены отдельно.</small>
+            )}
           </aside>
         </div>
       )}

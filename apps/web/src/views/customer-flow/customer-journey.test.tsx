@@ -175,7 +175,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     });
 
     const statusBanner = screen.getByRole('status');
-    const otpCode = statusBanner.textContent?.match(/Демокод (\d{4})/)?.[1] ?? '';
+    const otpCode = statusBanner.textContent?.match(/Код подтверждения: (\d{4})/)?.[1] ?? '';
     expect(otpCode).toMatch(/^\d{4}$/);
 
     // Verify OTP -> redirects to name step for new registration.
@@ -220,7 +220,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/code');
     });
-    expect(screen.getByRole('status')).toHaveTextContent('Демокод 1234');
+    expect(screen.getByRole('status')).toHaveTextContent('Код подтверждения: 1234');
 
     fireEvent.change(screen.getByLabelText('Код подтверждения'), {
       target: { value: '1234' },
@@ -264,7 +264,8 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/code');
     });
-    const code = screen.getByRole('status').textContent?.match(/Демокод (\d{4})/)?.[1] ?? '';
+    const code =
+      screen.getByRole('status').textContent?.match(/Код подтверждения: (\d{4})/)?.[1] ?? '';
     fireEvent.change(screen.getByLabelText('Код подтверждения'), { target: { value: code } });
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
     await waitFor(() => {
@@ -357,7 +358,8 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/code');
     });
-    const code = screen.getByRole('status').textContent?.match(/Демокод (\d{4})/)?.[1] ?? '';
+    const code =
+      screen.getByRole('status').textContent?.match(/Код подтверждения: (\d{4})/)?.[1] ?? '';
     fireEvent.change(screen.getByLabelText('Код подтверждения'), { target: { value: code } });
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
     await waitFor(() => {
@@ -408,7 +410,8 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/code');
     });
-    const code = screen.getByRole('status').textContent?.match(/Демокод (\d{4})/)?.[1] ?? '';
+    const code =
+      screen.getByRole('status').textContent?.match(/Код подтверждения: (\d{4})/)?.[1] ?? '';
     fireEvent.change(screen.getByLabelText('Код подтверждения'), { target: { value: code } });
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
     await waitFor(() => {
@@ -518,7 +521,9 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       bridge.calls.some((call) => call.path.endsWith('/generate-tz') && call.status === 200),
     ).toBe(true);
     expect(screen.getByRole('heading', { name: /Версия 1/ })).toBeInTheDocument();
-    expect(screen.getAllByRole('navigation', { name: 'Разделы ТЗ' }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('navigation', { name: 'Разделы ТЗ' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Контекст компании' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Критерии приёмки' })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Примечания'), {
       target: { value: 'Пилот для отдела продаж' },
@@ -887,7 +892,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/contractor/code');
     });
-    expect(screen.getByRole('status')).toHaveTextContent('Демокод 1234');
+    expect(screen.getByRole('status')).toHaveTextContent('Код подтверждения: 1234');
 
     fireEvent.change(screen.getByLabelText('Код подтверждения'), {
       target: { value: '1234' },

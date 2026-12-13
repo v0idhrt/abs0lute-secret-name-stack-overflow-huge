@@ -152,6 +152,10 @@
 .stack [role="status"] {
   color: #11654a;
 }
+.stack [role="alert"] {
+  color: #ac2441;
+  margin: 0;
+}
 .preference {
   display: grid;
   align-items: center;

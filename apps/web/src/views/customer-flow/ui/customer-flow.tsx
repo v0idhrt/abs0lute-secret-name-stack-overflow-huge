@@ -1,7 +1,9 @@
 // @role заказчик
 
+import { useContext } from 'react';
 import { useDemo } from '@/entities/session';
 import { PhoneAuth } from '@/features/phone-auth';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { CustomerAccount } from './account';
 import { Analysis, Brief, CompanyContext } from './diagnosis';
 import { CustomerProject } from './project';
@@ -10,6 +12,8 @@ import { Workspace } from './workspace';
 
 export function CustomerFlow({ screen }: { screen: string }) {
   const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const c = state.customer;
   const value = (key: string) => (typeof c[key] === 'string' ? c[key] : '');
   if (screen === 'client-login') return <PhoneAuth role="client" stage="phone" />;
@@ -47,7 +51,9 @@ export function CustomerFlow({ screen }: { screen: string }) {
       return frame(
         'Профиль бизнеса и решения',
         <Review key={value('draftId')} />,
-        'Сверьте данные перед формированием ТЗ. Рекомендации и оценка рассчитаны по демоправилам.',
+        isDemoUi
+          ? 'Сверьте данные перед формированием ТЗ. Рекомендации и оценка рассчитаны по демоправилам.'
+          : 'Сверьте данные перед формированием ТЗ. Рекомендации и оценка сформированы по результатам диагностики.',
       );
     case 'client-spec':
       return frame(

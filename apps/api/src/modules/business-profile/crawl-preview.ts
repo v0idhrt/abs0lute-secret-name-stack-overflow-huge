@@ -342,9 +342,17 @@ export function extractCrawlPreview(
     ...distinctMetadata.filter((block) => !facts.includes(block)).slice(0, 8 - facts.length),
   );
   // Reserve space for content and evidence even when the site has a very large menu.
+  const isBlockedTitle =
+    /^(?:just a moment[.!… ]*|access denied|attention required!?|forbidden|доступ запрещ[её]н)$/i.test(
+      title,
+    );
   const navigation = distinct(content.filter(({ kind }) => kind === 'nav')).slice(0, 4);
   const body = distinct(content.filter(({ kind }) => kind !== 'nav'));
-  const hero = body.find(({ kind }) => kind === 'hero');
+  const hero =
+    body.find(({ kind }) => kind === 'hero') ??
+    (!isBlockedTitle && title && !usefulText && !metaDescription
+      ? toBlock(title, 'hero')
+      : undefined);
   const blocks = withIds(
     [
       ...navigation,
@@ -365,10 +373,11 @@ export function extractCrawlPreview(
     blocks,
     themeHint,
     status:
-      !/^(?:just a moment[.!… ]*|access denied|attention required!?|forbidden|доступ запрещ[её]н)$/i.test(
-        title,
-      ) &&
-      (usefulText || metaDescription || blocks.some(({ fieldKey }) => fieldKey === 'company'))
+      !isBlockedTitle &&
+      (usefulText ||
+        Boolean(metaDescription) ||
+        Boolean(title) ||
+        blocks.some(({ fieldKey }) => fieldKey === 'company'))
         ? 'ok'
         : 'blocked',
   };
@@ -884,6 +893,82 @@ export function buildSanitizedDomMirror(
   }
   return {
     sanitizedHtml: buildSynthesizedDomMirror(rawHtml, baseUrl, baseHref),
+    renderMode: 'synthesized_dom',
+  };
+}
+
+export interface SearchPreviewResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export function buildSearchResultsPreviewPage(
+  query: string,
+  results: readonly SearchPreviewResultItem[],
+): CrawlPreviewPage {
+  const first = results[0];
+  let firstUrl: URL | null = null;
+  if (first?.url) {
+    try {
+      firstUrl = new URL(first.url);
+    } catch {
+      firstUrl = null;
+    }
+  }
+
+  const cleanQuery = plain(query, 120) || 'Поиск компании';
+  const title = plain(`Веб-поиск: ${cleanQuery}`, 255);
+  const rawBlocks: Block[] = [toBlock(title, 'hero', 'Веб-поиск')];
+  for (const item of results.slice(0, 6)) {
+    let itemHost = '';
+    try {
+      itemHost = new URL(item.url).host;
+    } catch {
+      itemHost = '';
+    }
+    const href = firstUrl ? publicLink(item.url, firstUrl) : undefined;
+    if (item.title) {
+      rawBlocks.push({
+        ...toBlock(item.title, href ? 'link' : 'heading', itemHost || 'Источник'),
+        ...(href ? { href } : {}),
+      });
+    }
+    if (item.snippet) {
+      rawBlocks.push(toBlock(item.snippet, 'paragraph'));
+    }
+  }
+
+  const blocks = withIds(rawBlocks, firstUrl?.href ?? 'https://search.local/');
+  const itemsHtml = results
+    .slice(0, 6)
+    .map((item) => {
+      let host = item.url;
+      try {
+        host = new URL(item.url).host;
+      } catch {
+        // Keep raw url fallback when unparseable.
+      }
+      const safeHref = escapeHtmlAttribute(item.url);
+      const safeTitle = escapeHtmlText(plain(item.title || host, 200));
+      const safeHost = escapeHtmlText(host);
+      const safeSnippet = item.snippet ? `<p>${escapeHtmlText(plain(item.snippet, 300))}</p>` : '';
+      return `<article><h2><a href="${safeHref}" rel="noreferrer noopener">${safeTitle}</a></h2><p class="mirror-label">${safeHost}</p>${safeSnippet}</article>`;
+    })
+    .join('\n');
+
+  const sanitizedHtml = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escapeHtmlText(title)}</title><style>${MIRROR_SYNTHESIZED_CSS}.mirror-label{font-weight:600;color:#475569;font-size:13px;margin:0 0 6px}article{margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid #e5e7eb}</style></head><body><main data-mirror-synthesized><h1>${escapeHtmlText(title)}</h1>${itemsHtml}</main></body></html>`;
+
+  return {
+    url: (firstUrl?.href ?? '').slice(0, 2048),
+    path: (firstUrl?.pathname || '/search').slice(0, 2048),
+    host: (firstUrl?.host || 'web-search').slice(0, 255),
+    title,
+    protocol: firstUrl?.protocol === 'http:' ? 'http' : 'https',
+    blocks,
+    themeHint: 'light',
+    status: 'ok',
+    sanitizedHtml,
     renderMode: 'synthesized_dom',
   };
 }

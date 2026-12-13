@@ -1,20 +1,32 @@
 // @role заказчик
 
 import { UpdateCustomerCompanySchema } from '@app/shared';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useContext, useState } from 'react';
 import {
+  CustomerApiError,
   customerApi,
   customerErrorMessage,
   type DemoState,
+  hydrateContractorState,
+  loadContractorWorkspace,
+  setContractorSessionTokens,
   syncCustomerBusiness,
   syncCustomerUser,
   useDemo,
 } from '@/entities/session';
-import { NavigationMode, useScreenPath } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Link } from '@/shared/routing/next-compat';
 import { Form, field, strings } from '@/shared/ui/form';
-import { ArrowRight, Bell, Building2, FileText, Pencil, Settings } from '@/shared/ui/icons';
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Bell,
+  Building2,
+  FileText,
+  Pencil,
+  Settings,
+} from '@/shared/ui/icons';
 import { industries } from '../model/diagnosis';
 import { scales, text } from '../model/specification';
 import s from './account.module.css';
@@ -36,10 +48,15 @@ type Account = NonNullable<DemoState['customerAccounts']>[string];
 
 export function CustomerAccount({ settings = false }: { settings?: boolean }) {
   const { state, update, customerHydrating } = useDemo();
-  const real = useContext(NavigationMode) === 'product';
+  const mode = useContext(NavigationMode);
+  const real = mode === 'product';
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const path = useScreenPath();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [edit, setEdit] = useState<'person' | 'company'>();
   const [notice, notify] = useState('');
+  const [error, setError] = useState('');
   const phone = state.phone.client;
   const { mutateAsync: updateAccount, isPending: savingAccount } = useMutation({
     mutationFn: customerApi.updateAccount,
@@ -47,7 +64,57 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
   const { mutateAsync: updateBusiness, isPending: savingBusiness } = useMutation({
     mutationFn: customerApi.updateBusinessProfile,
   });
-  const busy = customerHydrating || savingAccount || savingBusiness;
+  const { mutateAsync: logoutAccount, isPending: loggingOut } = useMutation({
+    mutationFn: async () => {
+      if (real) await customerApi.logout();
+      queryClient.removeQueries({ queryKey: ['customer-flow'] });
+      update((draft) => {
+        delete draft.phone.client;
+        draft.customer = {};
+        delete draft.customerProject;
+        delete draft.pendingRequest;
+        delete draft.challenges?.client;
+        delete draft.confirmed.client;
+        delete draft.customerVerificationToken;
+      });
+      navigate('client-login');
+    },
+  });
+  const { mutateAsync: switchToExecutor, isPending: switchingRole } = useMutation({
+    mutationFn: async () => {
+      if (!real) {
+        navigate('provider-login');
+        return;
+      }
+      try {
+        const session = await customerApi.switchRole('executor');
+        setContractorSessionTokens(
+          session.refreshToken
+            ? { token: session.token, refreshToken: session.refreshToken }
+            : { token: session.token },
+        );
+        const workspace = await loadContractorWorkspace();
+        update((draft) => {
+          hydrateContractorState(draft, workspace);
+        });
+        const needsProfile =
+          !workspace.profile.displayName ||
+          (workspace.profile.verificationStatus === 'draft' &&
+            (!workspace.profile.shortDescription?.trim() || !workspace.profile.services.length));
+        navigate(needsProfile ? 'provider-profile' : 'provider-market');
+      } catch (issue) {
+        if (
+          issue instanceof CustomerApiError &&
+          (issue.code === 'ROLE_PROFILE_ONBOARDING_REQUIRED' || issue.status === 409)
+        ) {
+          navigate('provider-login');
+          return;
+        }
+        throw issue;
+      }
+    },
+  });
+  const busy = customerHydrating || savingAccount || savingBusiness || loggingOut || switchingRole;
   if (!phone || !state.clients[phone])
     return (
       <div className={s.card}>
@@ -221,17 +288,50 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
               ))}
             </section>
             <section className={s.card}>
-              <h2>Деморежим</h2>
-              <p>
-                {state.showcaseProjects
-                  ? 'Вы работаете с примерами проектов. При выходе откроется ваша обычная сессия.'
-                  : 'Попробуйте работу с 12 примерами проектов. Данные вашей заявки сохранятся отдельно.'}
-              </p>
-              <a href={path('client-dashboard') + (state.showcaseProjects ? '?demo=0' : '?demo=1')}>
-                {state.showcaseProjects ? 'Выйти из деморежима' : 'Открыть деморежим'}{' '}
-                <ArrowRight size={18} />
-              </a>
+              <h2>Аккаунт и роли</h2>
+              <p>Переключитесь в кабинет исполнителя или завершите текущую сессию заказчика.</p>
+              <div className={s.links}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('');
+                    notify('');
+                    void switchToExecutor().catch((issue) => setError(customerErrorMessage(issue)));
+                  }}
+                >
+                  <ArrowLeftRight size={18} />
+                  Кабинет исполнителя
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('');
+                    notify('');
+                    void logoutAccount().catch((issue) => setError(customerErrorMessage(issue)));
+                  }}
+                >
+                  Выйти из аккаунта
+                </button>
+              </div>
             </section>
+            {isDemoUi && (
+              <section className={s.card}>
+                <h2>Деморежим</h2>
+                <p>
+                  {state.showcaseProjects
+                    ? 'Вы работаете с примерами проектов. При выходе откроется ваша обычная сессия.'
+                    : 'Попробуйте работу с 12 примерами проектов. Данные вашей заявки сохранятся отдельно.'}
+                </p>
+                <a
+                  href={path('client-dashboard') + (state.showcaseProjects ? '?demo=0' : '?demo=1')}
+                >
+                  {state.showcaseProjects ? 'Выйти из деморежима' : 'Открыть деморежим'}{' '}
+                  <ArrowRight size={18} />
+                </a>
+              </section>
+            )}
           </>
         ) : (
           <>
@@ -317,6 +417,7 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
             </div>
           </>
         )}
+        {error && <p role="alert">{error}</p>}
         <span role="status">{notice}</span>
       </div>
     </div>

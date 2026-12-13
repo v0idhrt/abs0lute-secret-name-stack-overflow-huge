@@ -1,6 +1,6 @@
 // @role исполнитель
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import {
   type Account,
   contractorApi,
@@ -9,6 +9,7 @@ import {
   useContractorConnection,
   useDemo,
 } from '@/entities/session';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { Badge, Button } from '@/shared/ui/kit';
 import { SelectField } from '@/shared/ui/select-field';
 import {
@@ -26,12 +27,15 @@ import s from './verification.module.css';
 import { History } from './verification-history';
 
 export function Verification({ account, order }: { account: Account; order?: string }) {
-  const { update, refreshContractor } = useDemo();
+  const { state, update, refreshContractor } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const backend = useContractorConnection();
   const [data, setData] = useState<Legal>(account.legalDraft ?? account.legal);
   const [editing, setEditing] = useState(!!account.legalDraft);
   const [error, setError] = useState<ReturnType<typeof validate>>();
   const [saved, setSaved] = useState(false);
+  const [personalNotice, setPersonalNotice] = useState(false);
   const status = account.verification;
   const approved = status === 'approved';
   const personal = data.type === types[3];
@@ -41,7 +45,23 @@ export function Verification({ account, order }: { account: Account; order?: str
   function change(next: Legal) {
     setData(next);
     setSaved(false);
+    setPersonalNotice(false);
     setError(undefined);
+  }
+  function composeManagerNote(values: Legal) {
+    const lines: string[] = [];
+    if (values.comment) lines.push(values.comment);
+    if (values.turnover) {
+      lines.push(
+        `Сумма коммерческих кейсов за 2025 год: ${Number(values.turnover).toLocaleString('ru-RU')} ₽`,
+      );
+    }
+    if (values.other) {
+      lines.push(
+        `Работы через другое юрлицо: ИНН ${values.otherInn || 'не указан'}${values.relation ? ` — ${values.relation}` : ''}`,
+      );
+    }
+    return lines.length ? lines.join('\n') : null;
   }
   function persist(draftOnly: boolean) {
     if (!data.type || locked) return;
@@ -65,13 +85,15 @@ export function Verification({ account, order }: { account: Account; order?: str
             authorityConfirmed: !!values.authority,
             selfEmployedStatusConfirmed: !!values.selfStatus,
           });
-          if (!personal)
+          if (!personal) {
             await contractorApi.submitVerification({
-              additionalInfoForManager: values.comment || null,
+              additionalInfoForManager: composeManagerNote(values),
             });
+          }
           await refreshContractor();
           setError(undefined);
           setSaved(false);
+          setPersonalNotice(personal);
           setEditing(false);
         } catch (issue) {
           setError({ key: '', message: contractorErrorMessage(issue) });
@@ -185,11 +207,13 @@ export function Verification({ account, order }: { account: Account; order?: str
           <p>
             {locked
               ? 'Следите за решением в истории проверки.'
-              : status === 'unresolved' || personal
-                ? 'Для оплачиваемых заказов нужен другой юридический статус.'
+              : status === 'unresolved' || personal || personalNotice
+                ? 'Для допуска к коммерческим заказам требуется статус самозанятого, ИП или ООО. Анкета сохранена; вы можете выбрать подходящий статус и отправить заявку на проверку.'
                 : approved && !editing
                   ? 'Можно откликаться на заказы и обсуждать проекты.'
-                  : 'Реквизиты видны только вам и менеджеру. Используйте тестовые данные.'}
+                  : isDemoUi
+                    ? 'Реквизиты видны только вам и менеджеру. Используйте тестовые данные.'
+                    : 'Реквизиты видны только вам и менеджеру.'}
           </p>
         </div>
         {order && (
@@ -209,7 +233,7 @@ export function Verification({ account, order }: { account: Account; order?: str
             <Action to="provider-market">К заказам</Action>
             {!locked && (
               <Button variant="outline" onClick={() => setEditing(true)}>
-                Изменить данные
+                {status === 'unresolved' ? 'Выбрать статус для заказов' : 'Изменить данные'}
               </Button>
             )}
           </div>
@@ -237,7 +261,30 @@ export function Verification({ account, order }: { account: Account; order?: str
           </label>
           {data.type && (
             <>
-              {!personal && (
+              {personal && (
+                <div role="status" className={ui.orderNote}>
+                  <strong>Требуется статус для коммерческих заказов</strong>
+                  <p>
+                    Для допуска к коммерческим заказам нужен статус самозанятого, ИП или ООО. Вы
+                    можете сохранить анкету сейчас или сразу выбрать один из этих статусов:
+                  </p>
+                  <div className={ui.actions}>
+                    {types.slice(0, 3).map((commercialType) => (
+                      <Button
+                        key={commercialType}
+                        type="button"
+                        variant="outline"
+                        onClick={() =>
+                          change({ type: commercialType, comment: data.comment ?? '' })
+                        }
+                      >
+                        {commercialType}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!personal && isDemoUi && (
                 <Button
                   type="button"
                   variant="outline"
@@ -272,7 +319,7 @@ export function Verification({ account, order }: { account: Account; order?: str
               {saved && <p role="status">Черновик сохранён</p>}
               <div className={ui.actions}>
                 <Button type="submit">
-                  {personal ? 'Сохранить данные' : 'Отправить на проверку'}
+                  {personal ? 'Сохранить анкету' : 'Отправить на проверку'}
                 </Button>
                 <Button type="button" variant="outline" onClick={() => persist(true)}>
                   Сохранить черновик

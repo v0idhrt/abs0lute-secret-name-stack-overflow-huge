@@ -216,6 +216,7 @@ export function AttachedBrief({ storageKey, name }: { storageKey: string; name: 
   const [error, setError] = useState(false);
   const { state } = useDemo();
   const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const { mutateAsync: downloadDocument, isPending } = useMutation({
     mutationFn: customerApi.downloadDocument,
   });
@@ -248,7 +249,11 @@ export function AttachedBrief({ storageKey, name }: { storageKey: string; name: 
         Скачать ТЗ
       </button>
       <strong title={name}>{name}</strong>
-      {error && <small role="alert">Файл недоступен в этом браузере</small>}
+      {error && (
+        <small role="alert">
+          {isDemoUi ? 'Файл недоступен в этом браузере' : 'Файл недоступен'}
+        </small>
+      )}
     </section>
   );
 }

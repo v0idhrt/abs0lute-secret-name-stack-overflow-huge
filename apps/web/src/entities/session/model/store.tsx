@@ -167,6 +167,15 @@ export type DemoState = {
   })[];
 };
 
+const productInitial: DemoState = {
+  customer: {},
+  phone: {},
+  confirmed: {},
+  clients: {},
+  accounts: {},
+  invites: [],
+};
+
 const initial: DemoState = {
   customer: {},
   phone: {},
@@ -220,11 +229,12 @@ function recordReplyChanges(before: DemoState, after: DemoState) {
 }
 
 function createDemoStore(key: string) {
-  const empty = () => (key.endsWith('-showcase') ? showcase(initial) : initial);
-  let state = initial;
+  const baseInitial = key === 'podelu-product-demo-v1' ? productInitial : initial;
+  const empty = () => (key.endsWith('-showcase') ? showcase(initial) : baseInitial);
+  let state = baseInitial;
   let loaded = false;
   function load(saved: string | null): DemoState {
-    const next = saved ? { ...initial, ...JSON.parse(saved) } : empty();
+    const next = saved ? { ...baseInitial, ...JSON.parse(saved) } : empty();
     if (key.endsWith('-showcase')) addDemoContacts(next);
     return next;
   }
@@ -252,7 +262,7 @@ function createDemoStore(key: string) {
         if (!listeners.size) window.removeEventListener('storage', sync);
       };
     },
-    getServerSnapshot: () => initial,
+    getServerSnapshot: () => baseInitial,
     getSnapshot() {
       if (!loaded && typeof window !== 'undefined') {
         loaded = true;

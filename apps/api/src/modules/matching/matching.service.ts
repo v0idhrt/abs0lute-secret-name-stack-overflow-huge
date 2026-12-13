@@ -198,7 +198,7 @@ const PRAGMATIC_APPROACHES: SolutionApproach[] = [
 const BID_BLOCKED_REASON = 'Отправка откликов доступна после прохождения верификации менеджером';
 const DEMO_RESPONSE_QUOTA_TOTAL = 10;
 const DEMO_RESPONSE_QUOTA_LABEL =
-  'Демо-пакет исполнителя: 10 откликов (ответы на приглашения бесплатны)';
+  'Базовый пакет исполнителя: 10 откликов (ответы на приглашения бесплатны)';
 
 const APPROACH_SERVICE_MAP: Record<SolutionApproach, string[]> = {
   organizational_change: ['Аудит и консалтинг'],

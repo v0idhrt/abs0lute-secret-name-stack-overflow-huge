@@ -50,6 +50,8 @@ const prompts = [
 
 function RelatedCases({ problem }: { problem: string }) {
   const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const published = Object.values(state.accounts).flatMap(
     (account) => publicProfile(account)?.results || [],
   );
@@ -68,7 +70,7 @@ function RelatedCases({ problem }: { problem: string }) {
       ...item,
       cover: `/cases/${id}.webp`,
       score: item.keywords.filter((re) => re.test(problem)).length * 2,
-      source: 'Демокейс',
+      source: isDemoUi ? 'Демокейс' : 'Пример кейса',
     })),
   ]
     .sort((a, b) => b.score - a.score)

@@ -1,7 +1,7 @@
 // @role заказчик
 
 import type { OrderBid, OrderChatThread } from '@app/shared';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import {
   chooseTeam,
   customerThreadAccount,
@@ -11,7 +11,7 @@ import {
   useCustomerProject,
   useDemo,
 } from '@/entities/session';
-import { useScreenPath } from '@/shared/routing/navigation';
+import { NavigationMode, useScreenPath } from '@/shared/routing/navigation';
 import { Link } from '@/shared/routing/next-compat';
 import { ChevronDown, LockKeyhole, Radio, Search, SlidersHorizontal } from '@/shared/ui/icons';
 import { EmptyState } from '@/shared/ui/illustration';
@@ -35,6 +35,9 @@ export function Catalog<T extends Candidate>({
   directory?: boolean;
   children: (team: T) => ReactNode;
 }) {
+  const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const panel = useRef<HTMLElement>(null);
   const hasSidebar = Boolean(sidebar);
   useEffect(() => {
@@ -137,7 +140,11 @@ export function Catalog<T extends Candidate>({
               />
             </label>
           ))}
-          <small>Стоимость и сроки взяты из демонстрационных оценок команд.</small>
+          <small>
+            {isDemoUi
+              ? 'Стоимость и сроки взяты из демонстрационных оценок команд.'
+              : 'Указаны ориентировочные стоимость и сроки команд.'}
+          </small>
         </div>
       )}
       {active && (
@@ -195,10 +202,13 @@ export function Market({
   overview: boolean;
 }) {
   const { state, update } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const path = useScreenPath();
   const c = state.customer;
   const dialog = useRef<HTMLDialogElement>(null);
   const [candidate, select] = useState<Candidate>();
+  const [actionError, setActionError] = useState('');
   const backend = useCustomerConnection();
   const { data: customerProject } = useCustomerProject();
   const remote = backend ? buildRemoteMarket(customerProject, teams) : undefined;
@@ -206,6 +216,11 @@ export function Market({
     backend ? customerProject : undefined,
     text(c, 'sessionId'),
   );
+  async function runMarketAction(call: () => Promise<string>) {
+    setActionError('');
+    const issue = await call();
+    if (issue) setActionError(issue);
+  }
   const live = remote ? remote.live : backend ? false : isPublished(c);
   const chosen = remote ? remote.chosen : backend ? '' : winner(c);
   const id = remote?.id ?? text(c, 'draftId');
@@ -303,6 +318,7 @@ export function Market({
             remote={remote ? actions.agreement : undefined}
           />
         ))}
+      {actionError && <p role="alert">{actionError}</p>}
       {!live && !chosen && (
         <small>
           Задание видят только приглашённые команды. Опубликуйте его, чтобы получить другие отклики.
@@ -319,7 +335,7 @@ export function Market({
               <p>{listingText}</p>
             </details>
           )}
-          {!remote && (
+          {isDemoUi && !remote && (
             <small>
               Деморежим. Публикация, отклики и выбор команды сохраняются в этом браузере.
             </small>
@@ -376,7 +392,7 @@ export function Market({
                       type="button"
                       onClick={() => {
                         if (bid) {
-                          void actions.decideBid(bid.id, 'in_review');
+                          void runMarketAction(() => actions.decideBid(bid.id, 'in_review'));
                           return;
                         }
                         update((d) => {
@@ -430,7 +446,7 @@ export function Market({
               отдельно не добавляются.
             </p>
             <p className={s.listing}>{remote ? listingText : listing(c)}</p>
-            {!remote && <small>Деморежим. Задание останется в этом браузере.</small>}
+            {isDemoUi && !remote && <small>Деморежим. Задание останется в этом браузере.</small>}
           </>
         )}
         <div className={s.row}>
@@ -445,11 +461,12 @@ export function Market({
               if (backend) {
                 if (candidate) {
                   const target = replies.find((item) => item.team.id === candidate.id);
-                  if (target?.bid) void actions.decideBid(target.bid.id, 'selected');
+                  const bidId = target?.bid?.id;
+                  if (bidId) void runMarketAction(() => actions.decideBid(bidId, 'selected'));
                 } else if (live) {
-                  void actions.lifecycle('pause');
+                  void runMarketAction(() => actions.lifecycle('pause'));
                 } else {
-                  void actions.publish();
+                  void runMarketAction(() => actions.publish());
                 }
                 return;
               }

@@ -57,6 +57,7 @@ function threadRow(thread: OrderChatThread) {
   return {
     team: customerThreadAccount(thread),
     id: thread.sessionId,
+    orderId: thread.orderId ?? thread.sessionId,
     threadId: thread.id,
     peer: thread.contractorId,
     name: thread.contractorName,
@@ -140,8 +141,11 @@ function Threads({ side }: { side: InboxSide }) {
       : conversations(state, side);
   const wanted = params.get('order') || (customer ? state.customer.draftId : state.orderId);
   const requested = params.get('peer');
+  const rowOrderId = (r: { id: string; orderId?: string }) => r.orderId ?? r.id;
+  const matchesWanted = (r: { id: string; orderId?: string }) =>
+    r.id === wanted || r.orderId === wanted;
   const active =
-    rows.find((r) => r.id === wanted && (!requested || r.peer === requested)) ??
+    rows.find((r) => matchesWanted(r) && (!requested || r.peer === requested)) ??
     (requested ? undefined : rows[0]);
   const readKeys = state.active ? (state.accounts[state.active]?.readAlerts ?? []) : [];
   const allAlerts = customer
@@ -232,10 +236,11 @@ function Threads({ side }: { side: InboxSide }) {
           : offer
             ? 'provider-response'
             : 'provider-order';
+  const activeOrderId = rowOrderId(active);
   function focus() {
     update((d) => {
       if (customer) focusProject(d, id);
-      else d.orderId = id;
+      else d.orderId = activeOrderId;
     });
   }
   return (
@@ -259,6 +264,12 @@ function Threads({ side }: { side: InboxSide }) {
               aria-current={row.peer === peer ? 'true' : undefined}
               href={base + query(row.peer, row.id)}
               scroll={false}
+              onClick={() => {
+                update((d) => {
+                  if (customer) focusProject(d, row.id);
+                  else d.orderId = rowOrderId(row);
+                });
+              }}
             >
               {avatar(row.name)}
               <span title={row.title}>
@@ -302,11 +313,17 @@ function Threads({ side }: { side: InboxSide }) {
               Проект
               <SelectField
                 value={id}
-                onChange={(e) =>
-                  router.push(base + query(peer, e.target.value), {
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const nextRow = projects.find((r) => r.id === nextId);
+                  update((d) => {
+                    if (customer) focusProject(d, nextId);
+                    else d.orderId = nextRow ? rowOrderId(nextRow) : nextId;
+                  });
+                  router.push(base + query(peer, nextId), {
                     scroll: false,
-                  })
-                }
+                  });
+                }}
               >
                 {projects.map((row) => (
                   <option value={row.id} key={row.id}>

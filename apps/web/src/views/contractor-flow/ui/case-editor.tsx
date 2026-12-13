@@ -1,7 +1,7 @@
 // @role исполнитель
 
 import { delMany } from 'idb-keyval';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { providerCatalog } from '@/entities/order';
 import {
@@ -11,7 +11,7 @@ import {
   useContractorConnection,
   useDemo,
 } from '@/entities/session';
-import { useNavigate } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import { CaseGallery, photoKey } from '@/shared/ui/case-gallery';
 import { ChevronDown } from '@/shared/ui/icons';
 import { Button } from '@/shared/ui/kit';
@@ -45,6 +45,58 @@ function fileContent(file: File) {
   });
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result.startsWith('data:')) {
+        reject(new Error('Не удалось прочитать изображение'));
+        return;
+      }
+      resolve(result);
+    };
+    reader.onerror = () => reject(new Error('Не удалось прочитать изображение'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressPhotoToDataUrl(file: File): Promise<string> {
+  if (
+    file.type === 'image/svg+xml' ||
+    file.size <= 32 * 1024 ||
+    typeof createImageBitmap !== 'function' ||
+    typeof document === 'undefined'
+  ) {
+    return readFileAsDataUrl(file);
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      if (!bitmap.width || !bitmap.height) {
+        return readFileAsDataUrl(file);
+      }
+      const maxSide = 1200;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) return readFileAsDataUrl(file);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const webp = canvas.toDataURL('image/webp', 0.82);
+      if (webp.startsWith('data:image/webp')) return webp;
+      const jpeg = canvas.toDataURL('image/jpeg', 0.82);
+      if (jpeg.startsWith('data:image/jpeg')) return jpeg;
+      return readFileAsDataUrl(file);
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return readFileAsDataUrl(file);
+  }
+}
+
 const EXAMPLE_CASE_COVERS = new Set(['contour', 'metric', 'studio']);
 
 function formatPhotoLink(id: string): string {
@@ -53,7 +105,9 @@ function formatPhotoLink(id: string): string {
     id.startsWith('http://') ||
     id.startsWith('https://') ||
     id.startsWith('/') ||
-    id.startsWith('data:')
+    id.startsWith('data:image/') ||
+    id.startsWith('data:') ||
+    id.startsWith('photo:')
   ) {
     return id;
   }
@@ -61,7 +115,9 @@ function formatPhotoLink(id: string): string {
 }
 
 export function CaseEditor({ item }: { item?: PortfolioCase }) {
-  const { account, update, refreshContractor } = useDemo();
+  const { state, account, update, refreshContractor } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const backend = useContractorConnection();
   const navigate = useNavigate();
   const [photos, setPhotos] = useState<{ id: string; file?: File }[]>(() =>
@@ -154,12 +210,12 @@ export function CaseEditor({ item }: { item?: PortfolioCase }) {
     if (backend) {
       setBusy(true);
       setError('');
-      let storedPhotos = false;
       try {
-        if (additions.length) {
-          await storeDocuments({}, {}, additions);
-          storedPhotos = true;
-        }
+        const encodedPhotos = await Promise.all(
+          photos.map(async (photo) =>
+            photo.file ? compressPhotoToDataUrl(photo.file) : formatPhotoLink(photo.id),
+          ),
+        );
         const profileList = (key: string) => {
           const value = account?.profile[key];
           return Array.isArray(value) ? value : [];
@@ -178,9 +234,7 @@ export function CaseEditor({ item }: { item?: PortfolioCase }) {
           .split('\n')
           .map((value) => value.trim())
           .filter(Boolean);
-        const mediaLinks = [...photos.map((photo) => formatPhotoLink(photo.id)), ...externalLinks]
-          .filter(Boolean)
-          .slice(0, 10);
+        const mediaLinks = [...encodedPhotos, ...externalLinks].filter(Boolean).slice(0, 10);
         const payload = {
           title: fields.title,
           projectKind: commercial ? ('commercial' as const) : ('non_commercial' as const),
@@ -242,8 +296,6 @@ export function CaseEditor({ item }: { item?: PortfolioCase }) {
         await refreshContractor();
         navigate('provider-portfolio');
       } catch (issue) {
-        if (storedPhotos && additions.length)
-          await delMany(additions.map(([key]) => key)).catch(() => undefined);
         setError(contractorErrorMessage(issue));
       } finally {
         setBusy(false);
@@ -382,8 +434,9 @@ export function CaseEditor({ item }: { item?: PortfolioCase }) {
         {input('result', true)}
         <h2>Фото и скриншоты работы</h2>
         <p>
-          До 6 изображений в PNG, JPEG или WebP, до 10 МБ каждое. В демо они сохраняются в этом
-          браузере.
+          {isDemoUi
+            ? 'До 6 изображений в PNG, JPEG или WebP, до 10 МБ каждое. В демо они сохраняются в этом браузере.'
+            : 'До 6 изображений в PNG, JPEG или WebP, до 10 МБ каждое. Снимки сохраняются в карточке кейса и видны заказчикам.'}
         </p>
         <small>
           {nda
@@ -414,8 +467,9 @@ export function CaseEditor({ item }: { item?: PortfolioCase }) {
           <>
             <h2>Подтверждение работы</h2>
             <p>
-              Только для проверки менеджером. Используйте тестовые файлы PDF, PNG или JPEG до 10 МБ
-              каждый. Они сохраняются в этом браузере.
+              {isDemoUi
+                ? 'Только для проверки менеджером. Используйте тестовые файлы PDF, PNG или JPEG до 10 МБ каждый. Они сохраняются в этом браузере.'
+                : 'Только для проверки менеджером. Загрузите подтверждающие документы PDF, PNG или JPEG до 10 МБ каждый.'}
             </p>
             {input('price')}
             <details open={!!values.entity}>

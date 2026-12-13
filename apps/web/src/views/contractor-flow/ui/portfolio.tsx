@@ -1,6 +1,6 @@
 // @role исполнитель
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { providerCatalog, providerMarketOrders } from '@/entities/order';
 import {
   type Account,
@@ -18,7 +18,7 @@ import {
   visibleCase,
 } from '@/entities/session';
 
-import { useNavigate, useScreenPath } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import type { ContractorStep } from '@/shared/routing/routes';
 import { Form, field, str, strings } from '@/shared/ui/form';
 import { ArrowUpRight, ChevronDown } from '@/shared/ui/icons';
@@ -87,12 +87,16 @@ const profileFields = [
 
 export function Portfolio({ screen, account }: { screen: string; account: Account }) {
   const { state, update, refreshContractor } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const backend = useContractorConnection();
   const published = publication(state);
   const selectedOrder =
     published && published.id === state.orderId
       ? published
-      : providerMarketOrders.find((order) => order.id === state.orderId);
+      : isDemoUi
+        ? providerMarketOrders.find((order) => order.id === state.orderId)
+        : undefined;
   const navigate = useNavigate();
   const path = useScreenPath();
   const [saved, setSaved] = useState(false);
@@ -114,11 +118,6 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
               настройках.
             </p>
             <div className={ui.actions}>
-              {path('provider-portfolio').startsWith('/contractor/') && !state.showcaseProjects && (
-                <a className={ui.mainLink} href={path('provider-portfolio') + '?demo=1'}>
-                  Открыть демо · 16 кейсов
-                </a>
-              )}
               <Action to="provider-settings">Настройки проверки</Action>
               <Action to="provider-portfolio">Профиль и портфолио</Action>
             </div>
@@ -147,6 +146,9 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                       typeof account.profile.headline === 'string' && account.profile.headline
                         ? account.profile.headline
                         : str(v, 'company');
+                    const website = str(v, 'website');
+                    const professionalLink = str(v, 'professionalLink');
+                    const portfolioLink = str(v, 'portfolioLink');
                     await contractorApi.updateBasicProfile({
                       displayName: str(v, 'company'),
                       headline: headline.slice(0, 220),
@@ -159,8 +161,9 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                       teamSize: Number(v.teamSize) > 0 ? Number(v.teamSize) : null,
                       city: str(v, 'region'),
                       workFormat: contractorWorkFormat(str(v, 'workMode')),
-                      website: str(v, 'website') || null,
-                      githubUrl: str(v, 'professionalLink') || null,
+                      website: website || portfolioLink || null,
+                      githubUrl:
+                        professionalLink || (website && portfolioLink ? portfolioLink : null),
                       minBudgetRub: Number(v.minBudget) > 0 ? Number(v.minBudget) : null,
                     });
                     const suggestion = str(v, 'suggestion');
@@ -211,7 +214,7 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                 field('name', 'ФИО', { required: true }),
                 field('email', 'Электронная почта', { type: 'email' }),
                 field('mail', 'Уведомлять по почте', { type: 'check' }),
-                field('hideRegion', 'Скрыть регион в публичном профиле', {
+                field('hideTeamSize', 'Скрыть точный размер команды в публичном профиле', {
                   type: 'check',
                 }),
               ]}
@@ -219,7 +222,7 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                 name: account.name,
                 email: account.profile.email,
                 mail: account.profile.mail === 'yes',
-                hideRegion: account.profile.hideRegion === 'yes',
+                hideTeamSize: account.profile.hideTeamSize === 'yes',
               }}
               label="Сохранить"
               submit={async (v) => {
@@ -231,7 +234,7 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                       fullName: str(v, 'name'),
                       email: str(v, 'email') || null,
                       emailNotifications: !!v.mail,
-                      hideExactTeamSizePublicly: !!v.hideRegion,
+                      hideExactTeamSizePublicly: !!v.hideTeamSize,
                     });
                     await refreshContractor();
                   } catch (error) {
@@ -243,7 +246,7 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                     Object.assign(target.profile, {
                       email: str(v, 'email'),
                       mail: v.mail ? 'yes' : '',
-                      hideRegion: v.hideRegion ? 'yes' : '',
+                      hideTeamSize: v.hideTeamSize ? 'yes' : '',
                     });
                   });
                 }
@@ -313,7 +316,9 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                 {[
                   account.profile.format,
                   account.profile.workMode,
-                  account.profile.teamSize && 'Человек в команде — ' + account.profile.teamSize,
+                  (!publicMode || account.profile.hideTeamSize !== 'yes') &&
+                    account.profile.teamSize &&
+                    'Человек в команде — ' + account.profile.teamSize,
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -348,21 +353,25 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                 </p>
               )}
               <div className={ui.actions}>
-                {Object.entries({
-                  website: 'Сайт',
-                  professionalLink: 'Профессиональный профиль',
-                  portfolioLink: 'Портфолио команды',
-                }).map(([key, label]) => {
-                  const url = account.profile[key];
-                  return (
-                    typeof url === 'string' &&
-                    /^https?:\/\//i.test(url) && (
+                {(() => {
+                  const seen = new Set<string>();
+                  return Object.entries({
+                    website: 'Сайт',
+                    professionalLink: 'Профессиональный профиль',
+                    portfolioLink: 'Портфолио команды',
+                  }).map(([key, label]) => {
+                    const url = account.profile[key];
+                    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || seen.has(url)) {
+                      return null;
+                    }
+                    seen.add(url);
+                    return (
                       <a key={key} href={url} target="_blank" rel="noopener noreferrer">
                         {label} <ArrowUpRight size={18} />
                       </a>
-                    )
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
               <div className={ui.actions}>
                 {publicMode ? (
@@ -405,8 +414,10 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
                 Просрочки · {stats.late} · Споры · {stats.disputes} · Возвраты · {stats.refunds}
               </p>
               <small>
-                {publicMode ? 'Только опубликованные кейсы.' : 'Учтены завершённые сделки.'} Уровень
-                в демо учитывает сроки, приёмку, расчёт и проверку. Продвижение на него не влияет.
+                {publicMode ? 'Только опубликованные кейсы.' : 'Учтены завершённые сделки.'}{' '}
+                {isDemoUi
+                  ? 'Уровень в демо учитывает сроки, приёмку, расчёт и проверку. Продвижение на него не влияет.'
+                  : 'Уровень учитывает сроки, приёмку, расчёт и проверку. Продвижение на него не влияет.'}
               </small>
               {!publicMode && !!stats.history.length && (
                 <details>

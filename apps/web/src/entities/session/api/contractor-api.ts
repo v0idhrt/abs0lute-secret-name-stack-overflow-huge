@@ -3,11 +3,16 @@ import {
   type CompletePhoneRegistration,
   type CounterpartyConfirmMetricsRequest,
   type CreateCommercialProposalRequest,
+  type CuratorReviewDealCheckpointRequest,
+  type CuratorValidateMetricsRequest,
   type CustomerReviewCommercialProposalRequest,
   type DealMaterial,
   type DeliverStageRequest,
   type InnLookupRequest,
+  type ManagerDecideCaseRequest,
+  type ManagerDecideContractorRequest,
   type MarketplaceOrdersFilterQuery,
+  type OpenDealDisputeRequest,
   type RespondCollaborationProposalRequest,
   type SubmitContractorVerificationRequest,
   type SubmitEfficiencyMetricsRequest,
@@ -15,6 +20,7 @@ import {
   type UpdateContractorBasicProfileRequest,
   type UpdateContractorLegalProfileRequest,
   type UpdateContractorSettingsRequest,
+  type UpdateDealDisputeRequest,
   type UpdateOrderBidEstimateRequest,
   type UploadCaseSupportingDocumentRequest,
   type UpsertPortfolioCaseRequest,
@@ -143,6 +149,78 @@ async function blobWithAuth(
   explicitToken?: string,
 ): Promise<Blob> {
   const response = await withAuth(call, explicitToken);
+  await checkResponse(response);
+  return response.blob();
+}
+
+const MANAGER_TOKEN_KEY = 'podelu:manager-token';
+const CURATOR_TOKEN_KEY = 'podelu:curator-token';
+
+function readSessionToken(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionToken(key: string, token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(key, token);
+  } catch {
+    /* Ignore storage quota/availability errors in restricted contexts. */
+  }
+}
+
+function removeSessionToken(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    /* Ignore storage errors. */
+  }
+}
+
+type StaffRole = 'manager' | 'curator';
+
+function staffTokenKey(role: StaffRole): string {
+  return role === 'manager' ? MANAGER_TOKEN_KEY : CURATOR_TOKEN_KEY;
+}
+
+async function jsonWithStaffAuth<T extends Response>(
+  role: StaffRole,
+  call: (authOptions: AuthOptions) => Promise<T>,
+  explicitToken?: string,
+): Promise<Awaited<ReturnType<Extract<T, { ok: true }>['json']>>> {
+  const token = explicitToken ?? readSessionToken(staffTokenKey(role));
+  if (!token) {
+    throw new ContractorApiError(
+      role === 'manager' ? 'Войдите в кабинет менеджера' : 'Войдите в кабинет куратора',
+      401,
+      'UNAUTHENTICATED',
+    );
+  }
+  const response = await call(authHeaders(token));
+  await checkResponse(response);
+  return (response as Extract<T, { ok: true }>).json();
+}
+
+async function blobWithStaffAuth(
+  role: StaffRole,
+  call: (authOptions: AuthOptions) => Promise<Response>,
+  explicitToken?: string,
+): Promise<Blob> {
+  const token = explicitToken ?? readSessionToken(staffTokenKey(role));
+  if (!token) {
+    throw new ContractorApiError(
+      role === 'manager' ? 'Войдите в кабинет менеджера' : 'Войдите в кабинет куратора',
+      401,
+      'UNAUTHENTICATED',
+    );
+  }
+  const response = await call(authHeaders(token));
   await checkResponse(response);
   return response.blob();
 }
@@ -284,5 +362,124 @@ export const contractorApi = {
   downloadMaterial: (dealId: string, materialId: string) =>
     blobWithAuth((authOptions) =>
       deal.materials[':materialId'].$get({ param: { dealId, materialId } }, authOptions),
+    ),
+  openDispute: (dealId: string, data: OpenDealDisputeRequest) =>
+    jsonWithAuth((authOptions) =>
+      deal.disputes.$post({ param: { dealId }, json: data }, authOptions),
+    ),
+
+  // Staff session tokens (stored in sessionStorage)
+  getManagerToken: () => readSessionToken(MANAGER_TOKEN_KEY),
+  setManagerToken: (token: string) => writeSessionToken(MANAGER_TOKEN_KEY, token),
+  clearManagerToken: () => removeSessionToken(MANAGER_TOKEN_KEY),
+  getCuratorToken: () => readSessionToken(CURATOR_TOKEN_KEY),
+  setCuratorToken: (token: string) => writeSessionToken(CURATOR_TOKEN_KEY, token),
+  clearCuratorToken: () => removeSessionToken(CURATOR_TOKEN_KEY),
+
+  // Staff authentication
+  loginManager: (email: string, password: string) =>
+    json(auth.login.manager.$post({ json: { email, password } })),
+  loginCurator: (email: string, password: string) =>
+    json(auth.login.curator.$post({ json: { email, password } })),
+
+  // Manager verification cabinet API
+  managerApplications: (token?: string) =>
+    jsonWithStaffAuth(
+      'manager',
+      (authOptions) => contractor.manager.applications.$get({}, authOptions),
+      token,
+    ),
+  managerDecideApplication: (
+    contractorId: string,
+    data: ManagerDecideContractorRequest,
+    token?: string,
+  ) =>
+    jsonWithStaffAuth(
+      'manager',
+      (authOptions) =>
+        contractor.manager.applications[':contractorId'].decide.$post(
+          { param: { contractorId }, json: data },
+          authOptions,
+        ),
+      token,
+    ),
+  managerDecideCase: (
+    contractorId: string,
+    caseId: string,
+    data: ManagerDecideCaseRequest,
+    token?: string,
+  ) =>
+    jsonWithStaffAuth(
+      'manager',
+      (authOptions) =>
+        contractor.manager.cases[':contractorId'][':caseId'].decide.$post(
+          { param: { contractorId, caseId }, json: data },
+          authOptions,
+        ),
+      token,
+    ),
+  managerInspectDocument: (
+    contractorId: string,
+    caseId: string,
+    documentId: string,
+    token?: string,
+  ) =>
+    jsonWithStaffAuth(
+      'manager',
+      (authOptions) =>
+        contractor.manager.documents[':contractorId'][':caseId'][':documentId'].$get(
+          { param: { contractorId, caseId, documentId } },
+          authOptions,
+        ),
+      token,
+    ),
+
+  // Curator safe deals cabinet API
+  curatorQueue: (token?: string) =>
+    jsonWithStaffAuth('curator', (authOptions) => deals.curator.queue.$get({}, authOptions), token),
+  curatorValidateMetrics: (dealId: string, data: CuratorValidateMetricsRequest, token?: string) =>
+    jsonWithStaffAuth(
+      'curator',
+      (authOptions) =>
+        deals.curator.deals[':dealId']['validate-metrics'].$post(
+          { param: { dealId }, json: data },
+          authOptions,
+        ),
+      token,
+    ),
+  curatorCheckpoint: (dealId: string, data: CuratorReviewDealCheckpointRequest, token?: string) =>
+    jsonWithStaffAuth(
+      'curator',
+      (authOptions) =>
+        deals.curator.deals[':dealId'].checkpoint.$post(
+          { param: { dealId }, json: data },
+          authOptions,
+        ),
+      token,
+    ),
+  curatorDisputeAction: (
+    dealId: string,
+    disputeId: string,
+    data: UpdateDealDisputeRequest,
+    token?: string,
+  ) =>
+    jsonWithStaffAuth(
+      'curator',
+      (authOptions) =>
+        deals[':dealId'].disputes[':disputeId'].action.$post(
+          { param: { dealId, disputeId }, json: data },
+          authOptions,
+        ),
+      token,
+    ),
+  curatorDownloadMaterial: (dealId: string, materialId: string, token?: string) =>
+    blobWithStaffAuth(
+      'curator',
+      (authOptions) =>
+        deals[':dealId'].materials[':materialId'].$get(
+          { param: { dealId, materialId } },
+          authOptions,
+        ),
+      token,
     ),
 };

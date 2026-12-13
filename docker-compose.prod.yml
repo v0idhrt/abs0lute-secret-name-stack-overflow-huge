@@ -114,6 +114,7 @@ services:
       DEEP_SEARCH_MAX_PER_HOUR: ${DEEP_SEARCH_MAX_PER_HOUR:-60}
       DEEP_SEARCH_ENABLE_NETWORK: ${DEEP_SEARCH_ENABLE_NETWORK:-true}
       DADATA_API_KEY: ${DADATA_API_KEY:-}
+      OTP_DEV_FALLBACK: ${OTP_DEV_FALLBACK:-true}
 
   web:
     image: ghcr.io/${GHCR_REPO:-v0idhrt/abs0lute-secret-name-stack-overflow-huge}/web:${IMAGE_TAG:-latest}

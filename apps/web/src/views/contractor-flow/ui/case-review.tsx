@@ -10,20 +10,38 @@ import ui from './cabinet.module.css';
 import { CaseHistory, DocumentLink } from './case-details';
 import s from './verification.module.css';
 
-export function CaseReview({ account, item }: { account: Account; item: PortfolioCase }) {
+export function CaseReview({
+  account,
+  item,
+  remoteDecide,
+}: {
+  account: Account;
+  item: PortfolioCase;
+  remoteDecide?: (
+    status: 'Подтверждён' | 'Нужны уточнения' | 'Отклонён',
+    comment: string,
+  ) => Promise<string>;
+}) {
   const { update } = useDemo();
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const { fields, documents: files = {} } = item;
-  async function decide(status: string) {
+  async function decide(status: 'Подтверждён' | 'Нужны уточнения' | 'Отклонён') {
     if (busy) return;
-    if (status !== 'Подтверждён' && !note.trim()) {
-      setError('Объясните решение исполнителю');
+    if (status !== 'Подтверждён' && note.trim().length < 2) {
+      setError('Объясните решение исполнителю (минимум 2 символа)');
       return;
     }
     setBusy(true);
+    setError('');
     try {
+      if (remoteDecide) {
+        const comment = note.trim() || 'Кейс проверен и подтверждён';
+        const issue = await remoteDecide(status, comment);
+        if (issue) setError(issue);
+        return;
+      }
       if (status === 'Подтверждён') {
         const issue = problem(fields, files);
         if (issue) {
@@ -74,7 +92,7 @@ export function CaseReview({ account, item }: { account: Account; item: Portfoli
           files[slot] && (
             <div key={slot} className={ui.actions}>
               <strong>{labels[slot]}</strong>
-              <DocumentLink file={files[slot]} />
+              {remoteDecide ? <span>{files[slot].name}</span> : <DocumentLink file={files[slot]} />}
             </div>
           ),
       )}

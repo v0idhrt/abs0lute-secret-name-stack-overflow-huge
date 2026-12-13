@@ -1,5 +1,6 @@
 // @role исполнитель
 
+import { type ReactNode, useContext } from 'react';
 import type { Order } from '@/entities/order';
 import {
   type Account,
@@ -10,7 +11,7 @@ import {
   useDemo,
   type WorkRemote,
 } from '@/entities/session';
-import { useNavigate } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import type { ContractorStep } from '@/shared/routing/routes';
 import { Button } from '@/shared/ui/kit';
 import { Agreement, Results, Work } from '@/widgets/agreement';
@@ -29,19 +30,24 @@ export function ProjectFlow({
   project,
   team,
   remote,
+  notice,
 }: {
   screen: string;
   order: Order;
   project?: Project;
   team?: Account;
   remote?: ProjectRemote;
+  notice?: ReactNode;
 }) {
-  const { update, account: demoAccount } = useDemo();
+  const { state, update, account: demoAccount } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const account = team ?? demoAccount;
   const navigate = useNavigate();
   const go = (id: ContractorStep) => navigate(`provider-${id}`);
-  const frame = (title: string, content: React.ReactNode) => (
+  const frame = (title: string, content: ReactNode) => (
     <Frame title={title} intro={order.title}>
+      {notice}
       {content}
     </Frame>
   );
@@ -70,8 +76,9 @@ export function ProjectFlow({
             </Card>
             <Card title="Безопасная сделка">
               <p>
-                Платформа фиксирует версии и этапы. Куратор поможет согласовать изменения. Оплата и
-                резервирование проходят в деморежиме.
+                {remote || !isDemoUi
+                  ? 'Платформа фиксирует версии и этапы. Куратор поможет согласовать изменения. Оплата и резервирование проходят через безопасную сделку.'
+                  : 'Платформа фиксирует версии и этапы. Куратор поможет согласовать изменения. Оплата и резервирование проходят в деморежиме.'}
               </p>
               <Action primary to="provider-offer">
                 Подготовить оффер
@@ -110,6 +117,9 @@ export function ProjectFlow({
               <Button
                 onClick={() => {
                   if (remote) {
+                    update((draft) => {
+                      delete draft.editCase;
+                    });
                     go('case');
                     return;
                   }

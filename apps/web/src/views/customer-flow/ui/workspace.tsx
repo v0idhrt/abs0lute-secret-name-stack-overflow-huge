@@ -1,9 +1,10 @@
 // @role заказчик
 
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useContext, useState } from 'react';
 import {
   alerts,
   customerApi,
+  customerErrorMessage,
   showcaseClient,
   useCustomerConnection,
   useCustomerFavorite,
@@ -13,7 +14,7 @@ import {
   useCustomerQuery,
   useDemo,
 } from '@/entities/session';
-import { useNavigate, useScreenPath } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Link } from '@/shared/routing/next-compat';
 import { Frame } from '@/shared/ui/flow';
 import {
@@ -33,11 +34,18 @@ import {
 import { EmptyState } from '@/shared/ui/illustration';
 import { SelectField } from '@/shared/ui/select-field';
 import { Inbox, Notifications } from '@/widgets/negotiation';
+import { sessionStageStatusLabel } from '../model/onboarding';
 import { candidates, list, useCatalogue } from '../model/project';
 import { text } from '../model/specification';
 import s from './workspace.module.css';
 
-type ProjectEntry = { id: string; title: string; status: string; budget?: number };
+type ProjectEntry = {
+  id: string;
+  title: string;
+  status: string;
+  budget?: number;
+  isLocalDraft?: boolean;
+};
 
 const tabs = [
   ['client-dashboard', 'Обзор'],
@@ -58,9 +66,12 @@ export function Workspace({
   children: ReactNode;
 }) {
   const { state, update } = useDemo();
+  const mode = useContext(NavigationMode);
+  const real = mode === 'product';
   const path = useScreenPath();
   const navigate = useNavigate();
   const backend = useCustomerConnection();
+  const [switchError, setSwitchError] = useState('');
   const { data: sessions } = useCustomerQuery(['projects'], () => customerApi.listSessions(), {
     enabled: !!backend,
   });
@@ -73,7 +84,7 @@ export function Workspace({
     state.phone.client === showcaseClient ? state.showcaseProjects : undefined;
   const c = state.customer;
   const project = text(c, 'draftId');
-  const teams = backend ? (catalogue ?? []) : candidates(state);
+  const teams = backend ? (catalogue ?? []) : candidates(state, real);
   const saved = teams.filter((t) => list(c, 'favorites').includes(t.id));
   const invitedIds = backend
     ? (customerProject?.proposals ?? []).map((proposal) => proposal.contractorId)
@@ -91,13 +102,30 @@ export function Workspace({
       ? ([[project, { customer: c }]] as const)
       : [];
 
+  const serverSessions = sessions?.sessions ?? [];
+  const hasUnsavedLocalDraft =
+    Boolean(backend && project && !text(c, 'sessionId')) &&
+    !serverSessions.some((session) => session.id === project);
+
   const projectEntries: ProjectEntry[] = backend
-    ? (sessions?.sessions ?? []).map((session) => ({
-        id: session.id,
-        title: session.title || session.rawQuery || 'Новый проект',
-        status: session.projectStatus || (session.tzApproved ? 'Подбор исполнителя' : 'Черновик'),
-        budget: session.budgetMax ?? undefined,
-      }))
+    ? [
+        ...(hasUnsavedLocalDraft
+          ? [
+              {
+                id: project,
+                title: text(c, 'problem') || text(c, 'company') || 'Черновик проекта',
+                status: 'Черновик заявки',
+                isLocalDraft: true,
+              },
+            ]
+          : []),
+        ...serverSessions.map((session) => ({
+          id: session.id,
+          title: session.title || session.rawQuery || 'Новый проект',
+          status: sessionStageStatusLabel(session),
+          budget: session.budgetMax ?? undefined,
+        })),
+      ]
     : demoEntries.map(([id, entry]) => {
         const customer = id === project ? c : entry.customer;
         const selected = state.selections?.[id];
@@ -115,29 +143,41 @@ export function Workspace({
                   ? 'На бирже'
                   : customer.approval
                     ? 'Подбор исполнителя'
-                    : 'Черновик')),
+                    : customer.confirmed
+                      ? 'ТЗ на утверждении'
+                      : customer.expected
+                        ? 'Ожидает подтверждения диагностики'
+                        : 'Ожидает брифа')),
           budget: customer.priceMax ? Number(customer.priceMax) : undefined,
         };
       });
   const hasProjects = projectEntries.length > 0;
 
-  function selectProject(id: string) {
+  function selectProject(entry: ProjectEntry) {
+    setSwitchError('');
     if (backend) {
-      switcher.mutate(id, {
+      if (entry.isLocalDraft) {
+        navigate('client-dashboard');
+        return;
+      }
+      switcher.mutate(entry.id, {
         onSuccess: (ok) => {
           if (!ok) return;
           navigate('client-dashboard');
         },
+        onError: (issue) => {
+          setSwitchError(customerErrorMessage(issue));
+        },
       });
       return;
     }
-    if (showcaseProjects && id !== project) {
+    if (showcaseProjects && entry.id !== project) {
       update((draft) => {
-        const entry = draft.showcaseProjects?.[id];
-        if (!entry) return;
-        draft.customer = entry.customer;
-        draft.publication = entry.publication;
-        draft.orderId = id;
+        const savedEntry = draft.showcaseProjects?.[entry.id];
+        if (!savedEntry) return;
+        draft.customer = savedEntry.customer;
+        draft.publication = savedEntry.publication;
+        draft.orderId = entry.id;
       });
     }
     navigate('client-dashboard');
@@ -225,7 +265,12 @@ export function Workspace({
   );
   const content =
     screen === 'client-projects' ? (
-      <Projects rows={projectEntries} open={selectProject} />
+      <Projects
+        rows={projectEntries}
+        open={selectProject}
+        error={switchError}
+        busy={switcher.isPending}
+      />
     ) : screen === 'client-chat' ? (
       <Inbox side="customer" />
     ) : screen === 'client-notifications' ? (
@@ -326,7 +371,17 @@ export function Workspace({
   );
 }
 
-function Projects({ rows, open }: { rows: ProjectEntry[]; open: (id: string) => void }) {
+function Projects({
+  rows,
+  open,
+  error,
+  busy,
+}: {
+  rows: ProjectEntry[];
+  open: (entry: ProjectEntry) => void;
+  error?: string;
+  busy?: boolean;
+}) {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('');
@@ -350,6 +405,7 @@ function Projects({ rows, open }: { rows: ProjectEntry[]; open: (id: string) => 
   }
   return (
     <section className={s.orders} aria-label="Список проектов">
+      {error && <p role="alert">{error}</p>}
       <div className={s.tools}>
         <label>
           <Search />
@@ -378,7 +434,7 @@ function Projects({ rows, open }: { rows: ProjectEntry[]; open: (id: string) => 
         <span>Бюджет</span>
       </div>
       {shown.map((row) => (
-        <button type="button" key={row.id} onClick={() => open(row.id)}>
+        <button type="button" key={row.id} disabled={busy} onClick={() => open(row)}>
           <strong>{row.title}</strong>
           <span>{row.status}</span>
           <b>{row.budget ? row.budget.toLocaleString('ru-RU') + ' ₽' : 'По договорённости'}</b>

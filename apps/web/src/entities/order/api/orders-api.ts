@@ -36,21 +36,30 @@ async function fetchMarketplaceOrders(): Promise<readonly Order[]> {
   return orders.map(orderFromMarketplace);
 }
 
+function hasDemoQueryFlag() {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('demo') === '1';
+}
+
 /**
- * The Next.js prototype served the market catalogue from `/api/orders`.
  * In product mode the catalogue comes from the real executor marketplace
- * (`GET /api/v1/matching/marketplace/orders`); the viewer keeps the PoDelu
- * seed catalogue so the screen map still renders offline.
+ * (`GET /api/v1/matching/marketplace/orders`). Unauthenticated product users
+ * receive an empty list instead of seeded demo orders; `providerMarketOrders`
+ * are only used in `viewer` or explicit showcase (`?demo=1`) mode.
  */
-export function useGetOrdersQuery(_arg?: void, options?: { skip?: boolean }) {
+export function useGetOrdersQuery(_arg?: void, options?: { skip?: boolean; showcase?: boolean }) {
   const mode = useContext(NavigationMode);
   const hasSession = useHasContractorSessionTokens();
-  const remote = mode === 'product' && hasSession;
+  const isDemo = mode === 'viewer' || Boolean(options?.showcase) || hasDemoQueryFlag();
+  const remote = mode === 'product' && !isDemo && hasSession;
+  const source = remote ? 'auth' : isDemo ? 'seed' : 'empty';
   const query = useQuery({
-    queryKey: ['orders', mode, remote ? 'auth' : 'seed'],
-    queryFn: async (): Promise<readonly Order[]> =>
-      remote ? fetchMarketplaceOrders() : providerMarketOrders,
-    initialData: remote ? undefined : providerMarketOrders,
+    queryKey: ['orders', mode, source],
+    queryFn: async (): Promise<readonly Order[]> => {
+      if (remote) return fetchMarketplaceOrders();
+      return isDemo ? providerMarketOrders : [];
+    },
+    initialData: remote ? undefined : isDemo ? providerMarketOrders : [],
     enabled: !options?.skip,
   });
   return {

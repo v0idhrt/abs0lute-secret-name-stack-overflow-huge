@@ -129,6 +129,7 @@
   color: #433393;
 }
 .panel button,
+.panel a,
 .context form button {
   border: none;
   border-radius: 32px;
@@ -141,14 +142,17 @@
   background: #efecfa;
   color: #4936af;
   cursor: pointer;
+  text-decoration: none;
 }
 .panel .submit,
+.panel a:global(.primary),
 .context form button {
   background: var(--pd-brand, #624dcc);
   color: white;
   justify-self: start;
 }
 .panel button:hover,
+.panel a:hover,
 .context form button:hover {
   filter: brightness(0.94);
 }

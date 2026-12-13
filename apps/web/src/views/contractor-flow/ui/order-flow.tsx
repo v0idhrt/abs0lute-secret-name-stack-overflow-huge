@@ -1,7 +1,7 @@
 // @role исполнитель
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: the scrollable results region is focusable for keyboard scrolling
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import {
   type Order,
   orderFromMarketplace,
@@ -30,7 +30,7 @@ import {
   useContractorWorkspace,
   useDemo,
 } from '@/entities/session';
-import { useNavigate, useScreenPath } from '@/shared/routing/navigation';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Link } from '@/shared/routing/next-compat';
 import type { ContractorStep } from '@/shared/routing/routes';
 import { Form, field, str, strings, type Values } from '@/shared/ui/form';
@@ -135,21 +135,24 @@ function MarketFilters({
 
 export function OrderFlow({ screen }: { screen: string }) {
   const { state, account, update, refreshContractor } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const navigate = useNavigate();
   const path = useScreenPath();
   const backend = useContractorConnection();
   const { data: workspace } = useContractorWorkspace(!!backend);
   const { data, isFetching, isError, refetch } = useGetOrdersQuery(undefined, {
     skip: screen !== 'provider-market',
+    showcase: Boolean(state.showcaseProjects),
   });
   const [filters, setFilters] = useState<Record<string, string>>({});
-  const approved = account?.verification === 'approved';
+  const canBid = account?.verification === 'approved';
   const publicCases = account ? (publicProfile(account)?.cases ?? []) : [];
   const invites = backend
     ? (workspace?.proposals.proposals.map(contractorInvite) ?? [])
     : state.invites.filter((invite) => invite.recipient === account?.identity);
   const published = publication(state);
-  const catalog = backend ? (data ?? []) : (data ?? providerMarketOrders);
+  const catalog = isDemoUi ? (data ?? providerMarketOrders) : (data ?? []);
   const available: readonly Order[] = published ? [published, ...catalog] : catalog;
   const responses = backend
     ? Object.fromEntries(
@@ -167,6 +170,10 @@ export function OrderFlow({ screen }: { screen: string }) {
   );
   const dealProjects =
     backend && workspace ? offersFromDeals(workspace.deals.deals) : (account?.projects ?? {});
+  const hasProjects = Object.keys(dealProjects).length > 0;
+  const hasThreads = backend
+    ? (workspace?.threads.threads.length ?? 0) > 0
+    : Object.keys(account?.threads ?? {}).length > 0;
   const find = (id: string) => {
     const invite = invites.find((order) => order.id === id);
     if (published?.id === id && invite?.version !== published.version) return published;
@@ -252,8 +259,11 @@ export function OrderFlow({ screen }: { screen: string }) {
     navigate(`provider-${id}`);
   };
   const openThread = (target: Order) => {
-    if (!approved || invites.find((entry) => entry.id === target.id)?.status === 'Отклонено')
-      return;
+    if (invites.find((entry) => entry.id === target.id)?.status === 'Отклонено') return;
+    const existingThread = backend
+      ? Boolean(workspace && threadForOrder(workspace.threads.threads, target.id))
+      : Boolean(account?.threads[target.id]);
+    if (!canBid && !existingThread && !dealProjects[target.id]) return;
     if (backend) {
       go('chat', target);
       return;
@@ -367,7 +377,7 @@ export function OrderFlow({ screen }: { screen: string }) {
         });
       }
       await refreshContractor();
-      go('replies');
+      go(proposalId ? 'invites' : 'replies');
     } catch (error) {
       return contractorErrorMessage(error);
     }
@@ -400,13 +410,30 @@ export function OrderFlow({ screen }: { screen: string }) {
     return (
       <Button
         onClick={() =>
-          go(!account.company ? 'profile' : approved ? 'response' : 'verification', item)
+          go(!account.company ? 'profile' : canBid ? 'response' : 'verification', item)
         }
       >
         {account.verification === 'pending' ? 'Статус проверки' : 'Откликнуться'}
       </Button>
     );
   };
+  const verificationNotice =
+    account && !canBid ? (
+      <div role="status" className={ui.orderNote}>
+        <strong>
+          {account.verification === 'suspended'
+            ? 'Допуск к новым откликам приостановлен'
+            : account.verification === 'pending'
+              ? 'Юридические данные на проверке'
+              : 'Подача новых откликов откроется после проверки'}
+        </strong>
+        <p>
+          Доступ к текущим проектам, сделкам и перепискам сохранён. Новые отклики откроются после
+          решения менеджера.
+        </p>
+        <Action to="provider-verification">Статус проверки</Action>
+      </div>
+    ) : null;
   const access =
     account?.verification === 'suspended' ? (
       <Card title="Допуск приостановлен">
@@ -557,9 +584,9 @@ export function OrderFlow({ screen }: { screen: string }) {
                 {isError && (
                   <Card>
                     <p>
-                      {backend
-                        ? 'Не удалось обновить биржу заказов.'
-                        : 'Обновление не удалось. Показаны исходные демозаказы.'}
+                      {isDemoUi
+                        ? 'Обновление не удалось. Показаны исходные демозаказы.'
+                        : 'Не удалось обновить биржу заказов.'}
                     </p>
                     <Button variant="outline" onClick={refetch}>
                       Повторить
@@ -568,6 +595,16 @@ export function OrderFlow({ screen }: { screen: string }) {
                 )}
                 {matches.length ? (
                   matches.map((item) => row(item, 'Смотреть заказ', () => go('order', item)))
+                ) : !isDemoUi && !backend && !available.length ? (
+                  <EmptyState subject="search" title="Войдите, чтобы смотреть актуальные заказы">
+                    <p>
+                      После входа и подтверждения профиля откроется биржа заказов и возможность
+                      отправлять отклики.
+                    </p>
+                    <Action primary to="provider-login">
+                      Войти по телефону
+                    </Action>
+                  </EmptyState>
                 ) : (
                   <EmptyState subject="search" title="Заказы не найдены">
                     <p>Попробуйте другой запрос или уберите один из фильтров.</p>
@@ -584,7 +621,7 @@ export function OrderFlow({ screen }: { screen: string }) {
         'Предложения сотрудничества',
         <>
           {tabs}
-          {!approved ? (
+          {!canBid ? (
             access
           ) : invites.length ? (
             invites.map((item) =>
@@ -599,7 +636,7 @@ export function OrderFlow({ screen }: { screen: string }) {
         </>,
       );
     case 'provider-replies':
-      if (!approved)
+      if (!canBid && !Object.keys(responses).length)
         return frame(
           'Мои отклики',
           <>
@@ -611,6 +648,7 @@ export function OrderFlow({ screen }: { screen: string }) {
         'Мои отклики',
         <>
           {tabs}
+          {verificationNotice}
           {order && response?.status === 'Отправлен' && (
             <div role="status" className={ui.orderNote}>
               <strong>Отклик отправлен · {order.title}</strong>
@@ -650,10 +688,11 @@ export function OrderFlow({ screen }: { screen: string }) {
         </>,
       );
     case 'provider-projects':
-      if (!approved) return frame('Мои проекты', access);
+      if (!account || (!canBid && !hasProjects)) return frame('Мои проекты', access);
       return frame(
         'Мои проекты',
         <>
+          {verificationNotice}
           {Object.entries(dealProjects).map(([id, item]) => {
             const target = find(id);
             if (!target) return null;
@@ -706,7 +745,17 @@ export function OrderFlow({ screen }: { screen: string }) {
         </>,
       );
     case 'provider-chat':
-      return frame('Сообщения', approved ? <Inbox side="contractor" /> : access);
+      return frame(
+        'Сообщения',
+        account && (canBid || hasThreads) ? (
+          <>
+            {verificationNotice}
+            <Inbox side="contractor" />
+          </>
+        ) : (
+          access
+        ),
+      );
     case 'provider-notifications':
       return frame('Уведомления', account ? <Notifications side="contractor" /> : access);
     case 'provider-favorites': {
@@ -714,7 +763,7 @@ export function OrderFlow({ screen }: { screen: string }) {
       const saved = (account.favorites ?? []).flatMap((id) => {
         const item =
           available.find((o) => o.id === id) ||
-          (approved ? invites.find((o) => o.id === id) : undefined);
+          (canBid ? invites.find((o) => o.id === id) : undefined);
         return item ? [item] : [];
       });
       return frame(
@@ -730,12 +779,15 @@ export function OrderFlow({ screen }: { screen: string }) {
       );
     }
   }
-  if (!order || (!approved && (invite || account?.orders?.[order.id])))
-    return frame('Заказ недоступен', <Action to="provider-market">К бирже</Action>);
+  const hasExistingOrderContext = Boolean(project || thread || threadEntry);
+  if (!order) return frame('Заказ недоступен', <Action to="provider-market">К бирже</Action>);
+  if (!canBid && !hasExistingOrderContext && (invite || account?.orders?.[order.id]))
+    return frame(order.title, access);
   if (screen === 'provider-order')
     return frame(
       order.title,
       <>
+        {hasExistingOrderContext && verificationNotice}
         <Card title="Бизнес-задача">
           <div className={ui.tags}>
             <Badge tone="info">
@@ -759,7 +811,7 @@ export function OrderFlow({ screen }: { screen: string }) {
           <p>{order.problem}</p>
           <h3>Предлагаемое решение</h3>
           <p>{order.summary}</p>
-          {approved && (
+          {(canBid || hasExistingOrderContext) && (
             <>
               <h3>Утверждённое ТЗ</h3>
               <p className="preserve-lines">{order.spec}</p>
@@ -790,41 +842,62 @@ export function OrderFlow({ screen }: { screen: string }) {
             </>
           )}
           {response && <p>{response.status}</p>}
-          {!approved && !invite && respond(order)}
+          {!canBid && !invite && !hasExistingOrderContext && respond(order)}
           {project ? (
-            <Action to={project.kind === 'external' ? 'provider-external' : 'provider-offer'}>
-              Открыть проект
-            </Action>
+            <div className={ui.actions}>
+              <Action
+                primary
+                to={
+                  project.kind === 'external'
+                    ? 'provider-external'
+                    : negotiating.includes(project.status)
+                      ? 'provider-offer'
+                      : 'provider-work'
+                }
+              >
+                Открыть проект
+              </Action>
+              {thread && (
+                <Button variant="outline" onClick={() => openThread(order)}>
+                  Переписка
+                </Button>
+              )}
+            </div>
           ) : response?.status === 'Отклонён' ? (
             <p>Выбрана другая команда</p>
-          ) : (
-            approved &&
-            canDiscuss && (
-              <div className={ui.actions}>
-                {response && response.status !== 'Отозван' ? (
-                  <Action to="provider-replies">Мои отклики</Action>
-                ) : (
-                  <Action primary to="provider-response">
-                    {invite ? 'Предложить свои условия' : 'Откликнуться'}
-                  </Action>
-                )}
-                <Button variant="outline" onClick={() => openThread(order)}>
-                  {invite ? 'Обсудить предложение' : 'Уточнить детали перед оценкой'}
+          ) : canBid && canDiscuss ? (
+            <div className={ui.actions}>
+              {response && response.status !== 'Отозван' ? (
+                <Action to="provider-replies">Мои отклики</Action>
+              ) : (
+                <Action primary to="provider-response">
+                  {invite ? 'Предложить свои условия' : 'Откликнуться'}
+                </Action>
+              )}
+              <Button variant="outline" onClick={() => openThread(order)}>
+                {invite ? 'Обсудить предложение' : 'Уточнить детали перед оценкой'}
+              </Button>
+              {invite && !state.selections?.[order.id] && (
+                <Button variant="outline" onClick={() => void declineInvite(order)}>
+                  Отклонить предложение
                 </Button>
-                {invite && !state.selections?.[order.id] && (
-                  <Button variant="outline" onClick={() => void declineInvite(order)}>
-                    Отклонить предложение
-                  </Button>
-                )}
+              )}
+            </div>
+          ) : (
+            thread && (
+              <div className={ui.actions}>
+                <Button variant="outline" onClick={() => openThread(order)}>
+                  Открыть переписку
+                </Button>
               </div>
             )
           )}
         </Card>
-        {!approved && invite && access}
+        {!canBid && invite && !hasExistingOrderContext && access}
       </>,
     );
   if (screen === 'provider-response') {
-    if (!approved) return frame('Отклик на заказ', access);
+    if (!canBid) return frame('Отклик на заказ', access);
     if (
       !canDiscuss ||
       project ||
@@ -907,7 +980,8 @@ export function OrderFlow({ screen }: { screen: string }) {
       </>,
     );
   }
-  if (!account || !approved || !thread || !canStart || !canDiscuss)
+  const hasActiveProject = Boolean(liveProject || project);
+  if (!account || (!hasActiveProject && (!canBid || !thread || !canStart || !canDiscuss)))
     return frame('Согласование недоступно', <Action to="provider-chat">К переговорам</Action>);
   return (
     <ProjectFlow
@@ -916,6 +990,7 @@ export function OrderFlow({ screen }: { screen: string }) {
       project={liveProject}
       team={team ?? account}
       remote={backend ? remote : undefined}
+      notice={verificationNotice}
     />
   );
 }

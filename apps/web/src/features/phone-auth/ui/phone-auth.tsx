@@ -35,6 +35,29 @@ import { clearDraft } from '@/shared/ui/use-draft';
 import { issueCode, signIn } from '../model/challenge';
 import s from './challenge.module.css';
 
+function needsContractorOnboarding(
+  account:
+    | {
+        company?: string;
+        verification?: string;
+        profile?: Record<string, string | string[]>;
+      }
+    | undefined,
+): boolean {
+  if (!account?.company) return true;
+  if (
+    account.verification === 'draft' ||
+    account.verification === 'unresolved' ||
+    account.verification === 'none'
+  ) {
+    const p = account.profile ?? {};
+    const hasAbout = typeof p.about === 'string' && p.about.trim().length > 0;
+    const hasServices = Array.isArray(p.services) && p.services.length > 0;
+    if (!hasAbout || !hasServices) return true;
+  }
+  return false;
+}
+
 export function PhoneAuth({
   role,
   stage,
@@ -49,6 +72,7 @@ export function PhoneAuth({
   const provider = role === 'provider';
   const mode = useContext(NavigationMode);
   const real = mode === 'product';
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const hasCustomerSession = useHasCustomerSessionTokens();
   const hasContractorSession = useHasContractorSessionTokens();
   const api = provider ? contractorApi : customerApi;
@@ -118,10 +142,11 @@ export function PhoneAuth({
       );
       return;
     }
-    router.replace(path(account?.company ? 'provider-market' : 'provider-profile'));
+    router.replace(
+      path(needsContractorOnboarding(account) ? 'provider-profile' : 'provider-market'),
+    );
   }, [
-    account?.company,
-    account?.verification,
+    account,
     contractorHydrating,
     customerHydrating,
     demoBusy,
@@ -170,6 +195,7 @@ export function PhoneAuth({
         delete draft.confirmed.provider;
         delete draft.providerVerificationToken;
       });
+      return data;
     } catch (issue) {
       clearContractorTokens();
       throw issue;
@@ -258,7 +284,28 @@ export function PhoneAuth({
   ) : (
     <Action to="client-login">Изменить номер</Action>
   );
-  if (stage === 'phone')
+  if (stage === 'phone') {
+    const demoShortcut = (
+      <a
+        className={isDemoUi ? 'primary' : 'secondary'}
+        href={path(provider ? 'provider-portfolio' : 'client-dashboard') + (real ? '' : '?demo=1')}
+        aria-disabled={real && (demoBusy || requesting || hydrating) ? true : undefined}
+        onClick={
+          real
+            ? (event) => {
+                event.preventDefault();
+                if (!demoBusy && !requesting && !hydrating) void demoLogin();
+              }
+            : undefined
+        }
+      >
+        {isDemoUi
+          ? provider
+            ? 'Войти в демо · 16 кейсов'
+            : 'Войти в демо · 12 заказов'
+          : 'Войти в демо-аккаунт'}
+      </a>
+    );
     return (
       <Frame
         auth
@@ -269,28 +316,14 @@ export function PhoneAuth({
             ? 'Для отклика на «' +
               order.title +
               '» подтвердите номер. Если вы впервые на платформе, поможем создать профиль.'
-            : provider
-              ? 'Демовход +7 900 000-00-01. Другой номер открывает регистрацию.'
-              : error || 'Демовход +7 900 000-00-00. Другой номер открывает регистрацию.'
+            : isDemoUi
+              ? provider
+                ? 'Демовход +7 900 000-00-01. Другой номер открывает регистрацию.'
+                : error || 'Демовход +7 900 000-00-00. Другой номер открывает регистрацию.'
+              : error || 'Введите номер телефона для входа или регистрации.'
         }
       >
-        <a
-          className="primary"
-          href={
-            path(provider ? 'provider-portfolio' : 'client-dashboard') + (real ? '' : '?demo=1')
-          }
-          aria-disabled={real && (demoBusy || requesting || hydrating) ? true : undefined}
-          onClick={
-            real
-              ? (event) => {
-                  event.preventDefault();
-                  if (!demoBusy && !requesting && !hydrating) void demoLogin();
-                }
-              : undefined
-          }
-        >
-          {provider ? 'Войти в демо · 16 кейсов' : 'Войти в демо · 12 заказов'}
-        </a>
+        {isDemoUi && demoShortcut}
         <Form
           fields={[
             field('phone', 'Номер телефона', {
@@ -326,8 +359,10 @@ export function PhoneAuth({
             {!provider && state.pendingRequest ? 'Вернуться к заявке' : 'На главную'}
           </Action>
         </Form>
+        {!isDemoUi && demoShortcut}
       </Frame>
     );
+  }
   if (stage === 'code') {
     if (!challenge)
       return (
@@ -354,7 +389,11 @@ export function PhoneAuth({
         auth
         role={role}
         title="Подтвердите телефон"
-        intro={'Номер +' + phone + (real && !devCode ? '.' : '. SMS в деморежиме не отправляется.')}
+        intro={
+          isDemoUi
+            ? 'Номер +' + phone + '. SMS в деморежиме не отправляется.'
+            : 'Номер +' + phone + '.'
+        }
       >
         <div className={s.status}>
           <strong role="status">
@@ -362,7 +401,9 @@ export function PhoneAuth({
               (expired
                 ? 'Срок действия кода истёк'
                 : (real ? devCode : code)
-                  ? 'Демокод ' + (real ? devCode : code) + ' · действует 3 минуты'
+                  ? (isDemoUi ? 'Демокод ' : 'Код подтверждения: ') +
+                    (real ? devCode : code) +
+                    ' · действует 3 минуты'
                   : 'Введите код из SMS')}
           </strong>
           <button
@@ -406,8 +447,13 @@ export function PhoneAuth({
                 const attempt = loginAttempt.current;
                 if (attempt?.phone === phone && attempt.code === entered) {
                   if (provider) {
-                    await signInContractor(attempt.token, attempt.refreshToken);
-                    navigate('provider-market');
+                    const workspace = await signInContractor(attempt.token, attempt.refreshToken);
+                    const needsProfile =
+                      !workspace.profile.displayName ||
+                      (workspace.profile.verificationStatus === 'draft' &&
+                        (!workspace.profile.shortDescription?.trim() ||
+                          !workspace.profile.services.length));
+                    navigate(needsProfile ? 'provider-profile' : 'provider-market');
                   } else await signInCustomer(attempt.token, attempt.refreshToken, phone, 'login');
                   return;
                 }
@@ -431,8 +477,13 @@ export function PhoneAuth({
                   refreshToken: result.refreshToken,
                 };
                 if (provider) {
-                  await signInContractor(result.token, result.refreshToken);
-                  navigate('provider-market');
+                  const workspace = await signInContractor(result.token, result.refreshToken);
+                  const needsProfile =
+                    !workspace.profile.displayName ||
+                    (workspace.profile.verificationStatus === 'draft' &&
+                      (!workspace.profile.shortDescription?.trim() ||
+                        !workspace.profile.services.length));
+                  navigate(needsProfile ? 'provider-profile' : 'provider-market');
                 } else await signInCustomer(result.token, result.refreshToken, phone, 'login');
               } catch (issue) {
                 const message = errorMessage(issue);
@@ -492,10 +543,16 @@ export function PhoneAuth({
           ...(provider
             ? [
                 field('email', 'Электронная почта', { type: 'email' }),
-                field('consent', 'Согласен на обработку данных в деморежиме', {
-                  type: 'check',
-                  required: true,
-                }),
+                field(
+                  'consent',
+                  isDemoUi
+                    ? 'Согласен на обработку данных в деморежиме'
+                    : 'Согласен на обработку персональных данных',
+                  {
+                    type: 'check',
+                    required: true,
+                  },
+                ),
               ]
             : []),
         ]}

@@ -1,7 +1,7 @@
 // @role заказчик
 
 import { UpdateCustomerCompanySchema } from '@app/shared';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useContext, useState } from 'react';
 import {
   customerApi,
@@ -13,9 +13,10 @@ import {
 import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import { Action } from '@/shared/ui/flow';
 import { Form, field, strings } from '@/shared/ui/form';
-import { ArrowRight, Building2, ChevronDown, Pencil, ScanSearch } from '@/shared/ui/icons';
+import { ArrowRight, Building2, Pencil, ScanSearch } from '@/shared/ui/icons';
 import { Illustration } from '@/shared/ui/illustration';
 import { industries } from '../model/diagnosis';
+import { isBriefCompleted } from '../model/onboarding';
 import {
   approved,
   assess,
@@ -31,6 +32,7 @@ import {
 } from '../model/specification';
 import { Deadline, Terms } from './conditions';
 import { DocumentReveal } from './document-reveal';
+import { OnboardingGate } from './onboarding-gate';
 import s from './review.module.css';
 import { SolutionChat } from './solution-chat';
 
@@ -78,6 +80,7 @@ function Facts({ items }: { items: [string, string][] }) {
 
 export function Review() {
   const { c, save, navigate, range, real, sessionId, update, customerHydrating } = useProject();
+  const queryClient = useQueryClient();
   const [index, select] = useState(0);
   const [edit, setEdit] = useState<'profile' | 'chat' | 'deadline' | null>(null);
   const [message, notify] = useState('');
@@ -103,12 +106,49 @@ export function Review() {
     mutationFn: async () => {
       const session = await customerApi.generateTz(sessionId);
       update((state) => syncDiagnosticSession(state, session));
+      void queryClient.invalidateQueries({ queryKey: ['customer-flow'] });
     },
   });
-  const list = pairs(real && !sessionId ? { sessionId: 'unavailable' } : c);
+  if (real && !customerHydrating && !sessionId) {
+    return (
+      <div className={s.root}>
+        <OnboardingGate c={c} real={real} panelClass={s.panel} actionsClass={s.buttons} />
+      </div>
+    );
+  }
+  if (real && !customerHydrating && sessionId && !isBriefCompleted(c, true)) {
+    return (
+      <div className={s.root}>
+        <OnboardingGate
+          c={c}
+          real={real}
+          override={{
+            title: 'Бриф ещё не заполнен',
+            description:
+              'Ответьте на вопросы брифа, чтобы система сформировала диагностику, оценку бюджета и черновик ТЗ.',
+            primaryLabel: 'Пройти бриф',
+            primaryTo: 'client-brief',
+          }}
+          panelClass={s.panel}
+          actionsClass={s.buttons}
+        />
+      </div>
+    );
+  }
+  const list = pairs(c);
   const activeIndex = index < list.length ? index : 0;
-  const pair = list[activeIndex];
-  const ready = (!real || !!sessionId) && list.every((p) => p.problem && p.solution && p.target);
+  const pair = list[activeIndex] ?? {
+    problem: '',
+    cause: '',
+    solution: '',
+    target: '',
+    reason: '',
+    ai: '',
+  };
+  const ready =
+    (!real || !!sessionId) &&
+    list.length > 0 &&
+    list.every((p) => p.problem && p.solution && p.target);
   const busy = customerHydrating || savingProfile || savingDeadline || generating;
   function revised() {
     setEdit(null);
@@ -324,39 +364,17 @@ export function Review() {
 }
 
 export function Specification() {
-  const { c, save, range, real } = useProject();
+  const { c, save, navigate, range, real } = useProject();
   if (!c.confirmed || !c.version)
     return (
-      <section className={s.panel}>
-        <h2>Сначала подтвердите диагностику</h2>
-        <Action to="client-review">К результатам диагностики</Action>
-      </section>
+      <div className={s.root}>
+        <OnboardingGate c={c} real={real} panelClass={s.panel} actionsClass={s.buttons} />
+      </div>
     );
   const locked = approved(c);
-  const contents = (
-    <nav aria-label="Разделы ТЗ">
-      {Object.entries(sections).map(([key, title], i) => (
-        <a key={key} href={'#spec-' + key}>
-          <span>0{i + 1}</span>
-          {title}
-        </a>
-      ))}
-    </nav>
-  );
   return (
     <div className={s.root}>
       <div className={s.document}>
-        <div className={s.contents}>
-          <strong>Оглавление</strong>
-          {contents}
-          <details>
-            <summary>
-              <ChevronDown size={16} />
-              Оглавление
-            </summary>
-            {contents}
-          </details>
-        </div>
         <DocumentReveal>
           <h2>
             <Illustration subject="document" size={48} />
@@ -368,7 +386,26 @@ export function Specification() {
               <p>{specificationSection(c, key)}</p>
             </section>
           ))}
-          <Action to="client-review">Вернуться к диагностике</Action>
+          {locked ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  typeof window === 'undefined' ||
+                  typeof window.confirm !== 'function' ||
+                  window.confirm(
+                    'Редактирование диагностики снимет утверждение текущей версии ТЗ. Перейти к диагностике?',
+                  )
+                ) {
+                  navigate('client-review');
+                }
+              }}
+            >
+              Вернуться к диагностике
+            </button>
+          ) : (
+            <Action to="client-review">Вернуться к диагностике</Action>
+          )}
         </DocumentReveal>
         <aside className={s.panel}>
           <h2>Условия проекта</h2>

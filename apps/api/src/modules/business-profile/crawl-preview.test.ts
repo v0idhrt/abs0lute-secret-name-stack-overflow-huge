@@ -25,6 +25,8 @@ import {
   type FetchLike,
   resetCrawlMirrorQuotaForTests,
   resetDeepSearchQuotaForTests,
+  runAgenticCompanyDeepSearch,
+  searchOpenWeb,
   setCrawlMirrorFetchForTests,
 } from './deep-search';
 
@@ -36,7 +38,11 @@ vi.mock('./deep-search', async (importOriginal) => {
     runAgenticCompanyDeepSearch: (
       input: Parameters<typeof original.runAgenticCompanyDeepSearch>[0],
       options?: Parameters<typeof original.runAgenticCompanyDeepSearch>[1],
-    ) => original.runAgenticCompanyDeepSearch(input, { ...options, fetchImpl: fixtures.fetch }),
+    ) =>
+      original.runAgenticCompanyDeepSearch(input, {
+        ...options,
+        fetchImpl: options?.fetchImpl ?? fixtures.fetch,
+      }),
   };
 });
 
@@ -604,5 +610,323 @@ describe('crawl mirror endpoint', () => {
       assertCrawlMirrorQuota(session.user.id);
     }
     expect((await post(app, MIRROR_API, { url: MIRROR_SITE }, session.token)).status).toBe(429);
+  });
+
+  it('returns 502 on TLS/network errors and safely aborts 307 redirect loops', async () => {
+    const session = await customer(app);
+
+    // TLS error must return 502 CRAWL_MIRROR_UNAVAILABLE, never 500.
+    setCrawlMirrorFetchForTests(async () => {
+      const err = new Error('self signed certificate in certificate chain') as Error & {
+        code?: string;
+      };
+      err.code = 'SELF_SIGNED_CERT_IN_CHAIN';
+      throw err;
+    });
+    const tlsRes = await post(
+      app,
+      MIRROR_API,
+      { url: 'https://selfsigned.example/' },
+      session.token,
+    );
+    expect(tlsRes.status).toBe(502);
+    expect(await tlsRes.json()).toMatchObject({ error: { code: 'CRAWL_MIRROR_UNAVAILABLE' } });
+
+    // 307 redirect loop (A -> B -> A) must terminate cleanly without hanging or throwing 500.
+    let hops = 0;
+    setCrawlMirrorFetchForTests(async (url) => {
+      hops += 1;
+      const target = String(url).includes('/a')
+        ? 'https://loop.example/b'
+        : 'https://loop.example/a';
+      return new Response('', { status: 307, headers: { location: target } });
+    });
+    const loopRes = await post(app, MIRROR_API, { url: 'https://loop.example/a' }, session.token);
+    expect(loopRes.status).toBe(502);
+    expect(hops).toBeLessThanOrEqual(3);
+  });
+
+  it('decodes windows-1251 HTML and treats title-only SPA pages as status ok (synthesized_dom)', async () => {
+    const session = await customer(app);
+    // "Склад" and "Логистика" encoded in windows-1251.
+    const prefix = new TextEncoder().encode(
+      '<!doctype html><html><head><meta charset="windows-1251"><title>',
+    );
+    const cp1251Sklad = Uint8Array.from([0xd1, 0xea, 0xeb, 0xe0, 0xe4]);
+    const middle = new TextEncoder().encode('</title></head><body><h1>');
+    const cp1251Logistika = Uint8Array.from([0xcb, 0xee, 0xe3, 0xe8, 0xf1, 0xf2, 0xe8, 0xea, 0xe0]);
+    const suffix = new TextEncoder().encode(
+      '</h1><p>Warehouse logistics and B2B fulfillment operations across Russia since 2018.</p></body></html>',
+    );
+    const combined = new Uint8Array(
+      prefix.length + cp1251Sklad.length + middle.length + cp1251Logistika.length + suffix.length,
+    );
+    let offset = 0;
+    for (const part of [prefix, cp1251Sklad, middle, cp1251Logistika, suffix]) {
+      combined.set(part, offset);
+      offset += part.length;
+    }
+
+    setCrawlMirrorFetchForTests(
+      async () =>
+        new Response(combined, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=windows-1251' },
+        }),
+    );
+    const cpRes = await post(app, MIRROR_API, { url: 'https://cp1251.example/' }, session.token);
+    expect(cpRes.status).toBe(200);
+    const cpBody = CrawlMirrorResponseSchema.parse(await cpRes.json());
+    expect(cpBody.page.title).toBe('Склад');
+    expect(cpBody.page.blocks).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'hero', text: 'Логистика' })]),
+    );
+    expect(cpBody.page.sanitizedHtml).toContain('Логистика');
+
+    // SPA page with only <title> and empty <div id="root"></div> must not be marked blocked.
+    const titleOnlySpa =
+      '<!doctype html><html><head><title>Платформа Север</title></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>';
+    const extracted = extractCrawlPreview(titleOnlySpa, new URL('https://spa.example/'));
+    expect(extracted.page.status).toBe('ok');
+    expect(extracted.page.blocks).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'hero', text: 'Платформа Север' })]),
+    );
+
+    setCrawlMirrorFetchForTests(
+      async () =>
+        new Response(titleOnlySpa, { status: 200, headers: { 'content-type': 'text/html' } }),
+    );
+    const spaRes = await post(app, MIRROR_API, { url: 'https://spa.example/' }, session.token);
+    expect(spaRes.status).toBe(200);
+    const spaBody = CrawlMirrorResponseSchema.parse(await spaRes.json());
+    expect(spaBody.page).toMatchObject({
+      status: 'ok',
+      renderMode: 'synthesized_dom',
+      title: 'Платформа Север',
+    });
+  });
+});
+
+describe('open-web search and auto-discovery without website URL', () => {
+  const app = createApp();
+  const BING_HTML = `<!doctype html><html><body><ol id="b_results">
+    <li class="b_algo">
+      <h2><a href="https://nordlog.example.ru/">НордЛогистик — склад и перевозки</a></h2>
+      <div class="b_caption"><p>Оператор складской логистики и фулфилмента для B2B в Санкт-Петербурге.</p></div>
+    </li>
+    <li class="b_algo">
+      <h2><a href="https://www.bing.com/internal">Служебная ссылка Bing</a></h2>
+      <div class="b_caption"><p>Не должна попадать в выдачу.</p></div>
+    </li>
+  </ol></body></html>`;
+
+  const DISCOVERED_PAGE_HTML = `<!doctype html><html><head>
+    <title>НордЛогистик</title>
+    <meta name="description" content="Складская логистика и доставка сборных грузов для B2B">
+  </head><body>
+    <h1>НордЛогистик — 3PL оператор</h1>
+    <p>Работаем с Битрикс24 и 1С:WMS, обрабатываем более 500 заявок ежедневно.</p>
+  </body></html>`;
+
+  beforeEach(() => {
+    resetAuthRepository();
+    resetBusinessProfileRepository();
+    resetDeepSearchQuotaForTests();
+    resetCrawlMirrorQuotaForTests();
+    fixtures.fetch = undefined;
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('handles DDG 202 anti-bot cleanly without false web_search source and succeeds on Bing HTML 200', async () => {
+    // When Bing is empty/unavailable and DDG returns 202 anomaly, report blocked and omit web_search.
+    const blockedFetch: FetchLike = async (url) => {
+      const href = String(url);
+      if (href.startsWith('https://www.bing.com/search')) {
+        return new Response('', { status: 503 });
+      }
+      if (href.startsWith('https://html.duckduckgo.com/html/')) {
+        return new Response(
+          '<html><body>Unfortunately, bots use DuckDuckGo anomaly</body></html>',
+          {
+            status: 202,
+            headers: { 'content-type': 'text/html' },
+          },
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const blockedOutcome = await searchOpenWeb('НордЛогистик', blockedFetch);
+    expect(blockedOutcome).toMatchObject({ status: 'blocked', results: [] });
+
+    const deepBlocked = await runAgenticCompanyDeepSearch(
+      { companyName: 'Компания заказчика', descriptionHint: 'Складская логистика и 1С' },
+      { fetchImpl: blockedFetch, enableNetwork: true },
+    );
+    expect(deepBlocked.summary.sourcesChecked).not.toContain('web_search');
+
+    // When Bing returns 200 HTML cards while DDG returns 202, Bing results are parsed cleanly.
+    const bingFetch: FetchLike = async (url) => {
+      const href = String(url);
+      if (href.startsWith('https://www.bing.com/search')) {
+        return new Response(BING_HTML, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (href.startsWith('https://html.duckduckgo.com/html/')) {
+        return new Response('Unfortunately, bots use DuckDuckGo', { status: 202 });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const bingOutcome = await searchOpenWeb('НордЛогистик склад', bingFetch);
+    expect(bingOutcome.status).toBe('ok');
+    expect(bingOutcome.provider).toBe('bing');
+    expect(bingOutcome.results).toHaveLength(1);
+    expect(bingOutcome.results[0]).toMatchObject({
+      url: 'https://nordlog.example.ru/',
+      title: 'НордЛогистик — склад и перевозки',
+      source: 'bing',
+    });
+  }, 15_000);
+
+  it('auto-discovers and crawls a site from search when website URL is empty, or emits synthesized search page', async () => {
+    const { token } = await customer(app);
+
+    // Case 1: Bing discovers a public company URL, crawler fetches it and emits live page event.
+    fixtures.fetch = async (url) => {
+      const href = String(url);
+      if (href.startsWith('https://www.bing.com/search')) {
+        return new Response(BING_HTML, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (href === 'https://nordlog.example.ru/') {
+        return new Response(DISCOVERED_PAGE_HTML, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const crawledBody = await (
+      await post(
+        app,
+        API,
+        { website: '', descriptionHint: 'НордЛогистик автоматизация складских накладных' },
+        token,
+      )
+    ).text();
+    const crawledEvents = eventsFrom(crawledBody);
+    const pageEvent = crawledEvents.find((event) => event.type === 'page');
+    expect(pageEvent).toBeDefined();
+    if (pageEvent?.type !== 'page') throw new Error('Expected page event');
+    expect(pageEvent.page).toMatchObject({
+      host: 'nordlog.example.ru',
+      status: 'ok',
+    });
+    expect(crawledEvents.some((event) => event.type === 'fallback')).toBe(false);
+    const readyEvent = crawledEvents.find((event) => event.type === 'profile_ready');
+    expect(readyEvent).toMatchObject({
+      type: 'profile_ready',
+      workspace: {
+        profile: {
+          lastDeepSearch: {
+            sourcesChecked: expect.arrayContaining(['web_search', 'website_crawl']),
+            searchSnippetsRead: 1,
+            websitePagesRead: 1,
+          },
+        },
+      },
+    });
+
+    // Case 2: Discovered site is blocked (403), so crawler emits synthesized_dom page from search results.
+    fixtures.fetch = async (url) => {
+      const href = String(url);
+      if (href.startsWith('https://www.bing.com/search')) {
+        return new Response(BING_HTML, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('', { status: 403 });
+    };
+
+    const synthBody = await (
+      await post(
+        app,
+        API,
+        { website: '', descriptionHint: 'НордЛогистик складская логистика' },
+        token,
+      )
+    ).text();
+    const synthEvents = eventsFrom(synthBody);
+    const synthPage = synthEvents.find((event) => event.type === 'page');
+    expect(synthPage).toBeDefined();
+    if (synthPage?.type !== 'page') throw new Error('Expected synthesized search page event');
+    expect(synthPage.page).toMatchObject({
+      status: 'ok',
+      renderMode: 'synthesized_dom',
+    });
+    expect(synthPage.page.sanitizedHtml).toContain('НордЛогистик');
+    expect(synthEvents.some((event) => event.type === 'fallback')).toBe(false);
+
+    // Case 3: Datacenter IP fallback to official Wikidata P856 + Wikipedia REST API when Bing/DDG return 0/202.
+    const wikimediaFetch: FetchLike = async (url) => {
+      const href = String(url);
+      if (href.startsWith('https://www.bing.com/search')) {
+        return new Response('<html><body></body></html>', { status: 200 });
+      }
+      if (href.startsWith('https://html.duckduckgo.com/html/')) {
+        return new Response('Unfortunately, bots use DuckDuckGo', { status: 202 });
+      }
+      if (href.startsWith('https://www.wikidata.org/w/api.php?action=wbsearchentities')) {
+        return new Response(
+          JSON.stringify({
+            search: [{ id: 'Q4403394', label: 'СКБ Контур', description: 'ИТ-компания' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (href.startsWith('https://www.wikidata.org/w/api.php?action=wbgetentities')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              Q4403394: {
+                labels: { ru: { value: 'СКБ Контур' } },
+                descriptions: { ru: { value: 'Российский разработчик веб-сервисов для бизнеса' } },
+                claims: {
+                  P856: [{ mainsnak: { datavalue: { value: 'https://nordlog.example.ru/' } } }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (href.startsWith('https://ru.wikipedia.org/w/api.php')) {
+        return new Response(JSON.stringify({ query: { search: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const wmOutcome = await searchOpenWeb('СКБ Контур', wikimediaFetch);
+    expect(wmOutcome).toMatchObject({
+      status: 'ok',
+      provider: 'wikimedia',
+      results: [
+        expect.objectContaining({
+          title: 'СКБ Контур',
+          url: 'https://nordlog.example.ru/',
+          source: 'wikimedia',
+        }),
+      ],
+    });
   });
 });

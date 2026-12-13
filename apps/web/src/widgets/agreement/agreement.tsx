@@ -1,6 +1,6 @@
 // @role заказчик, исполнитель
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { type Order, providerMarketOrders } from '@/entities/order';
 import {
   type Account,
@@ -16,6 +16,7 @@ import {
   type Terms,
   useDemo,
 } from '@/entities/session';
+import { NavigationMode } from '@/shared/routing/navigation';
 import { ChevronDown } from '@/shared/ui/icons';
 import { Button } from '@/shared/ui/kit';
 import s from './agreement.module.css';
@@ -30,9 +31,13 @@ type Props = {
 };
 
 export function Agreement(props: Props) {
+  const { state } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const project = props.team.projects[props.order.id];
   const [sampleCustomer, setSampleCustomer] = useState(false);
-  const sample = providerMarketOrders.some((item) => item.id === props.order.id);
+  const sample =
+    !props.remote && isDemoUi && providerMarketOrders.some((item) => item.id === props.order.id);
   const side = sample && sampleCustomer ? 'customer' : props.side;
   return (
     <div className={s.panel}>
@@ -54,7 +59,9 @@ export function Agreement(props: Props) {
 }
 
 function Panel({ team, order, side, kind, remote }: Props) {
-  const { updateAgreement } = useDemo();
+  const { state, updateAgreement } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const project = team.projects[order.id];
   const [choice, setChoice] = useState(kind);
   const [editing, setEditing] = useState(false);
@@ -111,7 +118,11 @@ function Panel({ team, order, side, kind, remote }: Props) {
       });
       if (!ok) setError('Статус изменился. Сверьте последнюю версию перед ответом.');
     } catch {
-      setError('Не удалось сохранить решение. Проверьте хранилище браузера.');
+      setError(
+        remote || !isDemoUi
+          ? 'Не удалось сохранить решение. Попробуйте ещё раз.'
+          : 'Не удалось сохранить решение. Проверьте хранилище браузера.',
+      );
     } finally {
       setBusy(false);
     }
@@ -140,7 +151,9 @@ function Panel({ team, order, side, kind, remote }: Props) {
       </h3>
       <p>
         {safe
-          ? 'Куратор Елена помогает уточнить этапы и критерии приёмки. Резервирование и расчёты демонстрационные.'
+          ? remote || !isDemoUi
+            ? 'Резервирование средств и поэтапные расчёты защищены правилами безопасной сделки.'
+            : 'Куратор Елена помогает уточнить этапы и критерии приёмки. Резервирование и расчёты демонстрационные.'
           : 'Договор, приёмка и оплата проходят вне платформы. Сделка не влияет на транзакционную репутацию.'}
       </p>
       <details>

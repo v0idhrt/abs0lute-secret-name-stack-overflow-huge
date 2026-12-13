@@ -793,4 +793,24 @@ describe('FLOW 04 — приёмка, споры и закрытие безоп�
     expect(refreshed?.activeViolationIds).toEqual([]);
     expect(refreshed?.reputationTransfer?.obligationBreachStatus).toBe('under_review');
   });
+
+  it('reserve-payment на многоэтапной сделке не сбрасывает принятый этап 1 и запускает следующий этап', async () => {
+    const { customer, post, deliver, accept, settle } = await startDeal([pilot, rollout]);
+    await deliver();
+    const paidFirst = await settle(await accept());
+    expect(stage(paidFirst, 0)).toMatchObject({ status: 'accepted', fundingStatus: 'paid_out' });
+    expect(stage(paidFirst, 1)).toMatchObject({
+      status: 'awaiting_start',
+      fundingStatus: 'unfunded',
+    });
+
+    const reservedNext = await post(customer, 'reserve-payment', {
+      paymentReferenceHint: 'escrow-stage-2',
+    });
+    expect(stage(reservedNext, 0)).toMatchObject({ status: 'accepted', fundingStatus: 'paid_out' });
+    expect(stage(reservedNext, 1)).toMatchObject({
+      status: 'in_progress',
+      fundingStatus: 'reserved',
+    });
+  });
 });

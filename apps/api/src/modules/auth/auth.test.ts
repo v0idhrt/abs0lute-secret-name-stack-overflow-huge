@@ -1,5 +1,5 @@
 import { createApp } from '@api/app';
-import { config } from '@api/core/config';
+import { config, loadConfig } from '@api/core/config';
 import {
   findExecutorById,
   findExpertById,
@@ -158,7 +158,7 @@ describe('auth module', () => {
     expect((await verify()).status).toBe(200);
   });
 
-  it('rejects invalid phone numbers and checks executor ownership at both steps', async () => {
+  it('rejects invalid phone numbers and seamlessly activates customer role on an existing executor phone', async () => {
     expect(
       (
         await requestJson(app, `${phonePath}send-code`, {
@@ -168,17 +168,34 @@ describe('auth module', () => {
       ).status,
     ).toBe(400);
     await send();
-    await getAuthRepository().create({
+    const existingExecutor = await getAuthRepository().create({
       role: 'executor',
       email: 'other@example.ru',
       passwordHash: 'unused',
       phone: '+79991234567',
       fullName: 'Другой Пользователь',
+      executorProfile: {
+        specialization: 'Интегратор',
+        experienceLevel: 'middle',
+        skills: ['1С'],
+        mentorReady: false,
+        bio: null,
+        verifiedCasesCount: 0,
+      },
     });
-    for (const response of [await verify(), await send()]) {
-      expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
-    }
+    const sent = await send();
+    expect(sent.status).toBe(200);
+    expect(await sent.json()).toMatchObject({ isExistingAccount: false });
+    const verified = await verify();
+    expect(verified.status).toBe(200);
+    const session = CustomerPhoneVerifyResponseSchema.parse(await verified.json());
+    expect(session.reusedExistingAccount).toBe(true);
+    expect(session.user).toMatchObject({
+      id: existingExecutor.id,
+      role: 'customer',
+      hasCustomerProfile: true,
+      hasExecutorProfile: true,
+    });
   });
 
   it.each(['manager', 'curator'] as const)(
@@ -223,20 +240,31 @@ describe('auth module', () => {
     expect(
       await (await executorPhone('verify-code', { fullName: 'Другое имя' })).json(),
     ).toMatchObject({ user: first.user, reusedExistingAccount: true });
-    expect((await send()).status).toBe(403);
+    expect((await send()).status).toBe(200);
   });
 
-  it('rejects duplicate email and non-executor phone ownership at both steps', async () => {
+  it('rejects duplicate email and seamlessly activates executor role on an existing customer phone', async () => {
     await executorPhone('send-code');
     expect((await executorPhone('verify-code', { email: DEMO_CUSTOMER.email })).status).toBe(409);
-    await executorPhone('send-code');
     await send();
-    expect((await verify()).status).toBe(200);
-    for (const step of ['verify-code', 'send-code']) {
-      const response = await executorPhone(step);
-      expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ error: { code: 'ROLE_MISMATCH' } });
-    }
+    const customerRes = await verify();
+    expect(customerRes.status).toBe(200);
+    const customerSession = CustomerPhoneVerifyResponseSchema.parse(await customerRes.json());
+
+    const executorSend = await executorPhone('send-code');
+    expect(executorSend.status).toBe(200);
+    expect(await executorSend.json()).toMatchObject({ isExistingAccount: false });
+
+    const executorVerify = await executorPhone('verify-code');
+    expect(executorVerify.status).toBe(200);
+    const executorSession = ExecutorPhoneVerifyResponseSchema.parse(await executorVerify.json());
+    expect(executorSession.reusedExistingAccount).toBe(true);
+    expect(executorSession.user).toMatchObject({
+      id: customerSession.user.id,
+      role: 'executor',
+      hasCustomerProfile: true,
+      hasExecutorProfile: true,
+    });
   });
   it.each(['manager', 'curator', 'expert'] as const)(
     'rejects a %s phone on both OTP paths',
@@ -881,14 +909,17 @@ it('logs the seeded demo executor in through the PoDelu OTP gate', async () => {
   expect(body.cases.length).toBeGreaterThan(0);
 });
 
-it('allows repeated demo OTP login in production while blocking non-demo phones with a Russian message', async () => {
+it('allows repeated demo OTP login in production while blocking non-demo phones when OTP_DEV_FALLBACK is false', async () => {
   const originalEnv = config.NODE_ENV;
+  const originalFallback = config.OTP_DEV_FALLBACK;
   config.NODE_ENV = 'production';
+  config.OTP_DEV_FALLBACK = false;
   try {
     resetAuthRepository();
     const app = createApp();
 
-    // Demo customer and demo executor can log in back-to-back without hitting a 30s cooldown.
+    // Demo customer and demo executor can log in back-to-back without hitting a 30s cooldown,
+    // and devCode is omitted when OTP_DEV_FALLBACK=false in production.
     for (const { phone, role } of [
       { phone: '+79000000000', role: 'customer' },
       { phone: '+79000000000', role: 'customer' },
@@ -901,7 +932,8 @@ it('allows repeated demo OTP login in production while blocking non-demo phones 
       });
       expect(issued.status).toBe(200);
       const challenge = PhoneOtpChallengeSchema.parse(await issued.json());
-      expect(challenge).toMatchObject({ existingUser: true, devCode: '1234' });
+      expect(challenge).toMatchObject({ existingUser: true });
+      expect(challenge.devCode).toBeUndefined();
 
       const verified = await requestJson(app, '/api/v1/auth/otp/verify', {
         method: 'POST',
@@ -912,7 +944,7 @@ it('allows repeated demo OTP login in production while blocking non-demo phones 
       expect(session.user.role).toBe(role);
     }
 
-    // Non-demo phone numbers in production receive 503 SMS_UNAVAILABLE with demo hint in Russian.
+    // Non-demo phone numbers in production receive 503 SMS_UNAVAILABLE when OTP_DEV_FALLBACK=false.
     const blockedCustomer = await requestJson(app, '/api/v1/auth/otp/request', {
       method: 'POST',
       body: { phone: '+79995556677', role: 'customer' },
@@ -938,7 +970,144 @@ it('allows repeated demo OTP login in production while blocking non-demo phones 
     });
   } finally {
     config.NODE_ENV = originalEnv;
+    config.OTP_DEV_FALLBACK = originalFallback;
   }
+});
+
+it('registers a brand-new non-demo phone end-to-end in production when OTP_DEV_FALLBACK is true', async () => {
+  expect(loadConfig({ OTP_DEV_FALLBACK: 'false' }).OTP_DEV_FALLBACK).toBe(false);
+  expect(loadConfig({}).OTP_DEV_FALLBACK).toBe(true);
+
+  const originalEnv = config.NODE_ENV;
+  const originalFallback = config.OTP_DEV_FALLBACK;
+  config.NODE_ENV = 'production';
+  config.OTP_DEV_FALLBACK = true;
+  try {
+    resetAuthRepository();
+    resetBusinessProfileRepository();
+    resetOrganizationsRepository();
+    const app = createApp();
+    const phone = '+79991112233';
+
+    const issued = await requestJson(app, '/api/v1/auth/otp/request', {
+      method: 'POST',
+      body: { phone, role: 'customer' },
+    });
+    expect(issued.status).toBe(200);
+    const challenge = PhoneOtpChallengeSchema.parse(await issued.json());
+    expect(challenge.existingUser).toBe(false);
+    expect(challenge.devCode).toMatch(/^\d{4}$/);
+
+    const verified = await requestJson(app, '/api/v1/auth/otp/verify', {
+      method: 'POST',
+      body: { phone, role: 'customer', code: challenge.devCode },
+    });
+    expect(verified.status).toBe(200);
+    const verification = PhoneOtpVerificationSchema.parse(await verified.json());
+    expect(verification.status).toBe('registration_required');
+    if (verification.status !== 'registration_required') throw new Error('Expected registration');
+
+    const completed = await requestJson(app, '/api/v1/auth/otp/complete-registration', {
+      method: 'POST',
+      body: {
+        role: 'customer',
+        verificationToken: verification.verificationToken,
+        fullName: 'Новый Заказчик',
+      },
+    });
+    expect(completed.status).toBe(200);
+    const session = PhoneOtpSessionSchema.parse(await completed.json());
+    expect(session.user).toMatchObject({
+      role: 'customer',
+      phone,
+      fullName: 'Новый Заказчик',
+      isDemo: false,
+      hasCustomerProfile: true,
+    });
+  } finally {
+    config.NODE_ENV = originalEnv;
+    config.OTP_DEV_FALLBACK = originalFallback;
+  }
+});
+
+it('activates executor role on an existing customer phone via PoDelu OTP without 403 or 409', async () => {
+  resetAuthRepository();
+  resetBusinessProfileRepository();
+  resetContractorRepository();
+  resetOrganizationsRepository();
+  const app = createApp();
+  const phone = '+79992223344';
+
+  // Step 1: Register as customer via OTP.
+  const cReq = PhoneOtpChallengeSchema.parse(
+    await (
+      await requestJson(app, '/api/v1/auth/otp/request', {
+        method: 'POST',
+        body: { phone, role: 'customer' },
+      })
+    ).json(),
+  );
+  const cVerify = PhoneOtpVerificationSchema.parse(
+    await (
+      await requestJson(app, '/api/v1/auth/otp/verify', {
+        method: 'POST',
+        body: { phone, role: 'customer', code: cReq.devCode },
+      })
+    ).json(),
+  );
+  if (cVerify.status !== 'registration_required') throw new Error('Expected registration_required');
+  const cDone = await requestJson(app, '/api/v1/auth/otp/complete-registration', {
+    method: 'POST',
+    body: {
+      role: 'customer',
+      verificationToken: cVerify.verificationToken,
+      fullName: 'Анна Двухролевая',
+    },
+  });
+  expect(cDone.status).toBe(200);
+  const customerSession = PhoneOtpSessionSchema.parse(await cDone.json());
+
+  // Step 2: Same phone enters executor OTP flow — no 403 ROLE_MISMATCH, no 409 PHONE_ALREADY_EXISTS.
+  const eReqRes = await requestJson(app, '/api/v1/auth/otp/request', {
+    method: 'POST',
+    body: { phone, role: 'executor' },
+  });
+  expect(eReqRes.status).toBe(200);
+  const eReq = PhoneOtpChallengeSchema.parse(await eReqRes.json());
+  expect(eReq.existingUser).toBe(false);
+
+  const eVerifyRes = await requestJson(app, '/api/v1/auth/otp/verify', {
+    method: 'POST',
+    body: { phone, role: 'executor', code: eReq.devCode },
+  });
+  expect(eVerifyRes.status).toBe(200);
+  const eVerify = PhoneOtpVerificationSchema.parse(await eVerifyRes.json());
+  expect(eVerify.status).toBe('registration_required');
+  if (eVerify.status !== 'registration_required') throw new Error('Expected registration_required');
+
+  const eDoneRes = await requestJson(app, '/api/v1/auth/otp/complete-registration', {
+    method: 'POST',
+    body: {
+      role: 'executor',
+      verificationToken: eVerify.verificationToken,
+      fullName: 'Анна Двухролевая',
+    },
+  });
+  expect(eDoneRes.status).toBe(200);
+  const executorSession = PhoneOtpSessionSchema.parse(await eDoneRes.json());
+  expect(executorSession.user).toMatchObject({
+    id: customerSession.user.id,
+    role: 'executor',
+    phone,
+    hasCustomerProfile: true,
+    hasExecutorProfile: true,
+    availableRoles: ['customer', 'executor'],
+  });
+
+  // Draft ContractorProfile was automatically created for the activated executor role.
+  const contractorProfile = await findContractorFullProfileByOwnerUserId(customerSession.user.id);
+  expect(contractorProfile).not.toBeNull();
+  expect(contractorProfile?.verificationStatus).toBe('draft');
 });
 
 describe('access JWT + rotating refresh tokens', () => {

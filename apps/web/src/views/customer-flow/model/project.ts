@@ -211,7 +211,8 @@ export function useCatalogue(query: CustomerCatalogueQuery = {}, enabled = true)
   );
 }
 
-export function candidates(state: DemoState) {
+export function candidates(state: DemoState, real = false) {
+  if (real && !state.showcaseProjects) return [];
   return Object.values(state.accounts)
     .flatMap((account) => {
       if (account.identity === state.contractor?.contractorId) return [];

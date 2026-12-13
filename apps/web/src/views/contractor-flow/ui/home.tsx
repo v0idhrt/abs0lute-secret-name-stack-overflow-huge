@@ -41,11 +41,15 @@ const questions = [
 ];
 
 function OpenOrders() {
-  const { update } = useDemo();
+  const { state, update } = useDemo();
+  const mode = useContext(NavigationMode);
+  const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
   const navigate = useNavigate();
   const path = useScreenPath();
-  const { data } = useGetOrdersQuery();
-  const orders = (data ?? providerMarketOrders).slice(0, 3);
+  const { data } = useGetOrdersQuery(undefined, {
+    showcase: Boolean(state.showcaseProjects),
+  });
+  const orders = (isDemoUi ? (data ?? providerMarketOrders) : (data ?? [])).slice(0, 3);
   return (
     <section className={s.orders} id="orders">
       <div>
@@ -54,30 +58,37 @@ function OpenOrders() {
           Все заказы <ArrowUpRight />
         </Link>
       </div>
-      <ul>
-        {orders.map((order) => (
-          <li key={order.id}>
-            <button
-              type="button"
-              onClick={() => {
-                update((draft) => {
-                  draft.orderId = order.id;
-                });
-                navigate('provider-order');
-              }}
-            >
-              <span>
-                {order.solution} · {order.technology}
-              </span>
-              <strong>{order.title}</strong>
-              <span>
-                {order.budget?.toLocaleString('ru-RU') ?? 'по договорённости'} ₽ ·{' '}
-                {order.weeks ?? '—'} нед. <ArrowUpRight />
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      {orders.length ? (
+        <ul>
+          {orders.map((order) => (
+            <li key={order.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  update((draft) => {
+                    draft.orderId = order.id;
+                  });
+                  navigate('provider-order');
+                }}
+              >
+                <span>
+                  {order.solution} · {order.technology}
+                </span>
+                <strong>{order.title}</strong>
+                <span>
+                  {order.budget?.toLocaleString('ru-RU') ?? 'по договорённости'} ₽ ·{' '}
+                  {order.weeks ?? '—'} нед. <ArrowUpRight />
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>
+          Актуальные заказы доступны в кабинете исполнителя после входа и подтверждения профиля.{' '}
+          <Link href={path('provider-login')}>Войти</Link>
+        </p>
+      )}
     </section>
   );
 }

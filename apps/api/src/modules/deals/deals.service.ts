@@ -923,17 +923,29 @@ export async function reserveSafeDealPayment(
 
   const now = nowIso();
   const deadline = addDaysFromNow(deal.agreedTimelineDays);
-  const hydrated = hydrateDealFlow04({
-    ...deal,
-    paymentReservedAt: now,
-    workStartedAt: now,
-    initialDeadlineAt: deadline,
-    currentDeadlineAt: deadline,
-    safeDealStatus: 'in_progress',
-    updatedAt: now,
-  });
-  const stages = (hydrated.stages ?? []).map((stage, index) => {
-    if (index !== 0) return stage;
+  const hydratedBefore = hydrateDealFlow04(deal);
+  const currentStages = hydratedBefore.stages ?? [];
+  const nextUnfundedIndex = currentStages.findIndex(
+    (stage) =>
+      stage.fundingStatus === 'unfunded' &&
+      stage.status !== 'accepted' &&
+      stage.status !== 'partially_accepted' &&
+      stage.status !== 'cancelled',
+  );
+  const resolvedIndex =
+    nextUnfundedIndex >= 0
+      ? nextUnfundedIndex
+      : currentStages.findIndex(
+          (stage) =>
+            stage.status !== 'accepted' &&
+            stage.status !== 'partially_accepted' &&
+            stage.status !== 'cancelled' &&
+            stage.fundingStatus !== 'paid_out' &&
+            stage.fundingStatus !== 'payout_processing' &&
+            stage.fundingStatus !== 'refunded',
+        );
+  const stages = currentStages.map((stage, index) => {
+    if (index !== resolvedIndex) return stage;
     const stageDeadline = addDays(now, stage.dueDays);
     return {
       ...stage,
@@ -944,30 +956,37 @@ export async function reserveSafeDealPayment(
       currentDeadlineAt: stage.currentDeadlineAt ?? stageDeadline,
     };
   });
-  const firstStage = stages[0];
-  const reserveOp = firstStage
+  const targetStage = resolvedIndex >= 0 ? stages[resolvedIndex] : undefined;
+  const reserveOp = targetStage
     ? {
         id: `finop-${randomUUID()}`,
         type: 'reserve' as const,
         status: 'completed' as const,
-        stageId: firstStage.id,
-        amountRub: firstStage.amountRub,
-        commissionNote: 'Демонстрационное резервирование средств первого этапа безопасной сделки.',
+        stageId: targetStage.id,
+        amountRub: targetStage.amountRub,
+        commissionNote: 'Демонстрационное резервирование средств этапа безопасной сделки.',
         isDemoOperation: true,
         initiatedByRole: 'customer' as const,
-        partnerReference: _input.paymentReferenceHint?.trim() || 'escrow-stage-1',
+        partnerReference:
+          _input.paymentReferenceHint?.trim() || `escrow-stage-${targetStage.order}`,
         failureReason: null,
         createdAt: now,
         partnerConfirmedAt: now,
       }
     : null;
-  const updated: StoredProjectDeal = {
-    ...hydrated,
+  const updated: StoredProjectDeal = hydrateDealFlow04({
+    ...hydratedBefore,
+    paymentReservedAt: deal.paymentReservedAt ?? now,
+    workStartedAt: deal.workStartedAt ?? now,
+    initialDeadlineAt: deal.initialDeadlineAt ?? deadline,
+    currentDeadlineAt: deal.currentDeadlineAt ?? deadline,
+    safeDealStatus: 'in_progress',
     stages,
     financialOperations: reserveOp
-      ? [...(hydrated.financialOperations ?? []), reserveOp]
-      : hydrated.financialOperations,
-  };
+      ? [...(hydratedBefore.financialOperations ?? []), reserveOp]
+      : hydratedBefore.financialOperations,
+    updatedAt: now,
+  });
 
   recordDomainEvent('deals', 'reserve_payment', 'ok');
   return toPublicDeal(await getDealsRepository().saveDeal(updated));
