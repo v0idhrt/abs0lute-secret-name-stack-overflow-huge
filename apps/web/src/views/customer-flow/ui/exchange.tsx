@@ -13,6 +13,7 @@ import { NavigationMode } from '@/shared/routing/navigation';
 import { Action } from '@/shared/ui/flow';
 import { Bookmark, Check, X } from '@/shared/ui/icons';
 import { EmptyState } from '@/shared/ui/illustration';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { offers, winner } from '../model/market';
 import { type Candidate, list, send, sendCustomerInvitations } from '../model/project';
 import { approved, text } from '../model/specification';
@@ -136,6 +137,7 @@ export function Exchange({
             maxLength={2000}
             placeholder="Например, предложите удобное время для обсуждения проекта"
             value={text(c, 'letter')}
+            readOnly={deliveryRequest.isPending}
             onChange={(event) =>
               update((d) => {
                 d.customer.letter = event.target.value;
@@ -163,9 +165,14 @@ export function Exchange({
           type="button"
           className={s.primary}
           disabled={deliveryRequest.isPending}
+          aria-busy={deliveryRequest.isPending}
           onClick={() => deliver(picked)}
         >
-          Отправить предложение
+          {deliveryRequest.isPending ? (
+            <PendingLabel>Отправляем предложение…</PendingLabel>
+          ) : (
+            'Отправить предложение'
+          )}
         </button>
       </div>
     )

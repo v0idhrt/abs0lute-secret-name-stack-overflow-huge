@@ -2725,6 +2725,17 @@ export function detectMatchingRunStaleness(
     return `Версия утверждённого ТЗ изменилась (была v${run.specificationVersionNumber}, актуальна v${currentTzVersion}).`;
   }
 
+  const evaluatedIds = new Set(candidates.map((candidate) => candidate.contractorId));
+  for (const live of liveContractorsById.values()) {
+    if (
+      !evaluatedIds.has(live.id) &&
+      live.lifecycleStatus === 'approved' &&
+      !live.reputationSnapshot.transactional.hasActiveBlockingRestriction
+    ) {
+      return 'В каталоге появился доступный подрядчик.';
+    }
+  }
+
   for (const candidate of candidates) {
     const live = liveContractorsById.get(candidate.contractorId);
     if (!live) {
@@ -2746,6 +2757,9 @@ export function detectMatchingRunStaleness(
     }
     if (prev.risksFingerprint !== curr.risksFingerprint) {
       return `Обновились риски, доступность или условия подрядчика «${live.summary.name}».`;
+    }
+    if (prev.contractorUpdatedAt !== curr.contractorUpdatedAt) {
+      return `Обновился профиль подрядчика «${live.summary.name}».`;
     }
   }
 

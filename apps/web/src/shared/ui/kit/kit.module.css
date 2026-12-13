@@ -256,6 +256,17 @@
   width: 100%;
   margin: 20px 0;
 }
+.pendingLabel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55em;
+  vertical-align: middle;
+  font-weight: 500;
+}
+.pendingLabel .spinner {
+  flex: none;
+}
 .spinner {
   width: 1.15em;
   height: 1.15em;

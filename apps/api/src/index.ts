@@ -5,7 +5,18 @@ import { closeRedis } from './core/redis';
 
 const server = Bun.serve({
   port: config.PORT,
-  fetch: app.fetch,
+  fetch(request, server) {
+    // These handlers may wait for multiple model calls before sending the first byte.
+    const path = new URL(request.url).pathname;
+    if (
+      /^\/api\/v1\/(?:diagnostic\/sessions|matching\/projects|business-profile\/me)(?:\/|$)/.test(
+        path,
+      )
+    ) {
+      server.timeout(request, 120);
+    }
+    return app.fetch(request, server);
+  },
 });
 
 console.info(`[api] Listening on http://localhost:${server.port} (docs: /api/docs)`);

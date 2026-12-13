@@ -1,4 +1,5 @@
 import { createApp } from '@api/app';
+import { llmGateway } from '@api/core/llm';
 import {
   AuthSessionResponseSchema,
   BusinessDocumentSchema,
@@ -19,7 +20,7 @@ import {
   SendCollaborationProposalsResponseSchema,
   ThreadCollaborationStateResponseSchema,
 } from '@app/shared';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 it('runs the PoDelu customer journey from phone login to accepted work and measured results', async () => {
   const app = createApp();
@@ -140,7 +141,19 @@ it('runs the PoDelu customer journey from phone login to accepted work and measu
   expect(record.companyContext?.company).toBe('ООО АвтоТест');
   await customer(`${project}/recommendations`, undefined, 409);
   const generate = () => customer(`${diagnostic}/generate-tz`, {});
-  const generated = DiagnosticSessionSchema.parse(await (await generate()).json());
+  // Keep generation in flight while the same customer retries from another tab.
+  const complete = llmGateway.complete.bind(llmGateway);
+  const calls = vi.spyOn(llmGateway, 'complete').mockImplementation(async (request) => {
+    if (request.operation === 'diagnostic.customer_generate_tz') {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return complete(request);
+  });
+  const [first, duplicate] = await Promise.all([generate(), generate()]).finally(() => {
+    calls.mockRestore();
+  });
+  const generated = DiagnosticSessionSchema.parse(await first.json());
+  expect(DiagnosticSessionSchema.parse(await duplicate.json())).toEqual(generated);
   expect(generated.tzDocument).toMatchObject({
     version: 1,
     confirmed: true,

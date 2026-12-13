@@ -35,6 +35,7 @@ import { AttachedBrief } from '@/features/request';
 import {
   type CrawlBrief,
   type CrawlStreamEvent,
+  fetchCrawlMirror,
   parseSiteDossier,
   SiteDossier,
   type SiteDossierSnapshot,
@@ -49,6 +50,7 @@ import { Action } from '@/shared/ui/flow';
 import { Form, field, str, strings } from '@/shared/ui/form';
 import { ArrowRight, Check, ChevronDown, FileText, LoaderCircle } from '@/shared/ui/icons';
 import { Illustration } from '@/shared/ui/illustration';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { SelectField } from '@/shared/ui/select-field';
 import { useDraft } from '@/shared/ui/use-draft';
 import {
@@ -228,6 +230,7 @@ export function Analysis() {
   const [error, setError] = useState('');
   const [fileError, setFileError] = useState(false);
   const [crawlEvents, setCrawlEvents] = useState<CrawlStreamEvent[]>([]);
+  const [reopenedEvents, setReopenedEvents] = useState<CrawlStreamEvent[]>([]);
   const [analysisDone, setAnalysisDone] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [interactiveHold, setInteractiveHold] = useState(false);
@@ -263,6 +266,7 @@ export function Analysis() {
     [problemText, businessText, fileNameText],
   );
   const hasStream = crawlEvents.length > 0;
+  const hasTraversal = hasStream || reopenedEvents.length > 0;
   const snapshot = !hasStream && !dossier?.pins.length ? (previousDossier ?? dossier) : dossier;
   const readDossier = useCallback((snapshot: SiteDossierSnapshot) => {
     latestDossier.current = snapshot;
@@ -386,6 +390,31 @@ export function Analysis() {
             analysisProfileReady: doneSig,
           });
         });
+      } else if (website) {
+        // Reopening a completed analysis only needs the page. Keep the saved dossier
+        // and avoid repeating enrichment or creating a second diagnostic session.
+        const controller = new AbortController();
+        abortController.current = controller;
+        const mirror = await fetchCrawlMirror({
+          url: website,
+          signal: controller.signal,
+        }).catch(() => null);
+        controller.signal.throwIfAborted();
+        ensureCurrent();
+        setReopenedEvents(
+          mirror
+            ? [
+                { type: 'page', page: mirror.page },
+                ...mirror.evidence.map((evidence) => ({ type: 'evidence' as const, evidence })),
+                { type: 'done' },
+              ]
+            : [
+                {
+                  type: 'error',
+                  error: { code: 'CRAWL_MIRROR_UNAVAILABLE', message: 'Сайт недоступен' },
+                },
+              ],
+        );
       }
       setStep(2);
       if (!value('sessionId')) {
@@ -438,11 +467,11 @@ export function Analysis() {
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (skipped || reduced) {
+    if (skipped || (reduced && (!hasTraversal || traversalDone))) {
       continueToBrief();
       return;
     }
-    if (interactiveHold || (hasStream && !traversalDone)) return;
+    if (interactiveHold || (hasTraversal && !traversalDone)) return;
     const elapsed = Date.now() - startedAt.current;
     const durationMs = showcaseDelay(elapsed);
     const deadline = Date.now() + durationMs;
@@ -461,7 +490,7 @@ export function Analysis() {
       clearInterval(interval);
       clearTimeout(timer);
     };
-  }, [analysisDone, continueToBrief, hasStream, interactiveHold, mode, skipped, traversalDone]);
+  }, [analysisDone, continueToBrief, hasTraversal, interactiveHold, mode, skipped, traversalDone]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -504,6 +533,8 @@ export function Analysis() {
     operation.current = null;
     startedAt.current = Date.now();
     setCrawlEvents([]);
+    setReopenedEvents([]);
+    setTraversalDone(false);
     setAnalysisDone(false);
     setSkipped(false);
     hold.current = false;
@@ -525,7 +556,7 @@ export function Analysis() {
         </div>
         <progress value={step + 1} max={stages.length} aria-label="Анализ заявки" />
         <WebCrawlerStage
-          events={crawlEvents}
+          events={hasStream ? crawlEvents : reopenedEvents}
           pipeline={
             analysisDone ? 'ready' : step === 0 ? 'upload' : step === 1 ? 'enrich' : 'session'
           }
@@ -748,10 +779,12 @@ function BriefForm() {
       {siteDossier && <SiteDossierStrip snapshot={siteDossier} />}
       <form
         className={s.panel + ' ' + s.wizard}
+        aria-busy={isSubmitting || customerHydrating}
         noValidate
         method="post"
         onSubmit={async (event) => {
           event.preventDefault();
+          if (isSubmitting || customerHydrating) return;
           if (!last) {
             if (await form.trigger(current, { shouldFocus: true })) go(questions[index + 1]);
             return;
@@ -769,7 +802,12 @@ function BriefForm() {
                   draft.clear();
                   navigate('client-review');
                 } catch (issue) {
-                  form.setError('root', { message: customerErrorMessage(issue) });
+                  form.setError('root', {
+                    message: customerErrorMessage(
+                      issue,
+                      'Не удалось получить результат диагностики. Ответы остались в форме. Нажмите «Проверить информацию» ещё раз.',
+                    ),
+                  });
                 }
                 return;
               }
@@ -819,7 +857,7 @@ function BriefForm() {
             Вопрос {index + 1} из {questions.length}
           </span>
           {known && current !== 'industry' && (
-            <button type="button" onClick={() => go('industry')}>
+            <button type="button" disabled={isSubmitting} onClick={() => go('industry')}>
               Отрасль · {industry}
             </button>
           )}
@@ -881,6 +919,7 @@ function BriefForm() {
               Дополнительные проблемы (необязательно)
               <textarea
                 {...register('additional')}
+                readOnly={isSubmitting}
                 maxLength={1500}
                 placeholder="Каждую проблему начните с новой строки"
               />
@@ -895,6 +934,7 @@ function BriefForm() {
         <div className={s.line}>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => (index ? go(questions[index - 1]) : navigate('client-company'))}
           >
             Назад
@@ -902,9 +942,16 @@ function BriefForm() {
           <button
             type="submit"
             className={s.submit}
+            aria-busy={isSubmitting || customerHydrating}
             disabled={!isReady || isSubmitting || customerHydrating}
           >
-            {last ? 'Проверить информацию' : 'Далее'} <ArrowRight size={19} />
+            {isSubmitting || customerHydrating ? (
+              <PendingLabel>{isSubmitting ? 'Проверяем ответы…' : 'Загружаем бриф…'}</PendingLabel>
+            ) : (
+              <>
+                {last ? 'Проверить информацию' : 'Далее'} <ArrowRight size={19} />
+              </>
+            )}
           </button>
         </div>
       </form>

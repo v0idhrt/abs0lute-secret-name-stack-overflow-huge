@@ -346,7 +346,11 @@ export function useCrawlerTour({
     () => (page.sanitizedHtml ? prepareMirrorSrcDoc(page, darkHabitat) : ''),
     [page, darkHabitat],
   );
-  const iframeReady = !useIframe || loadedSrcDoc === preparedSrcDoc;
+  // A URL is not an invitation to scan the local brief while the server opens the site.
+  const waitingForSite = Boolean(
+    website?.trim() && page.protocol === 'brief' && !timeline.fallback,
+  );
+  const pageReady = !waitingForSite && (!useIframe || loadedSrcDoc === preparedSrcDoc);
   const committed = hopView && ['commit', 'swap'].includes(hopView.phase) ? hopView.to : undefined;
   const routeKey = (mobileCollapsed ? timeline.pageOrder.at(-1) : committed) ?? pageKey;
   const routePage = timeline.pages.get(routeKey) ?? page;
@@ -398,6 +402,8 @@ export function useCrawlerTour({
   useLayoutEffect(() => {
     if (previousMarker.current && previousMarker.current !== marker) {
       simulation.current = startSimulation();
+      setLoadedSrcDoc('');
+      setHud(undefined);
       setCurrentPageKey(undefined);
       setActiveBlock(undefined);
       setHarvested([]);
@@ -481,6 +487,7 @@ export function useCrawlerTour({
 
   // Frame state lives in the simulation. React receives changes at navigation and read boundaries.
   useLayoutEffect(() => {
+    if (waitingForSite) return;
     const stage = stageRef.current;
     const canvas = canvasRef.current;
     const overlay = overlayRef.current;
@@ -584,7 +591,7 @@ export function useCrawlerTour({
     function verifyPage() {
       const { timeline, page } = live.current;
       const ws = timeline.workspace;
-      if (!ws || (!iframeReady && !instant && sim.pageAge <= 4)) return;
+      if (!ws) return;
       // A brief-only response can contain profile defaults, not evidence from a site.
       if (timeline.fallback === 'no_website' && !timeline.pages.size) {
         sim.verifiedWorkspace = ws;
@@ -595,7 +602,7 @@ export function useCrawlerTour({
       const items = synthItems(values, page.path);
       const offset = contentOffset();
       const matches =
-        doc?.body && iframeReady && page.protocol !== 'brief'
+        doc?.body && page.protocol !== 'brief'
           ? matchEvidenceRanges(doc, items, { scale: mirrorScale })
           : content && page.protocol !== 'brief'
             ? matchEvidenceRanges(content.ownerDocument, items, {
@@ -632,12 +639,12 @@ export function useCrawlerTour({
       const pageEvidence = measuredEvidence ?? [];
       mirrorScale = mirrorScaleFor(width, useIframe ? current.page.renderMode : undefined);
       applyMirrorScale();
-      scannedRef.current =
-        doc?.body && iframeReady
-          ? scanIframeDocument(doc, current.page, pageEvidence, darkHabitat, mirrorScale)
-          : scroller && content
-            ? scanFallbackArticle(scroller, content, pageEvidence, cam.zoom)
-            : emptyScan;
+      if (!pageReady) return;
+      scannedRef.current = doc?.body
+        ? scanIframeDocument(doc, current.page, pageEvidence, darkHabitat, mirrorScale)
+        : scroller && content
+          ? scanFallbackArticle(scroller, content, pageEvidence, cam.zoom)
+          : emptyScan;
       const scan = scannedRef.current;
       zones = computeZones(scan.tokens, Math.max(height, scan.docHeight), width, height);
       const size = squadSize(
@@ -665,7 +672,7 @@ export function useCrawlerTour({
       measuredWorkspace = current.timeline.workspace;
       if (instant && measuredWorkspace) verifyPage();
       publishCamera(sim.lastFrame);
-      if (current.pageKey === current.timeline.pageOrder[0] && iframeReady) {
+      if (current.pageKey === current.timeline.pageOrder[0]) {
         const tokens = scannedRef.current.tokens.filter(({ kind }) => kind === 'link');
         const links = doc?.body
           ? [...doc.body.querySelectorAll(ANCHOR_SELECTOR)].map((element) => ({
@@ -704,7 +711,6 @@ export function useCrawlerTour({
       if (instant) draw();
       else resume();
     }
-    refresh.current = refreshPage;
 
     function hideLoupe() {
       if (sim.loupeId !== undefined) {
@@ -1001,7 +1007,7 @@ export function useCrawlerTour({
     }
 
     function handleFocus() {
-      if (iframeReady) live.current.onInteract?.();
+      live.current.onInteract?.();
     }
 
     function pointerPoint(point: Vec2) {
@@ -1431,7 +1437,6 @@ export function useCrawlerTour({
           ? Infinity
           : (showcaseEndsAt - Date.now() - DIRECTOR.FINAL_SHOT_MS) / 1000;
       const final = remaining <= 0;
-      const loaded = iframeReady || sim.pageAge > 4;
       const pending = (k: string) =>
         current.evidenceByPage.get(k)?.some((f) => !sim.harvestedIds.has(f.id));
       const next = current.pageOrder.find(
@@ -1442,7 +1447,7 @@ export function useCrawlerTour({
       if (sim.hop) {
         regroup(dt);
         advanceHop(sim.hop, dt, now);
-      } else if (loaded) {
+      } else {
         if (!sim.visited.has(key)) {
           sim.visited.add(key);
           recordSection(key, sectionName(activePage));
@@ -1478,12 +1483,7 @@ export function useCrawlerTour({
       draw();
       const settled =
         current.phase === 'error' ||
-        (current.phase === 'done' &&
-          loaded &&
-          !sim.hop &&
-          !next &&
-          !pending(key) &&
-          sim.pageAge >= dwell);
+        (current.phase === 'done' && !sim.hop && !next && !pending(key) && sim.pageAge >= dwell);
       if (
         !sim.hintShown &&
         key === current.pageOrder[0] &&
@@ -1559,13 +1559,23 @@ export function useCrawlerTour({
       sim.director = createDirector();
     }
     measure();
-    if (iframeReady) {
-      if (!sim.visited.has(pageKey)) {
-        sim.visited.add(pageKey);
-        recordSection(pageKey, sim.hop?.to === pageKey ? sim.hop.label : sectionName(page));
-      }
-      if (sim.hop?.phase === 'swap' && sim.hop.to === pageKey) arrive(sim.hop);
+    if (!pageReady) {
+      // During a section change only the existing return-to-previous-page timeout runs.
+      const hop = sim.hop;
+      if (hop?.phase !== 'swap') return;
+      const waitForSwap = (now: number) => {
+        advanceHop(hop, 0, now);
+        if (sim.hop === hop) frame = requestAnimationFrame(waitForSwap);
+      };
+      frame = requestAnimationFrame(waitForSwap);
+      return () => cancelAnimationFrame(frame);
     }
+    refresh.current = refreshPage;
+    if (!sim.visited.has(pageKey)) {
+      sim.visited.add(pageKey);
+      recordSection(pageKey, sim.hop?.to === pageKey ? sim.hop.label : sectionName(page));
+    }
+    if (sim.hop?.phase === 'swap' && sim.hop.to === pageKey) arrive(sim.hop);
     if (instant) {
       clearHop();
       clearMissions();
@@ -1633,7 +1643,8 @@ export function useCrawlerTour({
     page,
     pageKey,
     useIframe,
-    iframeReady,
+    waitingForSite,
+    pageReady,
     instant,
     skipped,
     darkHabitat,
@@ -1646,10 +1657,17 @@ export function useCrawlerTour({
     refresh.current?.();
   }, [evidence, timeline.phase, timeline.workspace, showcaseEndsAt, pipeline]);
 
-  const phase = timeline.phase === 'done' && !instant && !complete ? 'extracting' : timeline.phase;
+  const awaitingPage = !pageReady && !skipped && !mobileCollapsed;
+  const streamPhase: typeof timeline.phase =
+    timeline.phase === 'error' || (waitingForSite && timeline.phase === 'done')
+      ? 'error'
+      : awaitingPage
+        ? 'connecting'
+        : timeline.phase;
+  const phase = streamPhase === 'done' && !instant && !complete ? 'extracting' : streamPhase;
   const facts = useMemo(
     () =>
-      instant || view === 'resumed'
+      (instant || view === 'resumed') && !awaitingPage
         ? [
             ...new Map(
               [...timeline.evidenceByPage.values()].flat().map((item) => [item.id, item]),
@@ -1657,7 +1675,7 @@ export function useCrawlerTour({
             ...harvested.filter((f) => f.source),
           ]
         : harvested,
-    [timeline.evidenceByPage, instant, harvested, view],
+    [timeline.evidenceByPage, instant, harvested, view, awaitingPage],
   );
   const total = isSearchPreview(routePage)
     ? 0
@@ -1706,7 +1724,12 @@ export function useCrawlerTour({
     page,
     useIframe,
     preparedSrcDoc,
-    onIframeLoad: () => setLoadedSrcDoc(preparedSrcDoc),
+    waitingForSite,
+    pageReady,
+    onIframeLoad: () => {
+      if (iframeRef.current?.contentDocument?.body?.hasChildNodes())
+        setLoadedSrcDoc(preparedSrcDoc);
+    },
     activeBlockId: quickFact?.blockId ?? activeBlock?.id,
     verified: Boolean(quickFact || activeBlock?.verified),
     facts,
@@ -1715,14 +1738,14 @@ export function useCrawlerTour({
     readingField: mobileCollapsed ? undefined : readingField,
     mobileCollapsed,
     toggleMobile: () => setView(mobileCollapsed ? 'resumed' : 'collapsed'),
-    loupe: instant ? undefined : loupe,
+    loupe: instant || !pageReady ? undefined : loupe,
     phase,
-    streamPhase: timeline.phase,
+    streamPhase,
     fallback: pageKey === INITIAL_PAGE ? timeline.fallback : undefined,
     reducedMotion,
     skipped,
     darkHabitat,
-    hudText,
+    hudText: !pageReady && !notice && phase === 'connecting' ? 'Открываю сайт…' : hudText,
     hudTone: notice?.tone ?? (phase === 'done' ? 'ok' : undefined),
     hop: hopView,
     route: {

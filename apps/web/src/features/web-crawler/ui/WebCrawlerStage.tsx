@@ -443,6 +443,7 @@ export function WebCrawlerStage({
         !reducedMotion &&
         !skipped &&
         !tour.hop &&
+        !(website && previous.current.protocol === 'brief') &&
         !previous.current.sanitizedHtml &&
         !page.sanitizedHtml &&
         (previous.current.url !== page.url || page.host !== previous.current.host)
@@ -451,7 +452,7 @@ export function WebCrawlerStage({
       }
       previous.current = page;
     }
-  }, [page, reducedMotion, skipped, tour.hop]);
+  }, [page, reducedMotion, skipped, tour.hop, website]);
 
   const note =
     fallback === 'blocked'
@@ -588,7 +589,7 @@ export function WebCrawlerStage({
         onPointerDown={onInteract}
       >
         <div ref={tour.rigRef} className={styles.cameraRig} data-squad-size={tour.camera.size}>
-          {tour.useIframe ? (
+          {tour.waitingForSite ? null : tour.useIframe ? (
             <iframe
               ref={tour.iframeRef}
               sandbox="allow-same-origin"
@@ -622,7 +623,7 @@ export function WebCrawlerStage({
             </section>
           )}
 
-          {outgoing && !reducedMotion && !skipped && !tour.useIframe && (
+          {outgoing && tour.pageReady && !reducedMotion && !skipped && !tour.useIframe && (
             <div
               className={styles.outgoing}
               aria-hidden="true"
@@ -638,7 +639,13 @@ export function WebCrawlerStage({
             </div>
           )}
 
-          <canvas ref={tour.canvasRef} className={styles.canvas} aria-hidden="true" tabIndex={-1} />
+          <canvas
+            hidden={!tour.pageReady}
+            ref={tour.canvasRef}
+            className={styles.canvas}
+            aria-hidden="true"
+            tabIndex={-1}
+          />
         </div>
         <div className={styles.hopVeil} data-state={tour.hop?.veil} aria-hidden="true">
           {tour.hop?.caption && <span className={styles.veilCaption}>{tour.hop.caption}</span>}
@@ -677,8 +684,14 @@ export function WebCrawlerStage({
           </span>
         </div>
 
-        <canvas ref={tour.overlayRef} className={styles.overlay} aria-hidden="true" tabIndex={-1} />
-        {!reducedMotion && !skipped && <CameraBar tour={tour} />}
+        <canvas
+          hidden={!tour.pageReady}
+          ref={tour.overlayRef}
+          className={styles.overlay}
+          aria-hidden="true"
+          tabIndex={-1}
+        />
+        {tour.pageReady && !reducedMotion && !skipped && <CameraBar tour={tour} />}
         <div
           className={styles.hud}
           data-tone={tour.hudTone}

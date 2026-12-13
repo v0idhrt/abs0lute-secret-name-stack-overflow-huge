@@ -27,6 +27,7 @@ import {
   Pencil,
   Settings,
 } from '@/shared/ui/icons';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { industries } from '../model/diagnosis';
 import { scales, text } from '../model/specification';
 import s from './account.module.css';
@@ -115,6 +116,7 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
     },
   });
   const busy = customerHydrating || savingAccount || savingBusiness || loggingOut || switchingRole;
+  if (real && customerHydrating) return <PendingLabel>Загружаем профиль…</PendingLabel>;
   if (!phone || !state.clients[phone])
     return (
       <div className={s.card}>
@@ -264,6 +266,7 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
           <>
             <section className={s.card}>
               <h2>Настройки аккаунта</h2>
+              {savingAccount && <PendingLabel>Сохраняем настройки…</PendingLabel>}
               {preferences.map(({ key, icon: Icon, label, hint, checked }) => (
                 <label key={key} className={s.preference}>
                   <Icon size={22} />
@@ -300,8 +303,13 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
                     void switchToExecutor().catch((issue) => setError(customerErrorMessage(issue)));
                   }}
                 >
-                  <ArrowLeftRight size={18} />
-                  Кабинет исполнителя
+                  {switchingRole ? (
+                    <PendingLabel>Открываем кабинет…</PendingLabel>
+                  ) : (
+                    <>
+                      <ArrowLeftRight size={18} /> Кабинет исполнителя
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -312,7 +320,7 @@ export function CustomerAccount({ settings = false }: { settings?: boolean }) {
                     void logoutAccount().catch((issue) => setError(customerErrorMessage(issue)));
                   }}
                 >
-                  Выйти из аккаунта
+                  {loggingOut ? <PendingLabel>Выходим…</PendingLabel> : 'Выйти из аккаунта'}
                 </button>
               </div>
             </section>

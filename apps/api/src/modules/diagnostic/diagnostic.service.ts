@@ -1594,6 +1594,8 @@ export async function refineMyCustomerDiagnosis(
   return { proposedPair, changes, session: updated };
 }
 
+const pendingTz = new Map<string, Promise<DiagnosticSession>>();
+
 export async function generateMyCustomerTz(
   authHeader: string | undefined,
   sessionId: string,
@@ -1603,18 +1605,38 @@ export async function generateMyCustomerTz(
   const state = requireStructuredBrief(session);
   if (state.tzDocument?.confirmed && session.result?.technicalSpec)
     return toPublicDiagnosticSession(session);
+  // Only share work after ownership checks, and never across edits to the brief.
+  const key = `${session.id}:${session.updatedAt}`;
+  const pending = pendingTz.get(key);
+  if (pending) return pending;
+  const generation = generateCustomerTz(session, state, workspace.profile, user.id);
+  pendingTz.set(key, generation);
+  try {
+    return await generation;
+  } finally {
+    pendingTz.delete(key);
+  }
+}
+
+async function generateCustomerTz(
+  session: StoredDiagnosticSession,
+  state: CustomerDiagnosticState,
+  profile: DiagnosticWorkspaceProfile,
+  userId: string,
+): Promise<DiagnosticSession> {
+  const sessionId = session.id;
   const { diagnosisPairs: pairs, companyContext: context } = state;
   const query = { requestType: session.requestType, rawQuery: session.rawQuery };
   const draft = recalculateDiagnosticConfirmationDraft(
     session,
     query,
     {
-      ...workspace.profile,
+      ...profile,
       companyName: context.company,
       website: context.website || null,
-      industry: { ...workspace.profile.industry, value: context.industry },
-      businessDescription: { ...workspace.profile.businessDescription, value: context.business },
-      activities: { ...workspace.profile.activities, value: context.areas },
+      industry: { ...profile.industry, value: context.industry },
+      businessDescription: { ...profile.businessDescription, value: context.business },
+      activities: { ...profile.activities, value: context.areas },
     },
     {
       problemStatement: pairs.map((pair) => pair.problem).join('\n'),
@@ -1630,7 +1652,7 @@ export async function generateMyCustomerTz(
   const next = await processDiagnosticConfirmation({
     ...query,
     current: { ...session, ...draft, status: 'awaiting_confirmation' },
-    profile: workspace.profile,
+    profile,
     decision: 'confirm',
     turnsCount: session.turns.length,
   });
@@ -1662,8 +1684,8 @@ export async function generateMyCustomerTz(
   next.engineState.customerDiagnostic = { ...state, tzDocument: document };
   const updated = await getDiagnosticRepository().updateSession(sessionId, next, session.updatedAt);
   await syncDiagnosticOutcomeToBusinessProfile({
-    userId: user.id,
-    profileId: workspace.profile.id,
+    userId,
+    profileId: profile.id,
     businessRequestId: session.businessRequestId,
     actionType: 'diagnostic_completed',
     summary: `Сформировано ТЗ версии ${document.version}`,

@@ -16,6 +16,7 @@ import {
 } from '@/entities/session';
 import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import { Paperclip, X } from '@/shared/ui/icons';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { useDraft } from '@/shared/ui/use-draft';
 import s from './request.module.css';
 
@@ -148,8 +149,14 @@ export function useRequest() {
         }}
       />
       <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()}>
-        <Paperclip size={17} />
-        {operation || (fileName ? 'Заменить ТЗ' : 'Прикрепить ТЗ')}
+        {operation ? (
+          <PendingLabel>{operation}</PendingLabel>
+        ) : (
+          <>
+            <Paperclip size={17} />
+            {fileName ? 'Заменить ТЗ' : 'Прикрепить ТЗ'}
+          </>
+        )}
       </button>
       {fileName ? (
         <>
@@ -244,9 +251,14 @@ export function AttachedBrief({ storageKey, name }: { storageKey: string; name: 
   }
   return (
     <section className={s.files}>
-      <button type="button" onClick={download} disabled={isPending}>
-        <Paperclip size={17} />
-        Скачать ТЗ
+      <button type="button" onClick={download} disabled={isPending} aria-busy={isPending}>
+        {isPending ? (
+          <PendingLabel>Скачиваем ТЗ…</PendingLabel>
+        ) : (
+          <>
+            <Paperclip size={17} /> Скачать ТЗ
+          </>
+        )}
       </button>
       <strong title={name}>{name}</strong>
       {error && (

@@ -29,10 +29,12 @@ export function Catalog<T extends Candidate>({
   teams,
   children,
   sidebar,
+  showResults = true,
 }: {
   teams: T[];
   sidebar?: ReactNode;
   directory?: boolean;
+  showResults?: boolean;
   children: (team: T) => ReactNode;
 }) {
   const { state } = useDemo();
@@ -81,7 +83,7 @@ export function Catalog<T extends Candidate>({
           onChange={(event) => set({ ...filters, [key]: event.target.value })}
         >
           <option value="">{placeholder}</option>
-          {[...new Set(values.filter(Boolean))].map((v) => (
+          {[...new Set([filters[key], ...values].filter(Boolean))].map((v) => (
             <option key={v}>{v}</option>
           ))}
         </SelectField>
@@ -157,7 +159,7 @@ export function Catalog<T extends Candidate>({
           </small>
         </div>
       )}
-      {active && (
+      {active && showResults && (
         <div className={s.row}>
           <span role="status">
             {results.length ? 'Найдено команд · ' + results.length : 'Нет подходящих команд'}
@@ -181,7 +183,7 @@ export function Catalog<T extends Candidate>({
     return (
       <>
         {fields}
-        {cards}
+        {showResults && cards}
       </>
     );
   return (

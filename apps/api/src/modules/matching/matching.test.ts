@@ -5,6 +5,7 @@ import {
   businessProfileRoutes,
   resetBusinessProfileRepository,
 } from '@api/modules/business-profile';
+import * as contractorModule from '@api/modules/contractor';
 import { diagnosticRoutes, resetDiagnosticRepository } from '@api/modules/diagnostic';
 import {
   AuthSessionResponseSchema,
@@ -13,6 +14,7 @@ import {
   ContractorProfileDetailResponseSchema,
   type ContractorSummary,
   CustomerProjectMarketplaceStateSchema,
+  CustomerRecommendationsSchema,
   computeFlow06ReputationSnapshot,
   computeNeutralCatalogueRotationHash,
   type DiagnosticSession,
@@ -36,7 +38,7 @@ import {
   SendCollaborationProposalsResponseSchema,
 } from '@app/shared';
 import { OpenAPIHono } from '@hono/zod-openapi';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEngineContractorRecord,
   evaluateContractorForRanking,
@@ -260,6 +262,196 @@ describe('matching module', () => {
     resetMatchingRepository();
   });
 
+  afterEach(() => vi.restoreAllMocks());
+
+  it('uses eligible catalogue profiles for zero matches in both modes and reuses the calculation', async () => {
+    const customer = await registerCustomerWithProfile(
+      app,
+      'matching-recommendations-fallback@example.ru',
+      'ООО Резерв',
+    );
+    const session = await completeDiagnosticSession(
+      app,
+      customer.token,
+      'Логистическая компания вручную сверяет сканы накладных ТТН и счета из 1С',
+    );
+    const projectUrl = `/api/v1/matching/projects/${session.id}`;
+    const draft = await requestJson(app, `${projectUrl}/recommendations?withHistory=false`, {
+      token: customer.token,
+    });
+    expect(draft.status).toBe(409);
+    expect(await draft.json()).toMatchObject({ error: { code: 'TZ_NOT_APPROVED' } });
+    const approval = await requestJson(
+      app,
+      `/api/v1/diagnostic/sessions/${session.id}/approve-tz`,
+      {
+        method: 'POST',
+        token: customer.token,
+        body: { version: session.result?.technicalSpec?.version },
+      },
+    );
+    expect(approval.status).toBe(200);
+    const otherCustomer = await registerCustomerWithProfile(
+      app,
+      'matching-recommendations-other@example.ru',
+      'ООО Другая компания',
+    );
+    const otherProject = await requestJson(app, `${projectUrl}/recommendations?withHistory=true`, {
+      token: otherCustomer.token,
+    });
+    expect(otherProject.status).toBe(404);
+    const executor = await loginDemoExecutor(app);
+    const fullDemo = await contractorModule.findContractorFullProfileById(DEMO_CONTRACTOR_ID);
+    expect(fullDemo).not.toBeNull();
+    if (!fullDemo) throw new Error('Missing seeded demo executor');
+
+    const publicFields = {
+      headline: 'Радиотелеметрия',
+      description: 'Команда разрабатывает системы сбора показаний датчиков.',
+      competencies: [],
+      services: ['Радиотелеметрия'],
+      industries: [],
+      businessProcesses: [],
+      solutionTypes: [],
+      systemsStack: [],
+      supportedApproaches: [],
+      cases: [],
+      matcherProfileMeta: undefined,
+      minBudgetRub: 100_000,
+    } satisfies Partial<ContractorSummary>;
+    const unrelatedDemo = makeSyntheticContractor('alternate-demo', {
+      ...publicFields,
+      isDemoSyntheticData: true,
+    }).summary;
+    const expensiveDemo = makeSyntheticContractor('out-of-budget-demo', {
+      ...publicFields,
+      minBudgetRub: 900_000,
+    }).summary;
+    const busyDemo = makeSyntheticContractor('busy-demo', {
+      ...publicFields,
+      availability: {
+        status: 'temporarily_busy',
+        availableFromDate: null,
+        updatedAt: '2026-12-01T10:00:00.000Z',
+      },
+    }).summary;
+    const real = makeSyntheticContractor('new-approved-team', {
+      ...publicFields,
+      isDemoSyntheticData: false,
+      supportedApproaches: session.result ? [session.result.aiAssessment.recommendedApproach] : [],
+    }).summary;
+    vi.spyOn(contractorModule, 'listAllContractorFullProfiles').mockResolvedValue([
+      {
+        ...fullDemo,
+        headline: publicFields.headline,
+        services: publicFields.services,
+        solutionTypes: [],
+        technologies: [],
+        industries: [],
+        businessProcesses: [],
+        supportedApproaches: [],
+        minBudgetRub: publicFields.minBudgetRub,
+        cases: [],
+        reputationSnapshot: undefined,
+      },
+    ]);
+    const repository = getMatchingRepository();
+    let catalogue = [unrelatedDemo, expensiveDemo, busyDemo];
+    vi.spyOn(repository, 'listContractors').mockImplementation(async () => catalogue);
+    const save = vi.spyOn(repository, 'saveMatchingRunWithCandidates');
+    const embeddings = vi.spyOn(repository, 'listCaseEmbeddings');
+    const fetchRecommendations = async (withHistory: boolean) => {
+      const res = await requestJson(
+        app,
+        `${projectUrl}/recommendations?withHistory=${withHistory}`,
+        {
+          token: customer.token,
+        },
+      );
+      expect(res.status).toBe(200);
+      const dto = CustomerRecommendationsSchema.parse(await res.json());
+      expect(dto.withHistory).toBe(withHistory);
+      return dto;
+    };
+
+    const [history, base] = await Promise.all([
+      fetchRecommendations(true),
+      fetchRecommendations(false),
+    ]);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(embeddings).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0]?.[0].outcome).toBe('NO_MATCHES');
+    for (const dto of [history, base]) {
+      expect(dto.contractors.map((profile) => profile.id)).toEqual([
+        DEMO_CONTRACTOR_ID,
+        unrelatedDemo.id,
+      ]);
+      for (const profile of dto.contractors) {
+        expect(profile).toMatchObject({
+          demo: true,
+          verified: false,
+          verifiedCases: [],
+          compatibility: 0,
+          score: 0,
+        });
+        expect(profile.reasons.join(' ')).toContain('Запасной вариант');
+      }
+    }
+    expect(await fetchRecommendations(false)).toEqual(base);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    catalogue = [...catalogue, real];
+    for (const withHistory of [true, false]) {
+      const dto = await fetchRecommendations(withHistory);
+      expect(dto.contractors[0]).toMatchObject({ id: real.id, demo: false, verifiedCases: [] });
+      expect(dto.contractors[0]?.compatibility).toBeGreaterThan(0);
+    }
+    expect(save).toHaveBeenCalledTimes(2);
+
+    const invite = await requestJson(app, `${projectUrl}/proposals`, {
+      method: 'POST',
+      token: customer.token,
+      body: { contractorIds: [DEMO_CONTRACTOR_ID] },
+    });
+    expect(invite.status).toBe(201);
+    const sent = SendCollaborationProposalsResponseSchema.parse(await invite.json())
+      .createdProposals[0];
+    expect(sent?.contractorId).toBe(DEMO_CONTRACTOR_ID);
+    for (const withHistory of [true, false]) {
+      const dto = await fetchRecommendations(withHistory);
+      expect(dto.contractors.map((profile) => profile.id)).toEqual([
+        real.id,
+        unrelatedDemo.id,
+        DEMO_CONTRACTOR_ID,
+      ]);
+      expect(dto.contractors[2]?.reasons.join(' ')).toContain('Приглашение: Отправлено');
+    }
+
+    const decline = await requestJson(
+      app,
+      `/api/v1/matching/executor/proposals/${sent?.id}/respond`,
+      {
+        method: 'POST',
+        token: executor.token,
+        body: { action: 'decline', reason: 'Нет свободной команды для проекта' },
+      },
+    );
+    expect(decline.status).toBe(200);
+    for (const withHistory of [true, false]) {
+      const dto = await fetchRecommendations(withHistory);
+      expect(dto.contractors.map((profile) => profile.id)).toEqual([real.id, unrelatedDemo.id]);
+    }
+
+    // A restricted catalogue still yields examples, never a bypass around a hard constraint.
+    catalogue = [expensiveDemo, busyDemo];
+    for (const withHistory of [true, false]) {
+      const dto = await fetchRecommendations(withHistory);
+      expect(dto.contractors).toEqual([]);
+      expect(dto.examples).toHaveLength(3);
+      expect(dto.examples?.every((example) => !('id' in example))).toBe(true);
+    }
+  });
+
   it('enforces auth (401) and blocks matching until the diagnostic session is completed (409)', async () => {
     const anon = await requestJson(
       app,
@@ -289,6 +481,12 @@ describe('matching module', () => {
     expect(earlyMatching.status).toBe(409);
     const earlyBody = (await earlyMatching.json()) as { error: { code: string } };
     expect(earlyBody.error.code).toBe('DIAGNOSTIC_NOT_COMPLETED');
+
+    for (const withHistory of [true, false]) {
+      const path = `/api/v1/matching/projects/${session.id}/recommendations?withHistory=${withHistory}`;
+      expect((await requestJson(app, path)).status).toBe(401);
+      expect((await requestJson(app, path, { token: customer.token })).status).toBe(409);
+    }
 
     const earlyProposals = await requestJson(
       app,

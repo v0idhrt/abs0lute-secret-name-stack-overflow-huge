@@ -3,6 +3,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import {
   customerApi,
+  customerErrorMessage,
   customerInvitation,
   invitationHistory,
   useCustomerConnection,
@@ -27,12 +28,14 @@ import {
   X,
 } from '@/shared/ui/icons';
 import { Illustration } from '@/shared/ui/illustration';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { offers, winner } from '../model/market';
 import {
   backendCandidate,
   type Candidate,
   candidates,
   list,
+  matchingExamples,
   terms,
   useCatalogue,
 } from '../model/project';
@@ -48,7 +51,30 @@ type Preview = {
   caseIndex?: number;
   result?: Recommendation['history']['result'];
   showCase?: boolean;
+  example?: boolean;
 };
+
+type MatchTeam = Candidate & { history?: Recommendation['history'] };
+
+function TeamStatus({
+  team,
+  catalogue,
+  example,
+}: {
+  team: Candidate;
+  catalogue?: boolean;
+  example?: boolean;
+}) {
+  if (example) return <span>Демо-пример</span>;
+  if (team.demo) return <span>Демо-профиль</span>;
+  if (team.verified === false) return <span>Проверка не подтверждена</span>;
+  if (catalogue) return <span>Из каталога</span>;
+  return (
+    <span className={s.verified}>
+      <BadgeCheck size={17} /> Компания проверена
+    </span>
+  );
+}
 
 function Profile({ preview, close }: { preview: Preview; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -60,13 +86,17 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
     node?.showModal?.();
     return () => node?.close?.();
   }, []);
-  const { data } = useCustomerQuery(['contractor', preview.team.id], async () => {
-    const [detail, portfolio] = await Promise.all([
-      customerApi.contractor(preview.team.id),
-      customerApi.contractorCases(preview.team.id),
-    ]);
-    return backendCandidate(detail.contractor, portfolio.cases);
-  });
+  const { data } = useCustomerQuery(
+    ['contractor', preview.team.id],
+    async () => {
+      const [detail, portfolio] = await Promise.all([
+        customerApi.contractor(preview.team.id),
+        customerApi.contractorCases(preview.team.id),
+      ]);
+      return backendCandidate(detail.contractor, portfolio.cases);
+    },
+    { enabled: !preview.example },
+  );
   const team = data ?? preview.team;
   const entry =
     team.entries.find((item) => item.title === caseTitle) ??
@@ -75,9 +105,7 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
   return (
     <dialog ref={dialog} className={s.dialog} aria-labelledby="team-title" onCancel={close}>
       <div className={s.row}>
-        <span className={s.verified}>
-          <BadgeCheck size={17} /> Компания проверена
-        </span>
+        <TeamStatus team={preview.team} example={preview.example} />
         <button type="button" aria-label="Закрыть" onClick={close}>
           <X size={18} />
         </button>
@@ -86,7 +114,8 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
       {result ? (
         <>
           <small>
-            {team.name} · {team.useExamples ? 'Публичный демокейс' : 'Проверенный результат'}
+            {team.name} ·{' '}
+            {team.demo || team.useExamples ? 'Публичный демокейс' : 'Проверенный результат'}
           </small>
           <p>{result.summary}</p>
           <strong>{result.outcome}</strong>
@@ -113,7 +142,7 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
           {!!team.directions.length && <p>Направления · {team.directions.join(' · ')}</p>}
           {team.details && <p>{team.details}</p>}
           {!!team.technologies.length && <p>Стек · {team.technologies.join(' · ')}</p>}
-          <h3>Подтверждённые кейсы</h3>
+          <h3>{team.demo ? 'Примеры кейсов' : 'Подтверждённые кейсы'}</h3>
           {team.entries.length ? (
             team.entries.map((item) => (
               <button type="button" key={item.title} onClick={() => selectCase(item.title)}>
@@ -145,7 +174,7 @@ function Profile({ preview, close }: { preview: Preview; close: () => void }) {
   );
 }
 
-function Comparison({ teams, close }: { teams: Recommendation[]; close: () => void }) {
+function Comparison({ teams, close }: { teams: MatchTeam[]; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [ids, setIds] = useState(() => teams.slice(0, 2).map((team) => team.id));
   const pair = ids.every((id) => teams.some((team) => team.id === id))
@@ -189,12 +218,14 @@ function Comparison({ teams, close }: { teams: Recommendation[]; close: () => vo
       </header>
       <div className={s.matrix}>
         {pair.map((team) => {
-          const result = team.history.result;
+          const result = team.history?.result;
           return (
             <section key={team.id} aria-label={team.name}>
               <h3>{team.name}</h3>
               <div>
-                <small>{result && team.useExamples ? 'Результат · демо' : 'Результат'}</small>
+                <small>
+                  {team.demo || (result && team.useExamples) ? 'Результат · демо' : 'Результат'}
+                </small>
                 {result?.outcome || team.featured?.outcome || 'Нет данных о результате'}
               </div>
               <div>
@@ -203,10 +234,7 @@ function Comparison({ teams, close }: { teams: Recommendation[]; close: () => vo
               </div>
               <div>
                 <small>Проверка</small>
-                <span className={s.verified}>
-                  <BadgeCheck size={17} />
-                  Компания проверена
-                </span>
+                <TeamStatus team={team} />
                 Подтверждено кейсов · {team.entries.filter((entry) => !entry.demo).length}
               </div>
               <div>
@@ -226,15 +254,19 @@ function TeamCard({
   checked,
   toggle,
   open,
+  example,
 }: {
-  team: Recommendation;
+  team: MatchTeam;
   checked: boolean;
-  toggle: () => void;
+  toggle?: () => void;
   open: (value: Preview) => void;
+  example: boolean;
 }) {
   const { state } = useDemo();
   const bookmark = useCustomerFavorite();
-  const { base, rank, result, adjustment, withHistory } = team.history;
+  const history = team.history;
+  const result = history?.result;
+  const featured = team.featured;
   const favorites = list(state.customer, 'favorites');
   const favorite = favorites.includes(team.id);
   const stack = [...new Set([...team.technologies, offers[team.id]?.technology].filter(Boolean))];
@@ -244,97 +276,106 @@ function TeamCard({
     <article id={'team-' + team.id} className={s.team} data-selected={checked}>
       <div className={s.row}>
         <div className={s.identity}>
-          {/* biome-ignore lint/a11y/useSemanticElements: the ring visualises a computed score, not a progress bar */}
-          <span
-            className={s.ring}
-            role="meter"
-            aria-label="Совместимость"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={compatibility}
-            title={
-              team.compatibility === undefined
-                ? 'Совместимость · демонстрационная оценка'
-                : 'Совместимость'
-            }
-          >
-            <svg viewBox="0 0 64 64" aria-hidden="true">
-              <circle cx="32" cy="32" r="28" />
-              <circle
-                cx="32"
-                cy="32"
-                r="28"
-                pathLength="100"
-                strokeDasharray={compatibility + ' 100'}
-              />
-            </svg>
-            {compatibility}%
-          </span>
+          {history && (
+            // biome-ignore lint/a11y/useSemanticElements: the ring visualises a computed score, not a progress bar
+            <span
+              className={s.ring}
+              role="meter"
+              aria-label="Совместимость"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={compatibility}
+              title={
+                team.compatibility === undefined
+                  ? 'Совместимость · демонстрационная оценка'
+                  : 'Совместимость'
+              }
+            >
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <circle cx="32" cy="32" r="28" />
+                <circle
+                  cx="32"
+                  cy="32"
+                  r="28"
+                  pathLength="100"
+                  strokeDasharray={compatibility + ' 100'}
+                />
+              </svg>
+              {compatibility}%
+            </span>
+          )}
           <div>
             <h3 id={'name-' + team.id}>{team.name}</h3>
-            <span className={s.verified}>
-              <BadgeCheck size={17} />
-              Компания проверена
-            </span>
+            <TeamStatus team={team} catalogue={!history} example={example} />
           </div>
         </div>
-        <div className={s.selection}>
-          <button
-            type="button"
-            aria-label="В избранное"
-            aria-describedby={'name-' + team.id}
-            aria-pressed={favorite}
-            disabled={bookmark.isPending}
-            onClick={() => bookmark.toggle(team.id)}
-          >
-            <Bookmark size={19} fill={favorite ? 'currentColor' : 'none'} />
-          </button>
-          <label>
-            <input type="checkbox" aria-label={team.name} checked={checked} onChange={toggle} />
-            <span>{checked && <Check size={14} />}</span>
-            {checked ? 'Выбрано' : 'Выбрать'}
-          </label>
-        </div>
+        {!example && (
+          <div className={s.selection}>
+            <button
+              type="button"
+              aria-label="В избранное"
+              aria-describedby={'name-' + team.id}
+              aria-pressed={favorite}
+              disabled={bookmark.isPending}
+              onClick={() => bookmark.toggle(team.id)}
+            >
+              <Bookmark size={19} fill={favorite ? 'currentColor' : 'none'} />
+            </button>
+            {toggle && (
+              <label>
+                <input type="checkbox" aria-label={team.name} checked={checked} onChange={toggle} />
+                <span>{checked && <Check size={14} />}</span>
+                {checked ? 'Выбрано' : 'Выбрать'}
+              </label>
+            )}
+          </div>
+        )}
       </div>
       <p>{team.about}</p>
-      <div className={s.reason}>
-        <strong>Почему рекомендуем</strong>
-        {team.reasons.map((reason) => (
-          <p key={reason}>{reason}</p>
-        ))}
-        {result ? (
-          <button
-            type="button"
-            className={s.caseRow}
-            onClick={() => open({ team, result, showCase: true })}
-          >
-            <span>
-              {team.useExamples ? 'Демокейс' : 'Проверенный кейс'} · {result.title}
-              <small>{result.outcome}</small>
-            </span>
-            <ArrowRight size={17} />
-          </button>
-        ) : (
-          team.featured && (
+      {(history || featured) && (
+        <div className={s.reason}>
+          {history && (
+            <>
+              <strong>Почему рекомендуем</strong>
+              {team.reasons.map((reason) => (
+                <p key={reason}>{reason}</p>
+              ))}
+            </>
+          )}
+          {result ? (
             <button
               type="button"
               className={s.caseRow}
-              onClick={() => open({ team, caseIndex: team.entries.indexOf(team.featured!) })}
+              onClick={() => open({ team, result, showCase: true })}
             >
               <span>
-                {team.featured.demo && 'Пример · '}
-                {team.featured.title}
-                {team.featured.outcome && <small>{team.featured.outcome}</small>}
+                {team.demo || team.useExamples ? 'Демокейс' : 'Проверенный кейс'} · {result.title}
+                <small>{result.outcome}</small>
               </span>
               <ArrowRight size={17} />
             </button>
-          )
-        )}
-      </div>
+          ) : (
+            featured && (
+              <button
+                type="button"
+                className={s.caseRow}
+                onClick={() => open({ team, example, caseIndex: team.entries.indexOf(featured) })}
+              >
+                <span>
+                  {featured.demo && 'Пример · '}
+                  {featured.title}
+                  {featured.outcome && <small>{featured.outcome}</small>}
+                </span>
+                <ArrowRight size={17} />
+              </button>
+            )
+          )}
+        </div>
+      )}
       <details className={s.details}>
         <summary>
           <ChevronDown size={16} />
-          Компетенции и расчёт рейтинга
+          {history ? 'Компетенции и расчёт рейтинга' : 'Компетенции'}
         </summary>
         <div className={s.skills}>
           {!!team.directions.length && (
@@ -354,45 +395,56 @@ function TeamCard({
             </div>
           )}
         </div>
-        <div className={s.position}>
-          <b>Место №{withHistory ? rank : base}</b>
-          {base !== rank && (
+        {history && <RankingDetails history={history} score={team.score} />}
+        {!example && (
+          <div className={s.stats}>
             <span>
-              {withHistory ? 'Без истории' : 'С историей'} · №{withHistory ? base : rank}
+              Профессиональный опыт
+              <b>Подтверждено кейсов · {team.entries.filter((entry) => !entry.demo).length}</b>
             </span>
-          )}
-        </div>
-        <p>
-          {!withHistory
-            ? 'Учитываем только соответствие задаче.'
-            : !result
-              ? 'Нет истории для сравнения. Балл не изменился.'
-              : !team.score
-                ? 'Опыт по другим задачам не влияет на подбор.'
-                : !adjustment
-                  ? 'Нет однозначной динамики. Балл не изменился.'
-                  : adjustment > 0
-                    ? 'Положительная динамика проверенных показателей повысила оценку.'
-                    : 'По итогам сделок показатель ухудшился. Это снизило оценку.'}
-        </p>
-        {withHistory && base !== rank && !adjustment && (
-          <p>Место изменилось из-за результатов других команд.</p>
+            <span>
+              Надёжность по сделкам
+              <b>{team.useExamples && result ? result.delivery : team.level}</b>
+            </span>
+          </div>
         )}
-        <div className={s.stats}>
-          <span>
-            Профессиональный опыт
-            <b>Подтверждено кейсов · {team.entries.filter((entry) => !entry.demo).length}</b>
-          </span>
-          <span>
-            Надёжность по сделкам
-            <b>{team.useExamples && result ? result.delivery : team.level}</b>
-          </span>
-        </div>
       </details>
-      <button type="button" onClick={() => open({ team, result })}>
+      <button type="button" onClick={() => open({ team, result, example })}>
         Открыть профиль
       </button>
     </article>
+  );
+}
+
+function RankingDetails({ history, score }: { history: Recommendation['history']; score: number }) {
+  const { base, rank, result, adjustment, withHistory } = history;
+  return (
+    <>
+      <div className={s.position}>
+        <b>Место №{withHistory ? rank : base}</b>
+        {base !== rank && (
+          <span>
+            {withHistory ? 'Без истории' : 'С историей'} · №{withHistory ? base : rank}
+          </span>
+        )}
+      </div>
+      <p>
+        {!withHistory
+          ? 'Учитываем только соответствие задаче.'
+          : !result
+            ? 'Нет истории для сравнения. Балл не изменился.'
+            : !score
+              ? 'Опыт по другим задачам не влияет на подбор.'
+              : !adjustment
+                ? 'Нет однозначной динамики. Балл не изменился.'
+                : adjustment > 0
+                  ? 'Положительная динамика показателей повысила оценку.'
+                  : 'По итогам сделок показатель ухудшился. Это снизило оценку.'}
+      </p>
+      {withHistory && base !== rank && !adjustment && (
+        <p>Место изменилось из-за результатов других команд.</p>
+      )}
+    </>
   );
 }
 
@@ -484,7 +536,7 @@ function DeliveryStatus() {
 }
 
 export function CustomerProject({ screen }: { screen: string }) {
-  const { state, update } = useDemo();
+  const { state, update, customerHydrating } = useDemo();
   const mode = useContext(NavigationMode);
   const real = mode === 'product';
   const isDemoUi = mode === 'viewer' || Boolean(state.showcaseProjects);
@@ -495,25 +547,66 @@ export function CustomerProject({ screen }: { screen: string }) {
   const dashboard = screen === 'client-dashboard';
   const exchange = screen === 'client-exchange';
   const backend = useCustomerConnection();
-  const { data: catalogue } = useCatalogue();
-  const { data: project } = useCustomerProject();
-  const recommendations = useRecommendations(
-    approved(c) && !exchange && !dashboard ? text(c, 'sessionId') : '',
-    text(c, 'version'),
-    withHistory,
-  );
-  const teams = backend ? (catalogue ?? []) : candidates(state, real);
+  const catalogue = useCatalogue();
+  const projectQuery = useCustomerProject();
+  const project = projectQuery.data;
+  const chosen = backend ? project?.contractorId : winner(c);
+  const sessionId = approved(c) && !exchange && !dashboard && !chosen ? text(c, 'sessionId') : '';
+  const version = text(c, 'version');
+  const recommendations = useRecommendations(sessionId, version, withHistory);
+  const teams = backend ? (catalogue.data ?? []) : candidates(state, real);
   const sent = backend
     ? (project?.proposals ?? []).map((item) => item.contractorId)
     : state.invites.filter((i) => i.id === c.draftId).map((i) => i.recipient);
   const available = teams.filter((team) => !sent.includes(team.id));
   const [comparing, setComparing] = useState(false);
   const ranked = backend
-    ? (recommendations.data ?? []).filter((team) => !sent.includes(team.id))
-    : rankTeams(available, withHistory);
-  const chosen = backend ? project?.contractorId : winner(c);
-  const picked = list(c, 'picked').filter((id) => !sent.includes(id));
-  const chosenTeams = ranked.filter((team) => picked.includes(team.id));
+    ? (recommendations.data?.teams ?? []).filter((team) => !sent.includes(team.id))
+    : rankTeams(
+        available.filter((team) => team.score > 0),
+        withHistory,
+      );
+  const matchingPending =
+    customerHydrating ||
+    Boolean(
+      backend &&
+        ((sessionId && version && recommendations.isPending) ||
+          (sessionId && projectQuery.isPending) ||
+          (!ranked.length && catalogue.isPending)),
+    );
+  const matchingFailure = backend
+    ? [
+        { title: 'Не удалось загрузить рекомендации.', query: recommendations },
+        { title: 'Не удалось проверить отправленные предложения.', query: projectQuery },
+        ...(!ranked.length
+          ? [{ title: 'Не удалось загрузить каталог подрядчиков.', query: catalogue }]
+          : []),
+      ].find(({ query }) => query.isError)
+    : undefined;
+  const allInvited =
+    !ranked.length &&
+    !available.length &&
+    [...teams, ...(recommendations.data?.teams ?? [])].some((team) => sent.includes(team.id));
+  const showExamples =
+    !ranked.length && (!available.length || !!recommendations.data?.examples?.length);
+  const matchTeams: MatchTeam[] = ranked.length
+    ? ranked
+    : showExamples
+      ? matchingExamples(recommendations.data?.examples)
+      : available;
+  const allowSelection =
+    !showExamples &&
+    !customerHydrating &&
+    (!backend || Boolean(project && !projectQuery.isError && sessionId && version));
+  const selectable = new Map(
+    (allowSelection ? [...available, ...ranked] : []).map((team) => [
+      team.id,
+      team.verified !== false || team.demo === true,
+    ]),
+  );
+  const storedPicked = list(c, 'picked');
+  const picked = storedPicked.filter((id) => selectable.get(id));
+  const chosenTeams = matchTeams.filter((team) => picked.includes(team.id));
   const failed = list(c, 'failed').filter((id) => picked.includes(id));
   const { price, time } = terms(c);
   const patch = (values: typeof c) =>
@@ -521,7 +614,9 @@ export function CustomerProject({ screen }: { screen: string }) {
       Object.assign(draft.customer, values);
     });
   const name = (id: string) =>
-    teams.find((team) => team.id === id)?.name || text(c, 'team:' + id) || 'Недоступная команда';
+    (ranked.find((team) => team.id === id) ?? teams.find((team) => team.id === id))?.name ||
+    text(c, 'team:' + id) ||
+    'Недоступная команда';
   const directory = (
     <Catalog teams={teams} directory>
       {(team) => (
@@ -543,6 +638,9 @@ export function CustomerProject({ screen }: { screen: string }) {
       )}
     </Catalog>
   );
+  if ((customerHydrating || catalogue.isLoading) && (exchange || !approved(c))) {
+    return <PendingLabel>Загружаем данные проекта…</PendingLabel>;
+  }
   if (exchange)
     return (
       <div className={s.root}>
@@ -606,62 +704,77 @@ export function CustomerProject({ screen }: { screen: string }) {
       ) : (
         <div className={s.columns}>
           <div className={s.stack}>
-            {(
-              backend
-                ? ranked.length > 0 || recommendations.isFetching || !!recommendations.error
-                : available.length > 0
-            ) ? (
-              <>
-                <div className={s.row}>
-                  <h2>Рекомендации</h2>
-                  {/* biome-ignore lint/a11y/useSemanticElements: the toolbar is a styled group of pressed buttons */}
-                  <div className={s.compare} role="group" aria-label="Порядок рекомендаций">
-                    <button type="button" aria-pressed={withHistory} onClick={() => compare(true)}>
-                      С учётом истории
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!withHistory}
-                      onClick={() => compare(false)}
-                    >
-                      Только по задаче
-                    </button>
-                  </div>
-                </div>
-                <small>
-                  {recommendations.error && backend
-                    ? recommendations.error.message
-                    : isDemoUi
-                      ? 'Место среди доступных команд до фильтрации. Совместимость оценивает только соответствие задаче. Примеры отмечены как демо.'
-                      : 'Место среди доступных команд до фильтрации. Совместимость оценивает только соответствие задаче.'}
-                </small>
-                <Catalog teams={ranked}>
-                  {(team) => (
-                    <TeamCard
-                      key={team.id}
-                      team={team}
-                      open={open}
-                      checked={picked.includes(team.id)}
-                      toggle={() =>
-                        patch({
-                          ['team:' + team.id]: team.name,
-                          failed: failed.filter((id) => id !== team.id),
-                          picked: picked.includes(team.id)
-                            ? picked.filter((id) => id !== team.id)
-                            : [...picked, team.id],
-                        })
-                      }
-                    />
-                  )}
-                </Catalog>
-              </>
-            ) : (
-              <section className={s.panel}>
-                <h2>
-                  {sent.length ? 'Все доступные команды приглашены' : 'Проверенных команд пока нет'}
-                </h2>
-                <Action to="client-review">Вернуться к требованиям</Action>
-              </section>
+            <div className={s.row}>
+              <h2>Рекомендации</h2>
+              {/* biome-ignore lint/a11y/useSemanticElements: the toolbar is a styled group of pressed buttons */}
+              <div className={s.compare} role="group" aria-label="Порядок рекомендаций">
+                <button type="button" aria-pressed={withHistory} onClick={() => compare(true)}>
+                  С учётом истории
+                </button>
+                <button type="button" aria-pressed={!withHistory} onClick={() => compare(false)}>
+                  Только по задаче
+                </button>
+              </div>
+            </div>
+            {matchingFailure && (
+              <div className={s.panel}>
+                <p role="alert">
+                  {matchingFailure.title} {customerErrorMessage(matchingFailure.query.error)}
+                </p>
+                <button
+                  type="button"
+                  disabled={matchingFailure.query.isFetching}
+                  onClick={() => void matchingFailure.query.refetch()}
+                >
+                  {matchingFailure.query.isFetching ? 'Повторяем запрос…' : 'Повторить'}
+                </button>
+              </div>
+            )}
+            {matchingPending && !matchingFailure && (
+              <div className={s.panel}>
+                <PendingLabel>Подбираем команды…</PendingLabel>
+              </div>
+            )}
+            {allInvited && !matchingPending && (
+              <div className={s.panel}>
+                <p>Все доступные команды приглашены.</p>
+                <Action to="client-dashboard">Посмотреть отправленные предложения</Action>
+              </div>
+            )}
+            {!matchingPending && (
+              <small>
+                {ranked.length
+                  ? 'Место среди доступных команд до фильтрации. Совместимость оценивает только соответствие задаче.'
+                  : showExamples
+                    ? 'Нет доступных команд. Демо-примеры можно посмотреть, отправка им недоступна.'
+                    : 'Команды из каталога без оценки совместимости с ТЗ.'}
+              </small>
+            )}
+            <Catalog teams={matchTeams} showResults={!matchingPending}>
+              {(team) => (
+                <TeamCard
+                  key={team.id}
+                  team={team}
+                  example={showExamples}
+                  open={open}
+                  checked={picked.includes(team.id)}
+                  toggle={
+                    selectable.get(team.id)
+                      ? () =>
+                          patch({
+                            [`team:${team.id}`]: team.name,
+                            failed: failed.filter((id) => id !== team.id),
+                            picked: picked.includes(team.id)
+                              ? picked.filter((id) => id !== team.id)
+                              : [...picked, team.id],
+                          })
+                      : undefined
+                  }
+                />
+              )}
+            </Catalog>
+            {real && !backend && !isDemoUi && !customerHydrating && (
+              <Action to="client-login">Войти, чтобы подобрать команды</Action>
             )}
           </div>
           <aside className={s.panel}>
@@ -694,10 +807,18 @@ export function CustomerProject({ screen }: { screen: string }) {
             {comparing && chosenTeams.length >= 2 && (
               <Comparison teams={chosenTeams} close={() => setComparing(false)} />
             )}
-            {!picked.length && (
+            {!picked.length && !showExamples && !matchingPending && (
               <p>Выберите одну или несколько команд. Каждая получит отдельное предложение.</p>
             )}
-            <button type="button" className={s.primary} onClick={() => navigate('client-exchange')}>
+            <button
+              type="button"
+              className={s.primary}
+              disabled={matchingPending}
+              onClick={() => {
+                if (storedPicked.length !== picked.length) patch({ picked, failed });
+                navigate('client-exchange');
+              }}
+            >
               Продолжить на бирже
               <ArrowRight size={17} />
             </button>

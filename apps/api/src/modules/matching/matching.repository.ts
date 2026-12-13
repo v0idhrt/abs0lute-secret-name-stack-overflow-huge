@@ -850,62 +850,63 @@ export class DrizzleMatchingRepository implements MatchingRepository {
     run: MatchingRun,
     candidates: MatchingCandidate[],
   ): Promise<MatchingRunWithCandidates> {
-    const db = getDb();
-    await db
-      .insert(matchingRuns)
-      .values({
-        id: run.id,
-        projectId: run.projectId,
-        specificationVersionId: run.specificationVersionId,
-        specificationVersionNumber: run.specificationVersionNumber,
-        initiatedBy: run.initiatedBy,
-        requirements: run.requirements,
-        policyVersion: run.policyVersion,
-        rotationKey: run.rotationKey,
-        status: run.status,
-        outcome: run.outcome,
-        rejectionSummary: run.rejectionSummary,
-        outdatedReason: run.outdatedReason,
-        errorCode: run.errorCode,
-        createdAt: new Date(run.createdAt),
-        completedAt: run.completedAt ? new Date(run.completedAt) : null,
-      })
-      .onConflictDoUpdate({
-        target: matchingRuns.id,
-        set: {
+    await getDb().transaction(async (tx) => {
+      await tx
+        .insert(matchingRuns)
+        .values({
+          id: run.id,
+          projectId: run.projectId,
+          specificationVersionId: run.specificationVersionId,
+          specificationVersionNumber: run.specificationVersionNumber,
+          initiatedBy: run.initiatedBy,
+          requirements: run.requirements,
+          policyVersion: run.policyVersion,
+          rotationKey: run.rotationKey,
           status: run.status,
           outcome: run.outcome,
           rejectionSummary: run.rejectionSummary,
           outdatedReason: run.outdatedReason,
           errorCode: run.errorCode,
+          createdAt: new Date(run.createdAt),
           completedAt: run.completedAt ? new Date(run.completedAt) : null,
-        },
-      });
+        })
+        .onConflictDoUpdate({
+          target: matchingRuns.id,
+          set: {
+            status: run.status,
+            outcome: run.outcome,
+            rejectionSummary: run.rejectionSummary,
+            outdatedReason: run.outdatedReason,
+            errorCode: run.errorCode,
+            completedAt: run.completedAt ? new Date(run.completedAt) : null,
+          },
+        });
 
-    if (candidates.length > 0) {
-      await db.delete(matchingCandidates).where(eq(matchingCandidates.matchingRunId, run.id));
-      await db.insert(matchingCandidates).values(
-        candidates.map((candidate) => ({
-          id: candidate.id,
-          matchingRunId: run.id,
-          contractorId: candidate.contractorId,
-          category: candidate.category,
-          rankPosition: candidate.rankPosition,
-          baseRank: candidate.baseRank,
-          hasRiskWarningSeparation: candidate.hasRiskWarningSeparation,
-          mandatoryChecks: candidate.mandatoryChecks,
-          preferredMatches: candidate.preferredMatches,
-          evidence: candidate.evidence,
-          explanations: candidate.explanations,
-          missingInformation: candidate.missingInformation,
-          riskReference: candidate.riskReference,
-          exclusionReasons: candidate.exclusionReasons,
-          sourceVersions: candidate.sourceVersions,
-          coreMatcherAnalytics: candidate.coreMatcherAnalytics ?? null,
-          createdAt: new Date(candidate.createdAt),
-        })),
-      );
-    }
+      await tx.delete(matchingCandidates).where(eq(matchingCandidates.matchingRunId, run.id));
+      if (candidates.length > 0) {
+        await tx.insert(matchingCandidates).values(
+          candidates.map((candidate) => ({
+            id: candidate.id,
+            matchingRunId: run.id,
+            contractorId: candidate.contractorId,
+            category: candidate.category,
+            rankPosition: candidate.rankPosition,
+            baseRank: candidate.baseRank,
+            hasRiskWarningSeparation: candidate.hasRiskWarningSeparation,
+            mandatoryChecks: candidate.mandatoryChecks,
+            preferredMatches: candidate.preferredMatches,
+            evidence: candidate.evidence,
+            explanations: candidate.explanations,
+            missingInformation: candidate.missingInformation,
+            riskReference: candidate.riskReference,
+            exclusionReasons: candidate.exclusionReasons,
+            sourceVersions: candidate.sourceVersions,
+            coreMatcherAnalytics: candidate.coreMatcherAnalytics ?? null,
+            createdAt: new Date(candidate.createdAt),
+          })),
+        );
+      }
+    });
 
     return {
       run: structuredClone(run),

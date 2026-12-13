@@ -11,6 +11,7 @@ import {
 } from '@/entities/session';
 import { NavigationMode } from '@/shared/routing/navigation';
 import { ArrowUp, ChevronDown, MessageCircle } from '@/shared/ui/icons';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { list } from '../model/project';
 import { assess, type Customer, displayPair, pairs, savePairs, text } from '../model/specification';
 import s from './solution-chat.module.css';
@@ -152,6 +153,9 @@ export function SolutionChat({
         {!real && 'Демочат. Ответы формируются по шаблонам. '}
         Изменения применятся после проверки.
       </small>
+      {isPending && (
+        <PendingLabel>{proposal ? 'Применяем изменения…' : 'Уточняем решение…'}</PendingLabel>
+      )}
       {history.length > 0 && (
         <details>
           <summary>

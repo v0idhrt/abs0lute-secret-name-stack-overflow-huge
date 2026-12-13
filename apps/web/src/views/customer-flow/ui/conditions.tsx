@@ -11,6 +11,7 @@ import {
 } from '@/entities/session';
 import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
 import { Form, field, str } from '@/shared/ui/form';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { type Customer, text } from '../model/specification';
 import s from './conditions.module.css';
 
@@ -100,7 +101,7 @@ export function Deadline({
           disabled={busy}
           onClick={() => void save({ weeksMin: String(values[0]), weeksMax: String(values[1]) })}
         >
-          Сохранить срок
+          {busy ? <PendingLabel>Сохраняем срок…</PendingLabel> : 'Сохранить срок'}
         </button>
         <button type="button" disabled={busy} onClick={cancel}>
           Отмена
@@ -173,6 +174,7 @@ export function Terms({ c, save }: Props) {
           ]}
           defaults={initial}
           label="Утвердить ТЗ и подобрать подрядчиков"
+          pendingLabel="Утверждаем ТЗ…"
           submit={async (values) => {
             if (real) {
               if (customerHydrating) return 'Подождите загрузки ТЗ';

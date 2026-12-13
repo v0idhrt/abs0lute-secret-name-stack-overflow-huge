@@ -1,4 +1,9 @@
-import type { BusinessWorkspaceResponse, CrawlMirrorResponse, CrawlStreamEvent } from '@app/shared';
+import {
+  type BusinessWorkspaceResponse,
+  type CrawlMirrorResponse,
+  type CrawlStreamEvent,
+  MAX_CRAWL_SANITIZED_HTML_CHARS,
+} from '@app/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CUSTOMER_REFRESH_TOKEN_KEY, CUSTOMER_TOKEN_KEY } from '@/shared/auth/session-tokens';
 import { fetchCrawlMirror, streamBusinessEnrich } from './stream';
@@ -80,6 +85,66 @@ describe('streamBusinessEnrich', () => {
     );
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer sample-token');
+  });
+
+  it('reads a chunked page with maximum-length JSON-escaped HTML through done', async () => {
+    const htmlStart = '<!doctype html><html><body>';
+    const htmlEnd = '</body></html>';
+    // JSON serializes each control character as a six-character escape.
+    const escapedContent = '\u0001'.repeat(
+      MAX_CRAWL_SANITIZED_HTML_CHARS - htmlStart.length - htmlEnd.length,
+    );
+    const page: CrawlStreamEvent = {
+      type: 'page',
+      page: {
+        url: 'https://example.org/page',
+        path: '/page',
+        title: 'Большая страница',
+        host: 'example.org',
+        protocol: 'https',
+        status: 'ok',
+        blocks: [{ id: 'h1', kind: 'hero', text: 'Большая страница' }],
+        sanitizedHtml: htmlStart + escapedContent + htmlEnd,
+        renderMode: 'live_dom',
+      },
+    };
+    const profile: CrawlStreamEvent = { type: 'profile_ready', workspace };
+    const done: CrawlStreamEvent = { type: 'done' };
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(frame(page));
+    const boundaryStart = bytes.length - 4;
+    const chunks: Uint8Array[] = [];
+    for (let offset = 0; offset < boundaryStart; offset += 8192) {
+      chunks.push(bytes.subarray(offset, Math.min(offset + 8192, boundaryStart)));
+    }
+    for (const byte of bytes.subarray(boundaryStart)) chunks.push(Uint8Array.of(byte));
+    chunks.push(encoder.encode(frame(profile) + frame(done)));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => responseFromChunks(chunks)),
+    );
+
+    const onEvent = vi.fn();
+    await expect(
+      streamBusinessEnrich({ token: 'sample-token', input: {}, onEvent }),
+    ).resolves.toEqual(workspace);
+    expect(onEvent.mock.calls).toEqual([[page], [profile], [done]]);
+  });
+
+  it.each(['', '\r\n\r\n'])('rejects an oversized event with delimiter %j', async (delimiter) => {
+    const encoder = new TextEncoder();
+    const part = 'x'.repeat(4 * MAX_CRAWL_SANITIZED_HTML_CHARS);
+    const chunks = [encoder.encode(`data: ${part}`), encoder.encode(part + delimiter)];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => responseFromChunks(chunks)),
+    );
+
+    const onEvent = vi.fn();
+    await expect(
+      streamBusinessEnrich({ token: 'sample-token', input: {}, onEvent }),
+    ).rejects.toMatchObject({ code: 'CRAWL_FRAME_TOO_LARGE' });
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
   it('cancels a blocked read when the caller aborts', async () => {

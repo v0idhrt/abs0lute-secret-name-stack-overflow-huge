@@ -3,6 +3,7 @@ import { type ReactNode, useId, useState, useSyncExternalStore } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { z } from 'zod';
 import s from './fields.module.css';
+import { PendingLabel } from './kit/base';
 import { maskInput } from './mask';
 import { SelectField } from './select-field';
 import { useDraft } from './use-draft';
@@ -160,12 +161,14 @@ export function Form({
   fields,
   defaults,
   label,
+  pendingLabel = 'Отправляем…',
   submit,
   children,
 }: {
   fields: readonly Field[];
   defaults?: Partial<Values>;
   label: string;
+  pendingLabel?: string;
   draftKey?: string;
   submit: (values: Values, intent: string) => SubmitResult | Promise<SubmitResult>;
   children?: ReactNode;
@@ -368,8 +371,8 @@ export function Form({
           </p>
         )}
         <div className="next-actions">
-          <button className="primary" type="submit">
-            {isSubmitting ? 'Отправляем…' : label}
+          <button className="primary" type="submit" aria-busy={isSubmitting}>
+            {isSubmitting ? <PendingLabel>{pendingLabel}</PendingLabel> : label}
           </button>
           {children}
         </div>

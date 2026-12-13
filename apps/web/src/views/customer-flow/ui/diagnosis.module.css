@@ -464,6 +464,10 @@
   padding: 15px 26px;
   font-size: 16px;
 }
+.wizard .line .submit[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+}
 @media (max-width: 1080px) {
   .interview:has(.request[open]) {
     grid-template-columns: minmax(0, 740px);

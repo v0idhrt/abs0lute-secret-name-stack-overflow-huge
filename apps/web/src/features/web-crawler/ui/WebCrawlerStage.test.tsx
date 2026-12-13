@@ -428,6 +428,96 @@ function stageWithDossier(events: CrawlStreamEvent[]) {
 }
 
 describe('route and fact collection', () => {
+  it('waits for the site and its populated frame even when evidence and done arrive first', () => {
+    const frames = motionFrames();
+    const onTraversalChange = vi.fn();
+    const onDossierChange = vi.fn();
+    const props = {
+      website: home.url,
+      brief: { problem: 'Собрать отчёты из касс' },
+      onTraversalChange,
+      onDossierChange,
+    };
+    const { rerender } = render(<WebCrawlerStage {...props} events={[]} />);
+    expect(route()).toHaveTextContent(home.host);
+    expect(screen.queryByText('Собрать отчёты из касс')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Обзор заявки' })).toBeNull();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(frames.callbacks.size).toBe(0);
+    rerender(<WebCrawlerStage {...props} events={[scanning]} />);
+    expect(screen.getByText('Подключаюсь')).toBeVisible();
+    rerender(<WebCrawlerStage {...props} events={[scanning, mainPageEvent, companyFact, done]} />);
+    mirrorFrame().contentDocument?.body.replaceChildren();
+    fireEvent.load(mirrorFrame()); // Initial empty document
+    frames.advance(400);
+    expect(screen.getByText('Подключаюсь')).toBeVisible();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(frames.fillText).not.toHaveBeenCalled();
+    expect(onTraversalChange).not.toHaveBeenCalledWith(true);
+    expect(onDossierChange.mock.lastCall?.[0].slots).toEqual([]);
+    loadMirror();
+    expect(screen.getByRole('radiogroup', { name: 'Камера' })).toBeVisible();
+    frames.until(() => onTraversalChange.mock.lastCall?.[0] === true, 500);
+    expect(onDossierChange.mock.lastCall?.[0].slots[0].values).toEqual(['Компания Север']);
+  });
+
+  it('defers instant facts until the mirror opens with reduced motion', () => {
+    motion(true);
+    const onDossierChange = vi.fn();
+    render(
+      <WebCrawlerStage
+        website={home.url}
+        events={[scanning, mainPageEvent, companyFact, done]}
+        onDossierChange={onDossierChange}
+      />,
+    );
+    expect(screen.getByText('Подключаюсь')).toBeVisible();
+    expect(onDossierChange.mock.lastCall?.[0]).toMatchObject({ state: 'collecting', slots: [] });
+    loadMirror();
+    expect(screen.getByText('Готово')).toBeVisible();
+    expect(onDossierChange.mock.lastCall?.[0].slots[0].values).toEqual(['Компания Север']);
+  });
+
+  it('shows the explicit blocked-site fallback without the original request', () => {
+    const frames = motionFrames();
+    const onTraversalChange = vi.fn();
+    const fallback: CrawlStreamEvent = {
+      type: 'fallback',
+      reason: 'blocked',
+      page: { ...structuredHome, status: 'blocked' },
+    };
+    render(
+      <WebCrawlerStage
+        website={home.url}
+        events={[fallback, done]}
+        onTraversalChange={onTraversalChange}
+      />,
+    );
+    expect(screen.getByText('Сайт закрыт')).toBeVisible();
+    expect(screen.queryByText('Ваш запрос')).toBeNull();
+    frames.until(() => onTraversalChange.mock.lastCall?.[0] === true, 500);
+  });
+
+  it('keeps skip available and settles a failed connection without crawling the brief', () => {
+    const frames = motionFrames();
+    const onSkip = vi.fn();
+    const onTraversalChange = vi.fn();
+    const props = { website: home.url, onSkip, onTraversalChange };
+    const { rerender } = render(<WebCrawlerStage {...props} events={[]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Пропустить' }));
+    expect(onSkip).toHaveBeenCalledOnce();
+    rerender(
+      <WebCrawlerStage
+        {...props}
+        events={[{ type: 'error', error: { code: 'DISCONNECTED', message: 'Нет связи' } }]}
+      />,
+    );
+    expect(screen.getByText('Прервано')).toBeVisible();
+    expect(screen.queryByText('Ваш запрос')).toBeNull();
+    expect(onTraversalChange).toHaveBeenLastCalledWith(true);
+    expect(frames.fillText).not.toHaveBeenCalled();
+  });
+
   it('harvests the first arrived page before following its real link through all seven phases', () => {
     const motion = motionFrames();
     const onDossierChange = vi.fn();
@@ -650,6 +740,7 @@ describe('Spider v3.5', () => {
     const onSkip = vi.fn();
     const props = { onDossierChange, onSkip };
     const { rerender } = render(<WebCrawlerStage {...props} events={[scanning, mainPageEvent]} />);
+    loadMirror();
     const toggle = screen.getByRole('button', { name: 'Свернуть' });
     const viewport = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');

@@ -61,8 +61,10 @@ export function useRecommendations(sessionId: string, version: string, withHisto
     ['recommendations', sessionId, version, withHistory],
     async () => {
       const data = await customerApi.recommendations(sessionId, withHistory);
-      if (data.tzVersion !== Number(version)) return [];
-      return data.contractors.map(
+      if (data.tzVersion !== Number(version)) {
+        throw new Error('Рекомендации рассчитаны для другой версии ТЗ.');
+      }
+      const teams = data.contractors.map(
         (item): Recommendation => ({
           ...backendCandidate(item.profile),
           id: item.id,
@@ -74,6 +76,8 @@ export function useRecommendations(sessionId: string, version: string, withHisto
           skills: [...new Set(item.skills)],
           details: item.details,
           compatibility: item.compatibility,
+          verified: item.verified,
+          demo: item.demo,
           score: item.score,
           reasons: item.reasons,
           entries: item.verifiedCases,
@@ -90,6 +94,7 @@ export function useRecommendations(sessionId: string, version: string, withHisto
           },
         }),
       );
+      return { teams, examples: data.examples };
     },
     { enabled: !!sessionId && !!version },
   );

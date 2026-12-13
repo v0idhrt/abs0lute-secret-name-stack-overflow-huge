@@ -868,10 +868,25 @@ export const CustomerRecommendationSchema = z.object({
   industry: z.string().nullable(),
   kind: z.string().nullable(),
 });
+// Examples have no contractor ID and cannot be used as proposal recipients.
+export const MATCHING_EXAMPLES = [
+  { key: 'contour', name: 'Команда по CRM' },
+  { key: 'metric', name: 'Команда по аналитике' },
+  { key: 'studio', name: 'Команда веб-разработки' },
+] as const;
+
 export const CustomerRecommendationsSchema = z.object({
   withHistory: z.boolean(),
   tzVersion: z.number().int().positive(),
   contractors: z.array(CustomerRecommendationSchema),
+  examples: z
+    .array(
+      z.object({
+        key: z.enum(MATCHING_EXAMPLES.map(({ key }) => key)),
+        name: z.string(),
+      }),
+    )
+    .optional(),
 });
 
 export const CustomerNotificationSchema = z.object({

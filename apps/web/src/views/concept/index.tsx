@@ -22,6 +22,7 @@ import {
   TrendingUp,
   X,
 } from '@/shared/ui/icons';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { ProcessSteps } from '@/shared/ui/process-steps';
 import s from './concept.module.css';
 
@@ -184,8 +185,14 @@ function RequestForm() {
           )}
           <div className={s.actions}>
             {attachmentField}
-            <button type="submit" disabled={disabled}>
-              {submitting ? 'Отправляем…' : 'Отправить'} <ArrowUp />
+            <button type="submit" disabled={disabled} aria-busy={submitting}>
+              {submitting ? (
+                <PendingLabel>Отправляем…</PendingLabel>
+              ) : (
+                <>
+                  Отправить <ArrowUp />
+                </>
+              )}
             </button>
           </div>
         </div>

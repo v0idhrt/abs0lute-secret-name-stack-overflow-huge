@@ -31,6 +31,7 @@ import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/nav
 import { Link, useRouter } from '@/shared/routing/next-compat';
 import { Action, Frame } from '@/shared/ui/flow';
 import { Form, field, str } from '@/shared/ui/form';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { clearDraft } from '@/shared/ui/use-draft';
 import { issueCode, signIn } from '../model/challenge';
 import s from './challenge.module.css';
@@ -299,11 +300,17 @@ export function PhoneAuth({
             : undefined
         }
       >
-        {isDemoUi
-          ? provider
-            ? 'Войти в демо · 16 кейсов'
-            : 'Войти в демо · 12 заказов'
-          : 'Войти в демо-аккаунт'}
+        {demoBusy ? (
+          <PendingLabel>Открываем демо…</PendingLabel>
+        ) : isDemoUi ? (
+          provider ? (
+            'Войти в демо · 16 кейсов'
+          ) : (
+            'Войти в демо · 12 заказов'
+          )
+        ) : (
+          'Войти в демо-аккаунт'
+        )}
       </a>
     );
     return (
@@ -334,6 +341,7 @@ export function PhoneAuth({
             }),
           ]}
           label="Получить код"
+          pendingLabel="Отправляем код…"
           submit={async (v) => {
             const digits = str(v, 'phone').replace(/\D/g, '');
             const phone =
@@ -423,7 +431,13 @@ export function PhoneAuth({
               }
             }}
           >
-            {wait ? 'Повторный запрос через ' + wait + ' с' : 'Получить новый код'}
+            {requesting ? (
+              <PendingLabel>Отправляем код…</PendingLabel>
+            ) : wait ? (
+              'Повторный запрос через ' + wait + ' с'
+            ) : (
+              'Получить новый код'
+            )}
           </button>
         </div>
         <Form
@@ -436,6 +450,7 @@ export function PhoneAuth({
             }),
           ]}
           label="Подтвердить"
+          pendingLabel="Проверяем код…"
           submit={async (v) => {
             const entered = str(v, 'code');
             if (!provider && challenge.request !== state.pendingRequest?.draftId)
@@ -557,6 +572,7 @@ export function PhoneAuth({
             : []),
         ]}
         label="Продолжить"
+        pendingLabel="Создаём аккаунт…"
         submit={async (v) => {
           const phone = state.confirmed[role];
           const name = str(v, 'name');

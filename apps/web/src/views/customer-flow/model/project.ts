@@ -1,5 +1,6 @@
 import {
   type ContractorSummary,
+  MATCHING_EXAMPLES,
   type PublicPortfolioCaseDetail,
   TRANSACTIONAL_RELIABILITY_LABELS,
 } from '@app/shared';
@@ -109,6 +110,8 @@ function profile(account: NonNullable<ReturnType<typeof publicProfile>>, c: Cust
 
 export type Candidate = ReturnType<typeof profile> & {
   compatibility?: number;
+  demo?: boolean;
+  verified?: boolean;
   industries?: string[];
   solutionTypes?: string[];
   quote?: { price: number; weeks: number };
@@ -120,6 +123,8 @@ export function backendCandidate(
   contractor: ContractorSummary,
   cases?: PublicPortfolioCaseDetail[],
 ): Candidate {
+  const demo =
+    contractor.isDemoSyntheticData ?? contractor.reputationSnapshot?.isDemoSyntheticData ?? false;
   const entries: CandidateEntry[] = cases
     ? cases
         .filter((entry) => entry.verificationStatus === 'verified')
@@ -139,7 +144,7 @@ export function backendCandidate(
                 metric.unit,
             )
             .join(' · '),
-          demo: false,
+          demo,
         }))
     : contractor.cases
         .filter(
@@ -155,7 +160,7 @@ export function backendCandidate(
             'mediaLinks' in entry && Array.isArray(entry.mediaLinks) ? entry.mediaLinks : undefined,
           ),
           outcome: entry.verifiedResultKpi,
-          demo: !!contractor.isDemoSyntheticData,
+          demo,
         }));
   const results = (contractor.reputationSnapshot?.verifiedImplementationResults ?? [])
     .filter((metric) => metric.isPubliclyDisclosed)
@@ -185,11 +190,41 @@ export function backendCandidate(
       ],
     results,
     useExamples: false,
+    demo,
     industries: contractor.industries,
     solutionTypes: contractor.solutionTypes,
     budgetLabel: contractor.typicalBudgetRangeLabel,
     timelineLabel: contractor.typicalTimelineLabel,
   };
+}
+
+export function matchingExamples(
+  previews: readonly {
+    key: (typeof MATCHING_EXAMPLES)[number]['key'];
+    name: string;
+  }[] = MATCHING_EXAMPLES,
+): Candidate[] {
+  return previews.map(({ key, name }): Candidate => {
+    const { about, skills, title, summary, outcome } = examples[key];
+    const featured = { title, summary, outcome, photos: [key], demo: true };
+    return {
+      id: `matching-example-${key}`,
+      name,
+      about,
+      details: '',
+      score: 0,
+      reasons: [],
+      skills,
+      entries: [featured],
+      featured,
+      directions: skills,
+      technologies: [],
+      level: 'Демонстрационный профиль',
+      results: [],
+      useExamples: false,
+      demo: true,
+    };
+  });
 }
 
 export function useCatalogue(query: CustomerCatalogueQuery = {}, enabled = true) {
@@ -211,13 +246,15 @@ export function useCatalogue(query: CustomerCatalogueQuery = {}, enabled = true)
   );
 }
 
-export function candidates(state: DemoState, real = false) {
+export function candidates(state: DemoState, real = false): Candidate[] {
   if (real && !state.showcaseProjects) return [];
   return Object.values(state.accounts)
     .flatMap((account) => {
       if (account.identity === state.contractor?.contractorId) return [];
       const visible = publicProfile(account);
-      return visible ? [profile(visible, state.customer)] : [];
+      return visible
+        ? [{ ...profile(visible, state.customer), demo: Boolean(examples[account.identity]) }]
+        : [];
     })
     .sort((a, b) => b.score - a.score);
 }

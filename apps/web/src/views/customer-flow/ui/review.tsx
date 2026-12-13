@@ -4,6 +4,7 @@ import { UpdateCustomerCompanySchema } from '@app/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useContext, useState } from 'react';
 import {
+  CustomerApiError,
   customerApi,
   customerErrorMessage,
   syncCustomerBusiness,
@@ -15,6 +16,7 @@ import { Action } from '@/shared/ui/flow';
 import { Form, field, strings } from '@/shared/ui/form';
 import { ArrowRight, Building2, Pencil, ScanSearch } from '@/shared/ui/icons';
 import { Illustration } from '@/shared/ui/illustration';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { industries } from '../model/diagnosis';
 import { isBriefCompleted } from '../model/onboarding';
 import {
@@ -84,6 +86,7 @@ export function Review() {
   const [index, select] = useState(0);
   const [edit, setEdit] = useState<'profile' | 'chat' | 'deadline' | null>(null);
   const [message, notify] = useState('');
+  const [generationError, setGenerationError] = useState('');
   const { mutateAsync: editProfile, isPending: savingProfile } = useMutation({
     mutationFn: async (values: Record<string, string>) => {
       const policy = UpdateCustomerCompanySchema.parse(values);
@@ -104,7 +107,21 @@ export function Review() {
   });
   const { mutateAsync: generate, isPending: generating } = useMutation({
     mutationFn: async () => {
-      const session = await customerApi.generateTz(sessionId);
+      const session = await customerApi.generateTz(sessionId).catch(async (issue) => {
+        const conflict =
+          issue instanceof CustomerApiError && issue.code === 'DIAGNOSTIC_SESSION_CHANGED';
+        const interrupted =
+          issue instanceof TypeError || (issue instanceof CustomerApiError && issue.status >= 500);
+        if (!conflict && !interrupted) throw issue;
+        // Generation may have committed after the browser lost the response.
+        const latest = await customerApi.getSession(sessionId).catch(() => undefined);
+        if (latest?.tzDocument?.confirmed && latest.result?.technicalSpec) return latest;
+        if (conflict)
+          throw new Error(
+            'Бриф изменился. Обновите страницу и проверьте данные перед формированием ТЗ.',
+          );
+        throw issue;
+      });
       update((state) => syncDiagnosticSession(state, session));
       void queryClient.invalidateQueries({ queryKey: ['customer-flow'] });
     },
@@ -151,6 +168,7 @@ export function Review() {
     list.every((p) => p.problem && p.solution && p.target);
   const busy = customerHydrating || savingProfile || savingDeadline || generating;
   function revised() {
+    setGenerationError('');
     setEdit(null);
     notify('Данные обновлены. Проверьте решение и оценку перед подтверждением.');
   }
@@ -271,6 +289,7 @@ export function Review() {
       </div>
       {message && <p role="status">{message}</p>}
       <div className={s.confirmBar} data-edit={edit || undefined}>
+        {generationError && !edit && <span role="alert">{generationError}</span>}
         {edit === 'deadline' && (
           <div className={s.deadline}>
             <Deadline
@@ -328,19 +347,34 @@ export function Review() {
           </span>
         )}
         <div className={s.confirmActions}>
-          {!edit && <Action to="client-brief">Назад</Action>}
+          {!edit &&
+            (generating ? (
+              <button type="button" disabled>
+                Назад
+              </button>
+            ) : (
+              <Action to="client-brief">Назад</Action>
+            ))}
           <button
             type="button"
             className={s.primary}
             disabled={!ready || !!edit || busy}
+            aria-busy={generating || customerHydrating}
             aria-describedby={edit || !ready ? 'confirm-hint' : undefined}
             onClick={async () => {
               if (real) {
+                notify('');
+                setGenerationError('');
                 try {
                   if (!c.confirmed) await generate();
                   navigate('client-spec');
                 } catch (issue) {
-                  notify(customerErrorMessage(issue));
+                  setGenerationError(
+                    customerErrorMessage(
+                      issue,
+                      'Не удалось получить ТЗ. Проверьте соединение и повторите формирование. Ответы брифа сохранены.',
+                    ),
+                  );
                 }
                 return;
               }
@@ -354,8 +388,13 @@ export function Review() {
               navigate('client-spec');
             }}
           >
-            {c.confirmed ? 'Открыть ТЗ' : 'Подтвердить и сформировать ТЗ'}
-            <ArrowRight />
+            {generating || customerHydrating ? (
+              <PendingLabel>{generating ? 'Формируем ТЗ…' : 'Загружаем данные…'}</PendingLabel>
+            ) : (
+              <>
+                {c.confirmed ? 'Открыть ТЗ' : 'Подтвердить и сформировать ТЗ'} <ArrowRight />
+              </>
+            )}
           </button>
         </div>
       </div>

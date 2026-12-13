@@ -288,6 +288,9 @@
   color: var(--pd-muted);
   font-size: 14px;
 }
+.confirmBar > [role="alert"] {
+  color: var(--pd-danger);
+}
 .confirmActions {
   display: flex;
   align-items: stretch;
@@ -310,6 +313,13 @@
   opacity: 1;
   background: #eeedf5;
   color: #696579;
+}
+.root button[aria-busy="true"],
+.confirmBar button.primary[aria-busy="true"] {
+  opacity: 1;
+  background: var(--pd-brand, #624dcc);
+  color: white;
+  cursor: progress;
 }
 .deadline {
   flex-basis: 100%;

@@ -162,7 +162,13 @@ async function blobWithAuth(
   return response.blob();
 }
 
-export function customerErrorMessage(error: unknown) {
+export function customerErrorMessage(error: unknown, fallback?: string) {
+  if (
+    fallback &&
+    (error instanceof TypeError || (error instanceof CustomerApiError && !error.code))
+  ) {
+    return fallback;
+  }
   return error instanceof Error && !(error instanceof TypeError)
     ? error.message
     : 'Не удалось выполнить запрос. Попробуйте ещё раз.';

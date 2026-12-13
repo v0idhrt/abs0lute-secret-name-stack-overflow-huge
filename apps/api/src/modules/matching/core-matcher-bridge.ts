@@ -84,6 +84,46 @@ function classify(text: string) {
   return { process_id, tags: [tag], solution, specialization };
 }
 
+export function mapContractor(summary: ContractorSummary): CoreMatcherContractor {
+  const meta = summary.matcherProfileMeta;
+  const availability = summary.availability?.status;
+  const inferred = classify(
+    [summary.headline, ...summary.competencies, ...summary.services].join(' '),
+  );
+  return {
+    id: summary.id,
+    name: summary.name,
+    industries:
+      meta?.industryCodes !== undefined
+        ? meta.industryCodes
+        : summary.industries.map(normalizeCanonicalIndustry).filter((v): v is string => v != null),
+    specializations:
+      meta?.specializationCodes !== undefined
+        ? meta.specializationCodes
+        : [...summary.competencies, ...(inferred.specialization ? [inferred.specialization] : [])],
+    solution_types:
+      meta?.solutionTypeCodes !== undefined
+        ? meta.solutionTypeCodes
+        : [
+            ...(summary.solutionTypes ?? summary.supportedApproaches),
+            ...(inferred.solution ? [inferred.solution] : []),
+          ],
+    integrations:
+      meta?.integrationCodes !== undefined
+        ? meta.integrationCodes
+        : summary.systemsStack.map(normalizeCanonicalIntegration),
+    available:
+      meta?.availableTriState !== undefined
+        ? meta.availableTriState
+        : availability === 'accepting_orders'
+          ? true
+          : availability === 'temporarily_busy'
+            ? false
+            : null,
+    lead_days: meta?.typicalLeadDays,
+  };
+}
+
 export async function mapContractors(
   records: readonly (ContractorSummary | EngineContractorRecord)[],
   caseEmbeddings?: ReadonlyMap<string, number[]>,
@@ -92,51 +132,12 @@ export async function mapContractors(
   const cases: CoreMatcherCase[] = [];
   for (const record of records) {
     const summary = 'summary' in record ? record.summary : record;
-    const meta = summary.matcherProfileMeta;
-    const fullCases = 'summary' in record ? record.fullProfile?.cases : undefined;
-    const availability = summary.availability?.status;
-    const inferred = classify(
-      [summary.headline, ...summary.competencies, ...summary.services].join(' '),
+    const fullCases = new Map(
+      ('summary' in record ? (record.fullProfile?.cases ?? []) : []).map((item) => [item.id, item]),
     );
-    contractors.push({
-      id: summary.id,
-      name: summary.name,
-      industries:
-        meta?.industryCodes !== undefined
-          ? meta.industryCodes
-          : summary.industries
-              .map(normalizeCanonicalIndustry)
-              .filter((v): v is string => v != null),
-      specializations:
-        meta?.specializationCodes !== undefined
-          ? meta.specializationCodes
-          : [
-              ...summary.competencies,
-              ...(inferred.specialization ? [inferred.specialization] : []),
-            ],
-      solution_types:
-        meta?.solutionTypeCodes !== undefined
-          ? meta.solutionTypeCodes
-          : [
-              ...(summary.solutionTypes ?? summary.supportedApproaches),
-              ...(inferred.solution ? [inferred.solution] : []),
-            ],
-      integrations:
-        meta?.integrationCodes !== undefined
-          ? meta.integrationCodes
-          : summary.systemsStack.map(normalizeCanonicalIntegration),
-      available:
-        meta?.availableTriState !== undefined
-          ? meta.availableTriState
-          : availability === 'accepting_orders'
-            ? true
-            : availability === 'temporarily_busy'
-              ? false
-              : null,
-      lead_days: meta?.typicalLeadDays,
-    });
+    contractors.push(mapContractor(summary));
     for (const item of summary.cases) {
-      const original = fullCases?.find((c) => c.id === item.id);
+      const original = fullCases.get(item.id);
       const info =
         item.matcherCaseMeta ??
         (original &&

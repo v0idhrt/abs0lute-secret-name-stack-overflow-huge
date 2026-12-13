@@ -18,7 +18,6 @@ import {
   findContractorFullProfileByOwnerUserId,
   findPublicContractorById,
   listAllContractorFullProfiles,
-  listPublicVerifiedContractors,
 } from '@api/modules/contractor';
 import { listProjectDeals } from '@api/modules/deals';
 import {
@@ -29,6 +28,8 @@ import {
 import {
   assertNoCounterpartySelfDealing,
   checkCounterpartySelfDealing,
+  resolveCounterpartyIdentityForContractor,
+  resolveCounterpartyIdentityForCustomer,
 } from '@api/modules/organizations';
 import {
   AI_SUITABILITY_VERDICT_LABELS,
@@ -37,9 +38,7 @@ import {
   type CatalogueSortBy,
   COLLABORATION_PROPOSAL_STATUS_LABELS,
   CONTRACTOR_AVAILABILITY_LABELS,
-  CONTRACTOR_ORGANIZATION_FORMAT_LABELS,
   CONTRACTOR_VERIFICATION_LABELS,
-  CONTRACTOR_WORK_FORMAT_LABELS,
   CORE_MATCHER_EMBEDDING_DIM,
   type CollaborationProposal,
   type CollaborationProposalTzSnapshot,
@@ -65,6 +64,7 @@ import {
   type EstimatedBudgetRange,
   EXTERNAL_DEAL_STATUS_LABELS,
   type ExecutorProposalInboxItem,
+  evaluateCounterpartySelfConflict,
   type FullTzAccessMode,
   type GrantFullTzAccessRequest,
   type LaunchFastTrackCollaborationRequest,
@@ -115,7 +115,7 @@ import {
   type WithdrawCollaborationProposalRequest,
 } from '@app/shared';
 import { hasContractorFullTzAccess } from './collaboration-bridge';
-import { activeBid, evaluateCatalogue, rankingScore } from './core-matcher-bridge';
+import { activeBid, evaluateCatalogue } from './core-matcher-bridge';
 import {
   buildEngineContractorRecord,
   buildMatchedContractorItemFromCandidate,
@@ -124,9 +124,11 @@ import {
   checkManualInviteCompatibility,
   detectMatchingRunStaleness,
   type EngineContractorRecord,
+  type ProjectMatchingEngineInput,
   reprojectCandidateWithLiveNda,
   runIntelligentMatchingEngine,
 } from './matching.engine';
+import { buildCustomerRecommendations } from './matching.recommendations';
 import {
   getMatchingRepository,
   type MatchingRunWithCandidates,
@@ -842,18 +844,14 @@ function placeholderSummaryFromFullProfile(profile: ContractorFullProfile): Cont
 
 async function loadMergedEngineContractors(): Promise<EngineContractorRecord[]> {
   const repository = getMatchingRepository();
-  const [seedCatalogue, publicContractors, fullProfiles] = await Promise.all([
+  const [seedCatalogue, fullProfiles] = await Promise.all([
     repository.listContractors(),
-    listPublicVerifiedContractors(),
     listAllContractorFullProfiles(),
   ]);
 
   const fullById = new Map(fullProfiles.map((profile) => [profile.id, profile]));
   const summaryById = new Map<string, ContractorSummary>();
   for (const contractor of seedCatalogue) {
-    summaryById.set(contractor.id, contractor);
-  }
-  for (const contractor of publicContractors) {
     summaryById.set(contractor.id, contractor);
   }
 
@@ -1201,30 +1199,30 @@ function projectRunWithLiveContractors(
 
 async function excludeSelfDealingCandidates(
   candidates: MatchingCandidate[],
-  customer: {
-    userId: string;
-    businessProfileId: string;
-    organizationId: string | null;
-    inn: string | null;
-  },
+  liveById: ReadonlyMap<string, EngineContractorRecord>,
+  customer: Parameters<typeof resolveCounterpartyIdentityForCustomer>[0],
 ): Promise<void> {
+  const eligible = candidates.filter(
+    (candidate) => candidate.category !== 'INELIGIBLE' && liveById.has(candidate.contractorId),
+  );
+  if (eligible.length === 0) return;
+  const customerIdentity = await resolveCounterpartyIdentityForCustomer(customer);
   await Promise.all(
-    candidates.map(async (candidate) => {
-      const profile = await findContractorFullProfileById(candidate.contractorId);
-      const conflict = await checkCounterpartySelfDealing({
-        customer,
-        contractor: {
-          contractorId: candidate.contractorId,
-          ownerUserId: profile?.ownerUserId ?? getContractorOwnerUserId(candidate.contractorId),
-          organizationId: profile?.organizationId ?? null,
-          inn: profile?.legalProfile.inn ?? null,
-        },
+    eligible.map(async (candidate) => {
+      const profile = liveById.get(candidate.contractorId)?.fullProfile;
+      const contractorIdentity = await resolveCounterpartyIdentityForContractor({
+        contractorId: candidate.contractorId,
+        ownerUserId: profile?.ownerUserId ?? getContractorOwnerUserId(candidate.contractorId),
+        organizationId: profile?.organizationId ?? null,
+        inn: profile?.legalProfile.inn ?? null,
       });
+      const conflict = evaluateCounterpartySelfConflict(customerIdentity, contractorIdentity);
       if (!conflict.hasConflict) {
         return;
       }
       candidate.category = 'INELIGIBLE';
       candidate.rankPosition = null;
+      candidate.baseRank = null;
       candidate.hasRiskWarningSeparation = false;
       candidate.exclusionReasons = [...conflict.messages, ...candidate.exclusionReasons];
     }),
@@ -1259,49 +1257,52 @@ export async function triggerProjectMatching(
   sessionId: string,
   input: TriggerProjectMatchingRequest = {},
 ): Promise<MatchingRunDetailResponse> {
+  const { stored, liveById, proposalsByContractorId } = await resolveProjectMatching(
+    await getOwnedMatchingProject(authHeader, sessionId),
+    input,
+  );
+  return projectRunWithLiveContractors(stored, liveById, proposalsByContractorId);
+}
+
+async function getOwnedMatchingProject(authHeader: string | undefined, sessionId: string) {
   const { user, workspace } = await getCustomerWorkspaceForDiagnostic(authHeader);
   const session = await getMyDiagnosticSession(authHeader, sessionId);
   const result = requireCompletedResult(session);
   const approvedTz = buildApprovedTechnicalSpec(session, result);
+  return { user, workspace, session, result, approvedTz };
+}
+
+async function resolveProjectMatching(
+  {
+    user,
+    workspace,
+    session,
+    result,
+    approvedTz,
+  }: Awaited<ReturnType<typeof getOwnedMatchingProject>>,
+  input: TriggerProjectMatchingRequest,
+  forRecommendations = false,
+) {
   const repository = getMatchingRepository();
 
-  const [engineContractors, existingOrder, proposals, bids] = await Promise.all([
+  const [engineContractors, existingOrder, proposals, bids, existing] = await Promise.all([
     loadMergedEngineContractors(),
     repository.findMarketplaceOrderBySessionId(session.id),
     repository.listProposalsBySessionId(workspace.profile.id, session.id),
     repository.listOrderBidsBySessionId(session.id),
+    input.forceRecalculate ? null : repository.findLatestMatchingRunByProjectId(session.id),
   ]);
   const liveById = new Map(engineContractors.map((c) => [c.id, c]));
   const proposalsByContractorId = new Map(proposals.map((p) => [p.contractorId, p]));
-
-  if (!input.forceRecalculate) {
-    const existing = await repository.findLatestMatchingRunByProjectId(session.id);
-    if (existing && existing.run.status === 'COMPLETED') {
-      const staleReason = detectMatchingRunStaleness(
-        existing.run,
-        existing.candidates,
-        approvedTz.version,
-        liveById,
-      );
-      const quotesChanged = [...bids, ...proposals].some(
-        (quote) => Date.parse(quote.updatedAt) > Date.parse(existing.run.createdAt),
-      );
-      if (!staleReason && !quotesChanged) {
-        recordDomainEvent('matching', 'trigger_project_matching', 'cached');
-        return projectRunWithLiveContractors(existing, liveById, proposalsByContractorId);
-      }
-      await repository.markMatchingRunOutdatedById(
-        existing.run.id,
-        staleReason ?? 'Изменились условия откликов.',
-      );
-    }
-  }
-
-  const rotationKey = input.rotationSeed?.trim() || randomUUID();
-  const output = await runIntelligentMatchingEngine({
+  const customer = {
+    userId: user.id,
+    businessProfileId: workspace.profile.id,
+    organizationId: workspace.profile.organizationId ?? null,
+    inn: workspace.profile.inn,
+  };
+  const engineInput: ProjectMatchingEngineInput = {
     profile: workspace.profile,
     bids,
-    caseEmbeddings: await repository.listCaseEmbeddings(),
     session,
     result,
     approvedTz,
@@ -1311,19 +1312,48 @@ export async function triggerProjectMatching(
     existingProposals: proposals,
     contractors: engineContractors,
     initiatedBy: user.id,
-    rotationKey,
+    rotationKey: input.rotationSeed?.trim() || existing?.run.rotationKey || randomUUID(),
+  };
+
+  if (existing?.run.status === 'COMPLETED') {
+    const staleReason = detectMatchingRunStaleness(
+      existing.run,
+      existing.candidates,
+      approvedTz.version,
+      liveById,
+    );
+    const termsChanged = [existingOrder, ...bids, ...proposals].some(
+      (entry) => entry && Date.parse(entry.updatedAt) > Date.parse(existing.run.createdAt),
+    );
+    const missingBaseRanks =
+      forRecommendations &&
+      existing.candidates.some((candidate) => candidate.rankPosition && !candidate.baseRank);
+    if (!staleReason && !termsChanged && !missingBaseRanks) {
+      if (forRecommendations) {
+        await excludeSelfDealingCandidates(existing.candidates, liveById, customer);
+      }
+      recordDomainEvent('matching', 'trigger_project_matching', 'cached');
+      return { stored: existing, liveById, proposalsByContractorId, bids, engineInput };
+    }
+    await repository.markMatchingRunOutdatedById(
+      existing.run.id,
+      staleReason ??
+        (termsChanged
+          ? 'Изменились условия проекта или откликов.'
+          : 'Обновился расчёт двух режимов ранга.'),
+    );
+  }
+
+  const output = await runIntelligentMatchingEngine({
+    ...engineInput,
+    caseEmbeddings: await repository.listCaseEmbeddings(),
   });
 
-  await excludeSelfDealingCandidates(output.candidates, {
-    userId: user.id,
-    businessProfileId: workspace.profile.id,
-    organizationId: workspace.profile.organizationId ?? null,
-    inn: workspace.profile.inn,
-  });
+  await excludeSelfDealingCandidates(output.candidates, liveById, customer);
 
   const saved = await repository.saveMatchingRunWithCandidates(output.run, output.candidates);
   recordDomainEvent('matching', 'trigger_project_matching', 'ok');
-  return projectRunWithLiveContractors(saved, liveById, proposalsByContractorId);
+  return { stored: saved, liveById, proposalsByContractorId, bids, engineInput };
 }
 
 export async function getLatestProjectMatchingRun(
@@ -4051,112 +4081,41 @@ export async function downloadOrderThreadAttachment(
   return downloadCustomerAttachment(`order-threads/${threadId}`, attachment);
 }
 
+const pendingRecommendationMatches = new Map<string, ReturnType<typeof resolveProjectMatching>>();
+
 export async function getCustomerRecommendations(
   authHeader: string | undefined,
   sessionId: string,
   withHistory: boolean,
 ) {
-  const repository = getMatchingRepository();
-  const current = await triggerProjectMatching(authHeader, sessionId);
-  const run = current.candidates.some((candidate) => candidate.rankPosition && !candidate.baseRank)
-    ? await triggerProjectMatching(authHeader, sessionId, {
-        forceRecalculate: true,
-        rotationSeed: current.run.rotationKey,
-      })
-    : current;
-  const bids = await repository.listOrderBidsBySessionId(sessionId);
-  const list = [
-    ...run.topRecommendations,
-    ...run.otherSuitableCandidates,
-    ...run.conditionalCandidates,
-    ...run.riskSeparatedCandidates,
-  ];
-  const candidates = new Map(
-    run.candidates.map((candidate) => [candidate.contractorId, candidate]),
-  );
-  const contracts = list.map((item, index) => {
-    const { contractor, coreMatcherAnalytics: analytics } = item;
-    const candidate = candidates.get(contractor.id);
-    const demo =
-      contractor.isDemoSyntheticData ?? contractor.reputationSnapshot?.isDemoSyntheticData ?? false;
-    const verifiedCases = contractor.cases
-      .filter(
-        (entry) =>
-          !entry.isNda &&
-          (entry.verificationLevel === 'verified' ||
-            (!entry.verificationLevel && Boolean(entry.verifiedResultKpi))),
-      )
-      .map((entry) => ({
-        ...entry,
-        summary: entry.solutionDelivered,
-        outcome: entry.verifiedResultKpi,
-        demo,
-      }));
-    const details = [
-      contractor.organizationFormat
-        ? CONTRACTOR_ORGANIZATION_FORMAT_LABELS[contractor.organizationFormat]
-        : null,
-      contractor.workFormat ? CONTRACTOR_WORK_FORMAT_LABELS[contractor.workFormat] : null,
-      contractor.city,
-      ...contractor.industries,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    const results =
-      contractor.reputationSnapshot?.verifiedImplementationResults
-        .filter((result) => result.isPubliclyDisclosed)
-        .map((metric) => ({
-          ...metric,
-          title: metric.metricName,
-          summary:
-            metric.contextNote ?? metric.measurementPeriodLabel ?? metric.verificationStatusLabel,
-          outcome: `${metric.beforeValueLabel} → ${metric.afterValueLabel} ${metric.unit}`,
-          delivery: metric.verificationStatusLabel,
-          impact:
-            metric.effectState === 'positive' ? 1 : metric.effectState === 'negative' ? -1 : 0,
-          verified: true,
-          demo,
-        })) ?? [];
-    const bid = bids.find((entry) => entry.contractorId === contractor.id && activeBid(entry));
-    const price = bid?.proposedCostRub ?? bid?.proposedCostMaxRub ?? contractor.minBudgetRub;
-    const days = bid?.proposedTimelineDays ?? contractor.matcherProfileMeta?.typicalLeadDays;
-    const historyRank = candidate?.rankPosition ?? index + 1;
-    const baseRank = candidate?.baseRank ?? historyRank;
-    return {
-      id: contractor.id,
-      name: contractor.name,
-      about: contractor.description,
-      level:
-        TRANSACTIONAL_RELIABILITY_LABELS[
-          contractor.transactionalReputation?.level ?? 'no_safe_deals'
-        ],
-      directions: contractor.services,
-      technologies: contractor.systemsStack,
-      skills: contractor.competencies,
-      details,
-      profile: contractor,
-      verified: true,
-      compatibility: analytics ? Math.round(analytics.similarity * 100) : item.relevanceScore,
-      score: analytics ? Math.round(rankingScore(analytics) * 100) : item.relevanceScore,
-      baseRank,
-      historyRank,
-      historyAdjustment: baseRank - historyRank,
-      reasons: item.matchArguments,
-      verifiedCases,
-      results,
-      demo,
-      quoteEstimate: price != null && days ? { price, weeks: Math.ceil(days / 7) } : undefined,
-      industry: item.relevantCases[0]?.clientIndustry ?? contractor.industries[0] ?? null,
-      kind: item.relevantCases[0]?.solutionTypes?.[0] ?? contractor.solutionTypes?.[0] ?? null,
-    };
-  });
-  const rankKey = withHistory ? 'historyRank' : 'baseRank';
-  recordDomainEvent('matching', 'customer_recommendations', 'ok');
-  return {
+  const project = await getOwnedMatchingProject(authHeader, sessionId);
+  if (!project.approvedTz.approvedAt || project.session.tzDocument?.confirmed === false) {
+    throw new AppError('TZ_NOT_APPROVED', 'Утвердите ТЗ перед подбором исполнителей', 409);
+  }
+  const key = JSON.stringify([
+    project.user.id,
+    project.session.id,
+    project.approvedTz.version,
+    project.approvedTz.approvedAt,
+  ]);
+  let pending = pendingRecommendationMatches.get(key);
+  if (!pending) {
+    pending = resolveProjectMatching(project, {}, true).finally(() => {
+      pendingRecommendationMatches.delete(key);
+    });
+    pendingRecommendationMatches.set(key, pending);
+  }
+  const { stored, liveById, proposalsByContractorId, bids, engineInput } = await pending;
+  const recommendations = buildCustomerRecommendations({
+    stored,
+    liveById,
+    proposalsByContractorId,
+    bids,
+    engineInput,
     withHistory,
-    tzVersion: run.run.specificationVersionNumber,
-    contractors: contracts.sort((left, right) => left[rankKey] - right[rankKey]),
-  };
+  });
+  recordDomainEvent('matching', 'customer_recommendations', 'ok');
+  return recommendations;
 }
 
 export async function getCustomerProjectActivity(user: Extract<AuthUser, { role: 'customer' }>) {

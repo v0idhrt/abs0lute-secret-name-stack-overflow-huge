@@ -32,6 +32,7 @@ import {
   Settings,
 } from '@/shared/ui/icons';
 import { EmptyState } from '@/shared/ui/illustration';
+import { PendingLabel } from '@/shared/ui/kit/base';
 import { SelectField } from '@/shared/ui/select-field';
 import { Inbox, Notifications } from '@/widgets/negotiation';
 import { sessionStageStatusLabel } from '../model/onboarding';
@@ -65,17 +66,17 @@ export function Workspace({
   intro?: string;
   children: ReactNode;
 }) {
-  const { state, update } = useDemo();
+  const { state, update, customerHydrating } = useDemo();
   const mode = useContext(NavigationMode);
   const real = mode === 'product';
   const path = useScreenPath();
   const navigate = useNavigate();
   const backend = useCustomerConnection();
   const [switchError, setSwitchError] = useState('');
-  const { data: sessions } = useCustomerQuery(['projects'], () => customerApi.listSessions(), {
+  const projects = useCustomerQuery(['projects'], () => customerApi.listSessions(), {
     enabled: !!backend,
   });
-  const { data: catalogue } = useCatalogue({}, !!backend);
+  const { data: catalogue, isLoading: loadingCatalogue } = useCatalogue({}, !!backend);
   const { data: customerProject } = useCustomerProject();
   const { data: notifications } = useCustomerNotifications(!!backend);
   const switcher = useCustomerProjectSwitcher();
@@ -102,7 +103,7 @@ export function Workspace({
       ? ([[project, { customer: c }]] as const)
       : [];
 
-  const serverSessions = sessions?.sessions ?? [];
+  const serverSessions = projects.data?.sessions ?? [];
   const hasUnsavedLocalDraft =
     Boolean(backend && project && !text(c, 'sessionId')) &&
     !serverSessions.some((session) => session.id === project);
@@ -265,19 +266,32 @@ export function Workspace({
   );
   const content =
     screen === 'client-projects' ? (
-      <Projects
-        rows={projectEntries}
-        open={selectProject}
-        error={switchError}
-        busy={switcher.isPending}
-      />
+      projects.isLoading || (real && customerHydrating) ? (
+        <PendingLabel>Загружаем проекты…</PendingLabel>
+      ) : projects.isError && !projects.data ? (
+        <div role="alert">
+          Не удалось загрузить проекты.{' '}
+          <button type="button" onClick={() => void projects.refetch()}>
+            Повторить
+          </button>
+        </div>
+      ) : (
+        <Projects
+          rows={projectEntries}
+          open={selectProject}
+          error={switchError}
+          busy={switcher.isPending}
+        />
+      )
     ) : screen === 'client-chat' ? (
       <Inbox side="customer" />
     ) : screen === 'client-notifications' ? (
       <Notifications side="customer" />
     ) : screen === 'client-favorites' ? (
       <section className={s.saved}>
-        {saved.length ? (
+        {loadingCatalogue || (real && customerHydrating) ? (
+          <PendingLabel>Загружаем избранное…</PendingLabel>
+        ) : saved.length ? (
           saved.map((t) => {
             const invited = invitedIds.includes(t.id);
             return (
@@ -406,6 +420,7 @@ function Projects({
   return (
     <section className={s.orders} aria-label="Список проектов">
       {error && <p role="alert">{error}</p>}
+      {busy && <PendingLabel>Открываем проект…</PendingLabel>}
       <div className={s.tools}>
         <label>
           <Search />

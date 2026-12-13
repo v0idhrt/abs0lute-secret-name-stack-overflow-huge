@@ -342,6 +342,10 @@
   opacity: 0.55;
   cursor: default;
 }
+.actions > button[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+}
 .request .error {
   font-size: 14px;
   color: #ac2441;

@@ -6,6 +6,7 @@ import {
   CrawlMirrorResponseSchema,
   type CrawlStreamEvent,
   CrawlStreamEventSchema,
+  MAX_CRAWL_SANITIZED_HTML_CHARS,
 } from '@app/shared';
 import { apiClient } from '@/core/api-client';
 import {
@@ -105,8 +106,11 @@ function parseEvent(frame: string): CrawlStreamEvent | undefined {
   }
 }
 
-const FRAME_BOUNDARY = /(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?!\n))/;
-const MAX_FRAME_LENGTH = 1024 * 1024;
+const FRAME_BOUNDARY = /(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?!\n))/g;
+const LINE_ENDING_SUFFIX = /(?:\r\n|[\r\n])$/;
+// A JSON escape can take six characters per UTF-16 code unit. Reserve another
+// 512 Ki characters for SSE fields and the page metadata, including its 24 blocks.
+const MAX_FRAME_LENGTH = 6 * MAX_CRAWL_SANITIZED_HTML_CHARS + 512 * 1024;
 
 export async function streamBusinessEnrich({
   token,
@@ -140,8 +144,17 @@ export async function streamBusinessEnrich({
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = '';
+  const frameParts: string[] = [];
+  let frameLength = 0;
+  let boundaryTail = '';
   let workspace: BusinessWorkspaceResponse | undefined;
+  const appendFramePart = (part: string) => {
+    frameLength += part.length;
+    if (frameLength > MAX_FRAME_LENGTH) {
+      throw new CrawlStreamError('CRAWL_FRAME_TOO_LARGE', 'Слишком большое сообщение анализа');
+    }
+    if (part) frameParts.push(part);
+  };
   const cancel = () => {
     void reader.cancel(signal?.reason).catch(() => {});
   };
@@ -152,17 +165,19 @@ export async function streamBusinessEnrich({
       signal?.throwIfAborted();
       const chunk = await reader.read();
       signal?.throwIfAborted();
-      buffer += chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
+      const text =
+        boundaryTail +
+        (chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true }));
       // A CR at the end of a chunk may belong to a CRLF in the next one.
-      let delimiter = FRAME_BOUNDARY.exec(
-        !chunk.done && buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer,
-      );
-      while (delimiter) {
-        if (delimiter.index > MAX_FRAME_LENGTH) {
-          throw new CrawlStreamError('CRAWL_FRAME_TOO_LARGE', 'Слишком большое сообщение анализа');
-        }
-        const event = parseEvent(buffer.slice(0, delimiter.index));
-        buffer = buffer.slice(delimiter.index + delimiter[0].length);
+      const pendingCr = !chunk.done && text.endsWith('\r') ? '\r' : '';
+      const searchable = pendingCr ? text.slice(0, -1) : text;
+      let offset = 0;
+      for (const delimiter of searchable.matchAll(FRAME_BOUNDARY)) {
+        appendFramePart(searchable.slice(offset, delimiter.index));
+        const event = parseEvent(frameParts.join(''));
+        frameParts.length = 0;
+        frameLength = 0;
+        offset = delimiter.index + delimiter[0].length;
         if (event) {
           if (event.type === 'done' && !workspace) {
             throw new CrawlStreamError(
@@ -176,13 +191,14 @@ export async function streamBusinessEnrich({
           if (event.type === 'profile_ready') workspace = event.workspace;
           if (event.type === 'done' && workspace) return workspace;
         }
-        delimiter = FRAME_BOUNDARY.exec(
-          !chunk.done && buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer,
-        );
       }
-      if (buffer.length > MAX_FRAME_LENGTH) {
-        throw new CrawlStreamError('CRAWL_FRAME_TOO_LARGE', 'Слишком большое сообщение анализа');
-      }
+      const remainder = searchable.slice(offset);
+      // Carry only a possible delimiter prefix into the next chunk's scan.
+      const lineEnding = chunk.done
+        ? ''
+        : (LINE_ENDING_SUFFIX.exec(remainder.slice(-2))?.[0] ?? '');
+      appendFramePart(remainder.slice(0, remainder.length - lineEnding.length));
+      boundaryTail = lineEnding + pendingCr;
       if (chunk.done) break;
     }
     throw new CrawlStreamError(

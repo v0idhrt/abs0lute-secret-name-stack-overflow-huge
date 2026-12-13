@@ -17,6 +17,7 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { createQueryClient } from '@/core/query-client';
+import { customerApi } from '@/entities/session';
 import { CONTRACTOR_REFRESH_TOKEN_KEY, CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
 import { CUSTOMER_REFRESH_TOKEN_KEY, CUSTOMER_TOKEN_KEY } from '@/shared/auth/session-tokens';
 import { showcaseDelay } from './ui/diagnosis';
@@ -75,7 +76,11 @@ function installApiBridge(app: ReturnType<typeof createApp>, crawlFixture?: Craw
       requestInit.signal = init.signal;
     }
 
-    const response = await app.request(url.pathname + url.search, requestInit);
+    const mirror = crawlFixture?.find((event) => event.type === 'page');
+    const response =
+      mirror && url.pathname.endsWith('/crawl-mirror')
+        ? Response.json({ page: mirror.page, evidence: [] })
+        : await app.request(url.pathname + url.search, requestInit);
     calls.push({
       method,
       path: url.pathname,
@@ -416,6 +421,19 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
           call.status === 201,
       ),
     ).toBe(true);
+
+    // Back to a completed analysis: the profile survives, but the mirror was only in memory.
+    act(() => {
+      window.history.pushState(null, '', '/customer/done');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await screen.findByRole('region', { name: 'Фрагмент сайта' });
+    expect(bridge.calls.filter((call) => call.path.endsWith('/crawl-mirror'))).toHaveLength(1);
+    expect(bridge.calls.filter((call) => call.path.endsWith('/enrich/stream'))).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Пропустить' }));
+    expect(await screen.findByRole('region', { name: 'Собрано с сайта' })).toHaveTextContent(
+      'Компания Север',
+    );
   }, 15_000);
 
   it.each(['timer', 'button', 'reduced'] as const)(
@@ -640,7 +658,24 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
       expect(screen.getByRole('button', { name: 'Проверить информацию' })).toBeInTheDocument();
     });
 
+    const briefGate = Promise.withResolvers<void>();
+    const sendBrief = customerApi.submitBrief;
+    vi.spyOn(customerApi, 'submitBrief')
+      .mockRejectedValueOnce(new TypeError('Network error'))
+      .mockImplementationOnce(async (...args) => {
+        await briefGate.promise;
+        return sendBrief(...args);
+      });
+    const additional = screen.getByPlaceholderText('Каждую проблему начните с новой строки');
+    fireEvent.change(additional, { target: { value: 'Не хватает автоматических отчётов' } });
     fireEvent.click(screen.getByRole('button', { name: 'Проверить информацию' }));
+    expect(await screen.findByText(/Ответы остались в форме/)).toBeVisible();
+    expect(additional).toHaveValue('Не хватает автоматических отчётов');
+    fireEvent.change(additional, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить информацию' }));
+    expect(await screen.findByRole('button', { name: 'Проверяем ответы…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Назад' })).toBeDisabled();
+    briefGate.resolve();
 
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/review');
@@ -671,7 +706,27 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     ).toHaveLength(2);
 
     // 4. Generate TZ -> Approve TZ -> unlock matching
+    const generate = customerApi.generateTz;
+    const generationGate = Promise.withResolvers<void>();
+    const requests = vi
+      .spyOn(customerApi, 'generateTz')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockImplementationOnce(async (id) => {
+        await generationGate.promise;
+        await generate(id);
+        // A response lost after commit must be recovered from the same session.
+        throw new TypeError('Connection reset');
+      });
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить и сформировать ТЗ' }));
+    expect(await screen.findByText(/Не удалось получить ТЗ/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить и сформировать ТЗ' }));
+    const busy = await screen.findByRole('button', { name: 'Формируем ТЗ…' });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText(/Не удалось получить ТЗ/)).toBeNull();
+    fireEvent.click(busy);
+    expect(requests).toHaveBeenCalledTimes(2);
+    generationGate.resolve();
     await waitFor(() => {
       expect(window.location.pathname).toBe('/customer/spec');
     });
@@ -724,6 +779,7 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     });
 
     // Bookmark the first recommended contractor -> persists via PATCH /auth/me
+    await screen.findAllByRole('button', { name: 'Открыть профиль' });
     const teamCards = screen.getAllByRole('article');
     const firstCard = teamCards[0];
     expect(firstCard).toBeDefined();

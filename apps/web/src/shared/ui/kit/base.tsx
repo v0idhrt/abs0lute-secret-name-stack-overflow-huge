@@ -153,6 +153,14 @@ export function Divider() {
 export function Spinner() {
   return <LoaderCircle className={s.spinner} />;
 }
+export function PendingLabel({ children }: { children: ReactNode }) {
+  return (
+    <span className={s.pendingLabel} role="status">
+      <Spinner />
+      {children}
+    </span>
+  );
+}
 export function Skeleton({ width = '100%' }: { width?: string }) {
   return <span aria-hidden="true" className={s.skeleton} style={{ width }} />;
 }
