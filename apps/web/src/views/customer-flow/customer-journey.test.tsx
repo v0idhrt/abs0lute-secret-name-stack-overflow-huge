@@ -289,7 +289,24 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     expect(screen.getByRole('region', { name: 'Веб-краулер' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-    // Clicking "Пропустить" should transition cleanly to /customer/brief once SSE + session creation finish.
+    // Wait until diagnostic session creation finishes (draftId -> session.id) and verify Analysis/WebCrawlerStage was NOT remounted back to 'Подключаюсь'
+    await waitFor(
+      () => {
+        expect(
+          bridge.calls.some(
+            (call) =>
+              call.method === 'POST' &&
+              call.path === '/api/v1/diagnostic/sessions' &&
+              call.status === 201,
+          ),
+        ).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+    expect(window.location.pathname).toBe('/customer/done');
+    expect(screen.queryByText('Подключаюсь')).not.toBeInTheDocument();
+
+    // Clicking "Пропустить" should transition immediately to /customer/brief.
     fireEvent.click(screen.getByRole('button', { name: 'Пропустить' }));
 
     await waitFor(

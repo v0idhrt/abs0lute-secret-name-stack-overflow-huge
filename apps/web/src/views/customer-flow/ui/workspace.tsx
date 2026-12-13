@@ -324,7 +324,10 @@ export function Workspace({
         toolbar={toolbar}
         tabs={tabsBar}
       >
-        <div key={project} style={{ display: 'contents' }}>
+        <div
+          key={screen === 'client-done' ? 'client-done' : project}
+          style={{ display: 'contents' }}
+        >
           {content}
         </div>
       </Frame>
