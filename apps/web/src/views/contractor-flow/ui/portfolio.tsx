@@ -13,7 +13,6 @@ import {
   publication,
   publicResult,
   reputation,
-  setContractorToken,
   useContractorConnection,
   useDemo,
   visibleCase,
@@ -258,8 +257,8 @@ export function Portfolio({ screen, account }: { screen: string; account: Accoun
           ) : (
             <Button
               variant="outline"
-              onClick={() => {
-                if (backend) setContractorToken(null);
+              onClick={async () => {
+                if (backend) await contractorApi.logout();
                 update((draft) => {
                   if (backend) clearContractorState(draft);
                   else delete draft.active;

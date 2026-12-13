@@ -11,6 +11,8 @@ export {
   findExpertById,
   getCurrentUserFromHeader,
   listExpertUsers,
+  logoutSession,
+  refreshSession,
   switchAccountRole,
   updateExecutorContacts,
 } from './auth.service';

@@ -21,8 +21,18 @@ import {
 } from '@app/shared';
 import { apiClient } from '@/core/api-client';
 import {
-  getContractorToken as readContractorToken,
-  setContractorToken as writeContractorToken,
+  CONTRACTOR_REFRESH_TOKEN_KEY,
+  CONTRACTOR_TOKEN_KEY,
+  clearContractorTokens,
+  getContractorRefreshToken,
+  getContractorSessionEpoch,
+  getContractorToken,
+  hasContractorSessionTokens,
+  RefreshTransientError,
+  refreshContractorAccessToken,
+  setContractorSessionTokens,
+  setContractorToken,
+  useHasContractorSessionTokens,
 } from '@/shared/auth/contractor-token';
 
 const { auth, collaboration, contractor, deals, matching } = apiClient.api.v1;
@@ -34,22 +44,23 @@ const thread = matching.threads[':threadId'];
 const agreement = collaboration.threads[':threadId'];
 const deal = deals[':dealId'];
 
-async function blob(request: Promise<Response>) {
-  const response = await request;
-  await checkResponse(response);
-  return response.blob();
-}
+export {
+  CONTRACTOR_REFRESH_TOKEN_KEY,
+  CONTRACTOR_TOKEN_KEY,
+  clearContractorTokens,
+  getContractorRefreshToken,
+  getContractorSessionEpoch,
+  getContractorToken,
+  hasContractorSessionTokens,
+  refreshContractorAccessToken,
+  setContractorSessionTokens,
+  setContractorToken,
+  useHasContractorSessionTokens,
+};
 
-export function getContractorToken() {
-  return readContractorToken();
-}
+type AuthOptions = { headers: { Authorization: string } };
 
-export function setContractorToken(token: string | null) {
-  writeContractorToken(token);
-}
-
-function authorize(token = getContractorToken()) {
-  if (!token) throw new Error('Войдите в аккаунт исполнителя');
+function authHeaders(token: string): AuthOptions {
   return { headers: { Authorization: 'Bearer ' + token } };
 }
 
@@ -81,6 +92,61 @@ async function json<T extends Response>(
   return (response as Extract<T, { ok: true }>).json();
 }
 
+async function withAuth<T extends Response>(
+  call: (authOptions: AuthOptions) => Promise<T>,
+  explicitToken?: string,
+): Promise<T> {
+  let token = explicitToken ?? getContractorToken();
+  if (!token && !explicitToken && getContractorRefreshToken()) {
+    try {
+      token = await refreshContractorAccessToken(null);
+    } catch (error) {
+      if (error instanceof RefreshTransientError) {
+        throw new ContractorApiError(error.message, error.status, error.code);
+      }
+      throw error;
+    }
+  }
+  if (!token) {
+    throw new ContractorApiError('Войдите в аккаунт исполнителя', 401, 'UNAUTHENTICATED');
+  }
+
+  let response = await call(authHeaders(token));
+  if (response.status === 401 && (!explicitToken || explicitToken === getContractorToken())) {
+    let refreshed: string | null;
+    try {
+      refreshed = await refreshContractorAccessToken(token);
+    } catch (error) {
+      if (error instanceof RefreshTransientError) {
+        throw new ContractorApiError(error.message, error.status, error.code);
+      }
+      throw error;
+    }
+    if (refreshed) {
+      response = await call(authHeaders(refreshed));
+    }
+  }
+  return response;
+}
+
+async function jsonWithAuth<T extends Response>(
+  call: (authOptions: AuthOptions) => Promise<T>,
+  explicitToken?: string,
+): Promise<Awaited<ReturnType<Extract<T, { ok: true }>['json']>>> {
+  const response = await withAuth(call, explicitToken);
+  await checkResponse(response);
+  return (response as Extract<T, { ok: true }>).json();
+}
+
+async function blobWithAuth(
+  call: (authOptions: AuthOptions) => Promise<Response>,
+  explicitToken?: string,
+): Promise<Blob> {
+  const response = await withAuth(call, explicitToken);
+  await checkResponse(response);
+  return response.blob();
+}
+
 export function contractorErrorMessage(error: unknown) {
   return error instanceof Error && !(error instanceof TypeError)
     ? error.message
@@ -94,89 +160,129 @@ export const contractorApi = {
     json(auth.otp.verify.$post({ json: { phone, role: 'executor', code } })),
   register: (data: Omit<CompletePhoneRegistration, 'role'>) =>
     json(auth.otp['complete-registration'].$post({ json: { ...data, role: 'executor' } })),
-  me: (token?: string) => json(auth.me.$get({}, authorize(token))),
-  profile: (token?: string) => json(me.$get({}, authorize(token))),
-  publicPreview: (token?: string) => json(me['public-preview'].$get({}, authorize(token))),
+  async logout() {
+    const refreshToken = getContractorRefreshToken();
+    clearContractorTokens();
+    try {
+      await auth.logout.$post({ json: refreshToken ? { refreshToken } : {} });
+    } catch {
+      /* Local tokens are already cleared; ignore transient logout network errors. */
+    }
+  },
+  me: (token?: string) => jsonWithAuth((authOptions) => auth.me.$get({}, authOptions), token),
+  profile: (token?: string) => jsonWithAuth((authOptions) => me.$get({}, authOptions), token),
+  publicPreview: (token?: string) =>
+    jsonWithAuth((authOptions) => me['public-preview'].$get({}, authOptions), token),
   updateBasicProfile: (data: UpdateContractorBasicProfileRequest) =>
-    json(me.basic.$put({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => me.basic.$put({ json: data }, authOptions)),
   proposeDictionary: (
     dictionaryKind: 'service' | 'solution_type' | 'technology' | 'industry',
     proposedValue: string,
   ) =>
-    json(
-      me['dictionary-proposals'].$post({ json: { dictionaryKind, proposedValue } }, authorize()),
+    jsonWithAuth((authOptions) =>
+      me['dictionary-proposals'].$post({ json: { dictionaryKind, proposedValue } }, authOptions),
     ),
   innLookup: (data: InnLookupRequest) =>
-    json(me.legal['inn-lookup'].$post({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => me.legal['inn-lookup'].$post({ json: data }, authOptions)),
   updateLegalProfile: (data: UpdateContractorLegalProfileRequest) =>
-    json(me.legal.$put({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => me.legal.$put({ json: data }, authOptions)),
   submitVerification: (data: SubmitContractorVerificationRequest) =>
-    json(me.verification.submit.$post({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => me.verification.submit.$post({ json: data }, authOptions)),
   updateSettings: (data: UpdateContractorSettingsRequest) =>
-    json(me.settings.$patch({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => me.settings.$patch({ json: data }, authOptions)),
   createCase: (data: UpsertPortfolioCaseRequest) =>
-    json(me.cases.$post({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => me.cases.$post({ json: data }, authOptions)),
   updateCase: (caseId: string, data: UpsertPortfolioCaseRequest) =>
-    json(me.cases[':caseId'].$put({ param: { caseId }, json: data }, authorize())),
-  uploadCaseDocument: (caseId: string, data: UploadCaseSupportingDocumentRequest) =>
-    json(me.cases[':caseId'].documents.$post({ param: { caseId }, json: data }, authorize())),
-  marketplace: (query: Partial<MarketplaceOrdersFilterQuery> = {}) =>
-    json(matching.marketplace.orders.$get({ query: query as never }, authorize())),
-  marketplaceOrder: (orderId: string) => json(order.$get({ param: { orderId } }, authorize())),
-  submitBid: (orderId: string, data: SubmitOrderBidRequest) =>
-    json(order.bids.$post({ param: { orderId }, json: data }, authorize())),
-  updateBid: (bidId: string, data: UpdateOrderBidEstimateRequest) =>
-    json(bid.estimate.$patch({ param: { bidId }, json: data }, authorize())),
-  withdrawBid: (bidId: string) => json(bid.withdraw.$post({ param: { bidId } }, authorize())),
-  bids: () => json(matching.executor.bids.$get({}, authorize())),
-  proposals: () => json(matching.executor.proposals.$get({}, authorize())),
-  respondProposal: (proposalId: string, data: RespondCollaborationProposalRequest) =>
-    json(proposal.respond.$post({ param: { proposalId }, json: data }, authorize())),
-  threads: () => json(matching.threads.$get({}, authorize())),
-  sendMessage: (threadId: string, body: string) =>
-    json(thread.messages.$post({ param: { threadId }, json: { body } }, authorize())),
-  sendAttachment: (threadId: string, file: File, body: string) =>
-    json(thread.attachments.$post({ param: { threadId }, form: { file, body } }, authorize())),
-  downloadAttachment: (threadId: string, attachmentId: string) =>
-    blob(
-      thread.attachments[':attachmentId'].$get({ param: { threadId, attachmentId } }, authorize()),
+    jsonWithAuth((authOptions) =>
+      me.cases[':caseId'].$put({ param: { caseId }, json: data }, authOptions),
     ),
-  collaboration: (threadId: string) => json(agreement.$get({ param: { threadId } }, authorize())),
+  uploadCaseDocument: (caseId: string, data: UploadCaseSupportingDocumentRequest) =>
+    jsonWithAuth((authOptions) =>
+      me.cases[':caseId'].documents.$post({ param: { caseId }, json: data }, authOptions),
+    ),
+  marketplace: (query: Partial<MarketplaceOrdersFilterQuery> = {}) =>
+    jsonWithAuth((authOptions) =>
+      matching.marketplace.orders.$get({ query: query as never }, authOptions),
+    ),
+  marketplaceOrder: (orderId: string) =>
+    jsonWithAuth((authOptions) => order.$get({ param: { orderId } }, authOptions)),
+  submitBid: (orderId: string, data: SubmitOrderBidRequest) =>
+    jsonWithAuth((authOptions) =>
+      order.bids.$post({ param: { orderId }, json: data }, authOptions),
+    ),
+  updateBid: (bidId: string, data: UpdateOrderBidEstimateRequest) =>
+    jsonWithAuth((authOptions) =>
+      bid.estimate.$patch({ param: { bidId }, json: data }, authOptions),
+    ),
+  withdrawBid: (bidId: string) =>
+    jsonWithAuth((authOptions) => bid.withdraw.$post({ param: { bidId } }, authOptions)),
+  bids: () => jsonWithAuth((authOptions) => matching.executor.bids.$get({}, authOptions)),
+  proposals: () => jsonWithAuth((authOptions) => matching.executor.proposals.$get({}, authOptions)),
+  respondProposal: (proposalId: string, data: RespondCollaborationProposalRequest) =>
+    jsonWithAuth((authOptions) =>
+      proposal.respond.$post({ param: { proposalId }, json: data }, authOptions),
+    ),
+  threads: () => jsonWithAuth((authOptions) => matching.threads.$get({}, authOptions)),
+  sendMessage: (threadId: string, body: string) =>
+    jsonWithAuth((authOptions) =>
+      thread.messages.$post({ param: { threadId }, json: { body } }, authOptions),
+    ),
+  sendAttachment: (threadId: string, file: File, body: string) =>
+    jsonWithAuth((authOptions) =>
+      thread.attachments.$post({ param: { threadId }, form: { file, body } }, authOptions),
+    ),
+  downloadAttachment: (threadId: string, attachmentId: string) =>
+    blobWithAuth((authOptions) =>
+      thread.attachments[':attachmentId'].$get({ param: { threadId, attachmentId } }, authOptions),
+    ),
+  collaboration: (threadId: string) =>
+    jsonWithAuth((authOptions) => agreement.$get({ param: { threadId } }, authOptions)),
   sendProposal: (threadId: string, data: CreateCommercialProposalRequest) =>
-    json(agreement.proposals.$post({ param: { threadId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      agreement.proposals.$post({ param: { threadId }, json: data }, authOptions),
+    ),
   reviewProposal: (proposalId: string, data: CustomerReviewCommercialProposalRequest) =>
-    json(
+    jsonWithAuth((authOptions) =>
       collaboration.proposals[':proposalId'].review.$post(
         { param: { proposalId }, json: data },
-        authorize(),
+        authOptions,
       ),
     ),
   reopenAgreement: (threadId: string, reason: string) =>
-    json(
-      agreement['reopen-agreement'].$post({ param: { threadId }, json: { reason } }, authorize()),
+    jsonWithAuth((authOptions) =>
+      agreement['reopen-agreement'].$post({ param: { threadId }, json: { reason } }, authOptions),
     ),
   externalMilestone: (threadId: string, milestone: 'request_completion' | 'confirm_completion') =>
-    json(
+    jsonWithAuth((authOptions) =>
       agreement['external-milestone'].$post(
         { param: { threadId }, json: { milestone } },
-        authorize(),
+        authOptions,
       ),
     ),
-  deals: () => json(deals.$get({ query: {} }, authorize())),
-  deal: (dealId: string) => json(deal.$get({ param: { dealId } }, authorize())),
+  deals: () => jsonWithAuth((authOptions) => deals.$get({ query: {} }, authOptions)),
+  deal: (dealId: string) =>
+    jsonWithAuth((authOptions) => deal.$get({ param: { dealId } }, authOptions)),
   deliverStage: (dealId: string, stageId: string, data: DeliverStageRequest) =>
-    json(
+    jsonWithAuth((authOptions) =>
       deal.stages[':stageId'].deliver.$post(
         { param: { dealId, stageId }, json: data },
-        authorize(),
+        authOptions,
       ),
     ),
   submitMetrics: (dealId: string, data: SubmitEfficiencyMetricsRequest) =>
-    json(deal.metrics.submit.$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.metrics.submit.$post({ param: { dealId }, json: data }, authOptions),
+    ),
   confirmMetrics: (dealId: string, data: CounterpartyConfirmMetricsRequest) =>
-    json(deal.metrics.confirm.$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.metrics.confirm.$post({ param: { dealId }, json: data }, authOptions),
+    ),
   uploadMaterial: (dealId: string, purpose: DealMaterial['purpose'], note: string, file?: File) =>
-    json(deal.materials.$post({ param: { dealId }, form: { purpose, note, file } }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.materials.$post({ param: { dealId }, form: { purpose, note, file } }, authOptions),
+    ),
   downloadMaterial: (dealId: string, materialId: string) =>
-    blob(deal.materials[':materialId'].$get({ param: { dealId, materialId } }, authorize())),
+    blobWithAuth((authOptions) =>
+      deal.materials[':materialId'].$get({ param: { dealId, materialId } }, authOptions),
+    ),
 };

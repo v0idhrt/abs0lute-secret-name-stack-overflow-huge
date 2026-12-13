@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { createQueryClient } from '@/core/query-client';
-import { CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
+import { CONTRACTOR_REFRESH_TOKEN_KEY, CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
 
 const order = {
   id: 'order-demo-bi-sales-margin',
@@ -332,5 +332,75 @@ describe('contractor backend wiring', () => {
     expect(
       screen.getByRole('button', { name: 'Передать результат на приёмку' }),
     ).toBeInTheDocument();
+  });
+
+  it('silently refreshes expired contractor access token and revokes refresh token on logout', async () => {
+    window.localStorage.setItem(CONTRACTOR_TOKEN_KEY, 'expired-contractor-token');
+    window.localStorage.setItem(
+      CONTRACTOR_REFRESH_TOKEN_KEY,
+      'rt_contractor_valid_refresh_token_123456',
+    );
+
+    let refreshCount = 0;
+    let logoutBody: string | undefined;
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(rawUrl, 'http://localhost').pathname;
+
+      if (pathname.endsWith('/auth/refresh')) {
+        refreshCount += 1;
+        return json({
+          token: 'fresh-contractor-jwt',
+          expiresAt: '2026-12-14T00:00:00.000Z',
+          refreshToken: 'rt_contractor_rotated_refresh_token_999999',
+          refreshExpiresAt: '2027-01-13T00:00:00.000Z',
+          user: route('/api/v1/auth/me'),
+        });
+      }
+
+      if (pathname.endsWith('/auth/logout')) {
+        logoutBody = typeof init?.body === 'string' ? init.body : undefined;
+        return json({ revoked: true });
+      }
+
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      if (headers.get('authorization') !== 'Bearer fresh-contractor-jwt') {
+        return new Response(
+          JSON.stringify({
+            error: { code: 'UNAUTHORIZED', message: 'Access token expired' },
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return json(route(rawUrl));
+    });
+
+    window.history.replaceState(null, '', '/contractor/settings');
+    render(
+      <QueryClientProvider client={createQueryClient(false)}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    const logoutButton = await screen.findByRole('button', { name: 'Выйти' });
+    expect(refreshCount).toBe(1);
+    expect(window.localStorage.getItem(CONTRACTOR_TOKEN_KEY)).toBe('fresh-contractor-jwt');
+    expect(window.localStorage.getItem(CONTRACTOR_REFRESH_TOKEN_KEY)).toBe(
+      'rt_contractor_rotated_refresh_token_999999',
+    );
+
+    fireEvent.click(logoutButton);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/login');
+    });
+    expect(logoutBody).toContain('rt_contractor_rotated_refresh_token_999999');
+    expect(window.localStorage.getItem(CONTRACTOR_TOKEN_KEY)).toBeNull();
+    expect(window.localStorage.getItem(CONTRACTOR_REFRESH_TOKEN_KEY)).toBeNull();
   });
 });

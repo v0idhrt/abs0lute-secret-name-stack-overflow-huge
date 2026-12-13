@@ -155,7 +155,7 @@ export function syncDiagnosticSession(
   delete c.analysisProfileReady;
 }
 
-export async function loadCustomerSession(token: string, preferredSessionId?: string) {
+export async function loadCustomerSession(token?: string, preferredSessionId?: string) {
   const [user, workspace, { sessions }] = await Promise.all([
     customerApi.me(token),
     customerApi.businessProfile(token),
@@ -165,6 +165,39 @@ export async function loadCustomerSession(token: string, preferredSessionId?: st
   const active = sessions.find((session) => session.id === preferredSessionId) ?? sessions[0];
   const session = active ? await customerApi.getSession(active.id, token) : undefined;
   return { user, workspace, session };
+}
+
+export function startCustomerProjectDraft(
+  state: DemoState,
+  request: Record<string, string> & { draftId: string },
+) {
+  const phone = state.phone.client;
+  const account = phone ? state.customerAccounts?.[phone] : undefined;
+  const prefill = account?.prefill !== false;
+  const business =
+    prefill && account?.business
+      ? {
+          ...account.business,
+          profileIndustry: account.business.industry ?? '',
+        }
+      : {};
+  const preserved: Record<string, string | string[]> = {};
+  if (typeof state.customer.userId === 'string') preserved.userId = state.customer.userId;
+  if (Array.isArray(state.customer.favorites)) preserved.favorites = state.customer.favorites;
+  if (Array.isArray(state.customer.readAlerts)) preserved.readAlerts = state.customer.readAlerts;
+
+  state.customer = {
+    ...business,
+    ...preserved,
+    ...request,
+    onboardingDraftId: request.draftId,
+  };
+  delete state.pendingRequest;
+  delete state.customerProject;
+  delete state.publication;
+  delete state.challenges?.client;
+  delete state.confirmed.client;
+  delete state.customerVerificationToken;
 }
 
 export function hydrateCustomerState(

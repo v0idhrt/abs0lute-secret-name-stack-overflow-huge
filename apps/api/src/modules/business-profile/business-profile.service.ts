@@ -17,6 +17,8 @@ import {
   type BusinessWorkspaceResponse,
   type CompleteCustomerOnboardingRequest,
   type CrawlEnrichRequest,
+  type CrawlMirrorRequest,
+  type CrawlMirrorResponse,
   type CrawlStreamEvent,
   type CreateBusinessRequestInput,
   type CustomerCompanyContext,
@@ -46,9 +48,11 @@ import {
   type UpdateProfilePatch,
 } from './business-profile.repository';
 import {
+  assertCrawlMirrorQuota,
   assertDeepSearchQuota,
   type DeepSearchOutput,
   runAgenticCompanyDeepSearch,
+  runCrawlMirrorPage,
   validateSafePublicUrl,
 } from './deep-search';
 import { extractDocumentText } from './document-extractor';
@@ -319,6 +323,27 @@ export async function enrichMyBusinessProfile(
 ): Promise<BusinessWorkspaceResponse> {
   const run = await prepareBusinessProfileEnrichment(authHeader, input);
   return run(options);
+}
+
+/**
+ * On-demand DOM mirror for the crawler stage: fetches any public customer URL
+ * through the SSRF-safe pipeline and returns its sanitized HTML+CSS snapshot.
+ */
+export async function mirrorMyCrawlUrl(
+  authHeader: string | undefined,
+  input: CrawlMirrorRequest,
+): Promise<CrawlMirrorResponse> {
+  const user = await requireCustomer(authHeader);
+  // Reject loopback/private/link-local targets before consuming the hourly quota.
+  await validateSafePublicUrl(input.url, { skipDnsLookup: true });
+  assertCrawlMirrorQuota(user.id);
+  const mirrored = await runCrawlMirrorPage(input.url);
+  recordDomainEvent(
+    'business_profile',
+    'crawl_mirror',
+    mirrored.page.status === 'ok' ? 'ok' : mirrored.page.status,
+  );
+  return mirrored;
 }
 
 interface EnrichmentObserver {

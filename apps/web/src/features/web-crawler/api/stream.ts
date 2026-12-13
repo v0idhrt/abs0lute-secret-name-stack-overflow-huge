@@ -2,16 +2,40 @@ import {
   ApiErrorSchema,
   type BusinessWorkspaceResponse,
   type CrawlEnrichRequest,
+  type CrawlMirrorResponse,
+  CrawlMirrorResponseSchema,
   type CrawlStreamEvent,
   CrawlStreamEventSchema,
 } from '@app/shared';
 import { apiClient } from '@/core/api-client';
+import {
+  getCustomerRefreshToken,
+  getCustomerToken,
+  refreshCustomerAccessToken,
+} from '@/shared/auth/session-tokens';
 
 export interface StreamBusinessEnrichOptions {
-  token: string;
+  token?: string;
   input: CrawlEnrichRequest;
   onEvent: (event: CrawlStreamEvent) => void;
   signal?: AbortSignal;
+}
+
+export interface FetchCrawlMirrorOptions {
+  token?: string;
+  url: string;
+  signal?: AbortSignal;
+}
+
+async function resolveCustomerToken(explicitToken?: string): Promise<string> {
+  let token = explicitToken || getCustomerToken();
+  if (!token && getCustomerRefreshToken()) {
+    token = await refreshCustomerAccessToken(null);
+  }
+  if (!token) {
+    throw new CrawlStreamError('UNAUTHENTICATED', 'Войдите в аккаунт заказчика');
+  }
+  return token;
 }
 
 export class CrawlStreamError extends Error {
@@ -22,6 +46,42 @@ export class CrawlStreamError extends Error {
     super(message);
     this.name = 'CrawlStreamError';
   }
+}
+
+export async function fetchCrawlMirror({
+  token,
+  url,
+  signal,
+}: FetchCrawlMirrorOptions): Promise<CrawlMirrorResponse> {
+  const activeToken = await resolveCustomerToken(token);
+  const send = (bearer: string) =>
+    apiClient.api.v1['business-profile'].me['crawl-mirror'].$post(
+      { json: { url } },
+      { headers: { authorization: `Bearer ${bearer}` }, init: { signal } },
+    );
+  let response = await send(activeToken);
+  if (response.status === 401 && getCustomerRefreshToken()) {
+    const refreshed = await refreshCustomerAccessToken(activeToken);
+    if (refreshed) {
+      response = await send(refreshed);
+    }
+  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const parsed = ApiErrorSchema.safeParse(payload);
+    throw new CrawlStreamError(
+      parsed.success ? parsed.data.error.code : 'CRAWL_MIRROR_ERROR',
+      parsed.success ? parsed.data.error.message : 'Не удалось загрузить страницу сайта',
+    );
+  }
+  const parsed = CrawlMirrorResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new CrawlStreamError(
+      'INVALID_CRAWL_MIRROR',
+      'Сервер вернул некорректный снимок страницы',
+    );
+  }
+  return parsed.data;
 }
 
 function parseEvent(frame: string): CrawlStreamEvent | undefined {
@@ -54,10 +114,19 @@ export async function streamBusinessEnrich({
   onEvent,
   signal,
 }: StreamBusinessEnrichOptions): Promise<BusinessWorkspaceResponse> {
-  const response = await apiClient.api.v1['business-profile'].me.enrich.stream.$post(
-    { json: input },
-    { headers: { authorization: `Bearer ${token}` }, init: { signal } },
-  );
+  const activeToken = await resolveCustomerToken(token);
+  const send = (bearer: string) =>
+    apiClient.api.v1['business-profile'].me.enrich.stream.$post(
+      { json: input },
+      { headers: { authorization: `Bearer ${bearer}` }, init: { signal } },
+    );
+  let response = await send(activeToken);
+  if (response.status === 401 && getCustomerRefreshToken()) {
+    const refreshed = await refreshCustomerAccessToken(activeToken);
+    if (refreshed) {
+      response = await send(refreshed);
+    }
+  }
   if (!response.ok) {
     const parsed = ApiErrorSchema.safeParse(await response.json().catch(() => null));
     throw new CrawlStreamError(

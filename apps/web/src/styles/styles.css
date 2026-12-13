@@ -599,6 +599,30 @@ kbd {
   font-weight: 700;
   box-shadow: 0 1px 3px #20133017;
 }
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.header-entry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #dfd8eb;
+  background: white;
+  color: #382260;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.header-entry:hover {
+  border-color: #c8b8eb;
+  background: #f5f0ff;
+  color: var(--purple);
+}
 .product-inner {
   max-width: 1220px;
   margin: 0 auto;
@@ -1643,6 +1667,11 @@ input::placeholder {
 @media (max-width: 750px) {
   .page-nav {
     display: none;
+  }
+  .product-header {
+    flex-wrap: wrap;
+    padding-block: 8px;
+    gap: 8px;
   }
 }
 @media (max-width: 720px) {

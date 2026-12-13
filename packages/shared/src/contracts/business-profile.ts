@@ -573,6 +573,11 @@ export const CrawlPreviewBlockSchema = z.object({
 });
 export type CrawlPreviewBlock = z.infer<typeof CrawlPreviewBlockSchema>;
 
+export const MAX_CRAWL_SANITIZED_HTML_CHARS = 300_000;
+
+export const CrawlRenderModeSchema = z.enum(['live_dom', 'synthesized_dom', 'brief_dom']);
+export type CrawlRenderMode = z.infer<typeof CrawlRenderModeSchema>;
+
 export const CrawlPreviewPageSchema = z.object({
   url: z.string().max(2048),
   path: z.string().min(1).max(2048),
@@ -582,6 +587,14 @@ export const CrawlPreviewPageSchema = z.object({
   blocks: z.array(CrawlPreviewBlockSchema).max(24),
   themeHint: z.enum(['light', 'dark']).optional(),
   status: z.enum(['ok', 'blocked', 'fallback']),
+  /**
+   * Sanitized HTML+CSS mirror of the real page rendered inside
+   * `<iframe sandbox="allow-same-origin" srcdoc={sanitizedHtml}>`.
+   * Scripts, event handlers, framed content and CSP/frame metadata are removed,
+   * relative asset URLs are absolute and external stylesheets are inlined.
+   */
+  sanitizedHtml: z.string().max(MAX_CRAWL_SANITIZED_HTML_CHARS).optional(),
+  renderMode: CrawlRenderModeSchema.optional(),
 });
 export type CrawlPreviewPage = z.infer<typeof CrawlPreviewPageSchema>;
 
@@ -595,6 +608,17 @@ export const CrawlEvidenceItemSchema = z.object({
   confidence: z.number().min(0).max(1),
 });
 export type CrawlEvidenceItem = z.infer<typeof CrawlEvidenceItemSchema>;
+
+export const CrawlMirrorRequestSchema = z.object({
+  url: z.string().trim().min(1).max(500),
+});
+export type CrawlMirrorRequest = z.infer<typeof CrawlMirrorRequestSchema>;
+
+export const CrawlMirrorResponseSchema = z.object({
+  page: CrawlPreviewPageSchema,
+  evidence: z.array(CrawlEvidenceItemSchema),
+});
+export type CrawlMirrorResponse = z.infer<typeof CrawlMirrorResponseSchema>;
 
 export const CrawlStreamPhaseSchema = z.enum(['connecting', 'scanning', 'extracting']);
 export type CrawlStreamPhase = z.infer<typeof CrawlStreamPhaseSchema>;

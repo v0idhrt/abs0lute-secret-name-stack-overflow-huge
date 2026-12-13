@@ -150,9 +150,26 @@ export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 export const AuthSessionResponseSchema = z.object({
   token: z.string().min(1),
   expiresAt: z.string(),
+  refreshToken: z.string().min(32),
+  refreshExpiresAt: z.string(),
   user: AuthUserSchema,
 });
 export type AuthSessionResponse = z.infer<typeof AuthSessionResponseSchema>;
+
+export const RefreshAuthSessionRequestSchema = z.object({
+  refreshToken: z.string().trim().min(16).max(512),
+});
+export type RefreshAuthSessionRequest = z.infer<typeof RefreshAuthSessionRequestSchema>;
+
+export const LogoutAuthSessionRequestSchema = z.object({
+  refreshToken: z.string().trim().min(16).max(512).optional(),
+});
+export type LogoutAuthSessionRequest = z.infer<typeof LogoutAuthSessionRequestSchema>;
+
+export const LogoutAuthSessionResponseSchema = z.object({
+  revoked: z.boolean(),
+});
+export type LogoutAuthSessionResponse = z.infer<typeof LogoutAuthSessionResponseSchema>;
 
 export const DemoAccountPreviewSchema = z.object({
   role: UserRoleSchema,

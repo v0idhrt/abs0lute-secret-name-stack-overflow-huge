@@ -15,7 +15,9 @@ import {
   customerApi,
   customerErrorMessage,
   customerRequestType,
+  getCustomerSessionEpoch,
   getCustomerToken,
+  hasCustomerSessionTokens,
   syncCustomerBusiness,
   syncDiagnosticSession,
   useDemo,
@@ -172,11 +174,13 @@ export function Analysis() {
   };
   const { mutateAsync: analyze } = useMutation({
     mutationFn: async () => {
-      const token = getCustomerToken();
-      if (!token) throw new Error('Войдите в аккаунт заказчика');
+      if (!hasCustomerSessionTokens()) throw new Error('Войдите в аккаунт заказчика');
       if (!runId) throw new Error('Сначала заполните заявку');
+      const startedEpoch = getCustomerSessionEpoch();
       const ensureCurrent = () => {
-        if (getCustomerToken() !== token) throw new Error('Аккаунт заказчика изменился');
+        if (getCustomerSessionEpoch() !== startedEpoch || !hasCustomerSessionTokens()) {
+          throw new Error('Аккаунт заказчика изменился');
+        }
       };
       let documentId = value('documentId');
       let uploadedFileName = value('fileName');
@@ -221,7 +225,7 @@ export function Analysis() {
           document: uploadedFileName ? { filename: uploadedFileName } : undefined,
         };
         const enriched = await streamBusinessEnrich({
-          token,
+          token: getCustomerToken() ?? undefined,
           input: {
             website: website ? patchedWebsite : '',
             descriptionHint: business.slice(0, 1000) || undefined,

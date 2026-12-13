@@ -1,22 +1,19 @@
 /**
- * Contractor sessions live under their own storage key so that a dual-role
- * demo can stay logged in as a customer and a contractor in different tabs.
+ * Contractor sessions live under their own storage keys so that a dual-role
+ * session can stay logged in as a customer and a contractor simultaneously.
  */
-export const CONTRACTOR_TOKEN_KEY = 'podelu:auth:contractor:token';
-
-export function getContractorToken(): string | null {
-  try {
-    return window.localStorage.getItem(CONTRACTOR_TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setContractorToken(token: string | null) {
-  try {
-    if (token) window.localStorage.setItem(CONTRACTOR_TOKEN_KEY, token);
-    else window.localStorage.removeItem(CONTRACTOR_TOKEN_KEY);
-  } catch {
-    /* Storage may be unavailable. */
-  }
-}
+export {
+  CONTRACTOR_REFRESH_TOKEN_KEY,
+  CONTRACTOR_TOKEN_KEY,
+  clearContractorTokens,
+  getContractorRefreshToken,
+  getContractorSessionEpoch,
+  getContractorToken,
+  hasContractorSessionTokens,
+  RefreshTransientError,
+  refreshContractorAccessToken,
+  type SessionTokenPair,
+  setContractorSessionTokens,
+  setContractorToken,
+  useHasContractorSessionTokens,
+} from './session-tokens';

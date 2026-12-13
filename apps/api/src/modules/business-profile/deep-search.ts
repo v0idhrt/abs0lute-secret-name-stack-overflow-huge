@@ -9,6 +9,8 @@ import { llmGateway } from '@api/core/llm';
 import {
   type BusinessModel,
   type CrawlBrief,
+  type CrawlEvidenceItem,
+  type CrawlPreviewPage,
   type CrawlStreamEvent,
   type DeepSearchSummary,
   type FieldSource,
@@ -18,7 +20,13 @@ import {
   type TrackedStringField,
   type TrackedStringListField,
 } from '@app/shared';
-import { buildBriefFallbackPreview, extractCrawlPreview } from './crawl-preview';
+import {
+  buildBriefFallbackPreview,
+  buildSanitizedDomMirror,
+  extractCrawlPreview,
+  extractStylesheetHrefs,
+  rewriteCssUrls,
+} from './crawl-preview';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const WEBSITE_TIMEOUT_MS = 4_000;
@@ -29,7 +37,45 @@ const MAX_REDIRECTS = 2;
 const MAX_INTERNAL_LINKS = 2;
 const INTERNAL_LINK_PATTERN = /about|company|o-kompanii|services|uslugi|products/i;
 
+const MIRROR_PAGE_TIMEOUT_MS = 6_000;
+const MIRROR_CSS_TIMEOUT_MS = 1_800;
+const MAX_MIRROR_CSS_BYTES = 120 * 1024;
+export const CRAWL_MIRROR_MAX_PER_HOUR = 40;
+const HTML_CONTENT_TYPE = /text\/(?:html|plain)|application\/xhtml/;
+const CSS_CONTENT_TYPE = /^\s*(?:text\/css|text\/plain|application\/octet-stream)\s*$/i;
+
 const deepSearchUsageByUser = new Map<string, number[]>();
+const crawlMirrorUsageByUser = new Map<string, number[]>();
+
+let crawlMirrorFetchOverride: FetchLike | undefined;
+
+/** Test seam: mirrors use the same SSRF-safe fetch path with an injected transport. */
+export function setCrawlMirrorFetchForTests(fetchImpl: FetchLike | undefined): void {
+  crawlMirrorFetchOverride = fetchImpl;
+}
+
+export function assertCrawlMirrorQuota(userId: string, now = Date.now()): void {
+  const cutoff = now - ONE_HOUR_MS;
+  const previous = crawlMirrorUsageByUser.get(userId) ?? [];
+  const active = previous.filter((timestamp) => timestamp > cutoff);
+
+  if (active.length >= CRAWL_MIRROR_MAX_PER_HOUR) {
+    crawlMirrorUsageByUser.set(userId, active);
+    throw new AppError(
+      'CRAWL_MIRROR_RATE_LIMITED',
+      'Превышен лимит запросов зеркала страниц. Повторите позже.',
+      429,
+    );
+  }
+
+  active.push(now);
+  crawlMirrorUsageByUser.set(userId, active);
+}
+
+export function resetCrawlMirrorQuotaForTests(): void {
+  crawlMirrorUsageByUser.clear();
+  crawlMirrorFetchOverride = undefined;
+}
 
 export function assertDeepSearchQuota(userId: string, now = Date.now()): void {
   const cutoff = now - ONE_HOUR_MS;
@@ -421,7 +467,11 @@ const CRAWL_HEADERS = {
   accept: 'text/html,application/xhtml+xml,text/plain',
 };
 
-async function fetchPinnedWebsite(url: URL, signal: AbortSignal): Promise<Response> {
+async function fetchPinnedWebsite(
+  url: URL,
+  signal: AbortSignal,
+  headers: Record<string, string> = CRAWL_HEADERS,
+): Promise<Response> {
   const address = await resolvePublicAddress(url, signal);
   signal.throwIfAborted();
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -433,23 +483,23 @@ async function fetchPinnedWebsite(url: URL, signal: AbortSignal): Promise<Respon
         port: url.port || (url.protocol === 'https:' ? 443 : 80),
         path: url.pathname + url.search,
         servername: isIP(url.hostname) ? '' : url.hostname,
-        headers: { ...CRAWL_HEADERS, host: url.host, 'accept-encoding': 'identity' },
+        headers: { ...headers, host: url.host, 'accept-encoding': 'identity' },
         agent: false,
         signal,
       },
       (message) => {
         const status = message.statusCode ?? 502;
-        const headers = new Headers();
+        const responseHeaders = new Headers();
         for (const [name, value] of Object.entries(message.headers)) {
-          if (value) headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+          if (value) responseHeaders.set(name, Array.isArray(value) ? value.join(', ') : value);
         }
-        const encoding = headers.get('content-encoding')?.toLowerCase();
+        const encoding = responseHeaders.get('content-encoding')?.toLowerCase();
         const hasBody = status === 200 && (!encoding || encoding === 'identity');
         if (!hasBody) message.destroy();
         resolve(
           new Response(hasBody ? (Readable.toWeb(message) as ReadableStream<Uint8Array>) : null, {
             status: status < 200 || status > 599 ? 502 : status,
-            headers,
+            headers: responseHeaders,
           }),
         );
       },
@@ -459,12 +509,25 @@ async function fetchPinnedWebsite(url: URL, signal: AbortSignal): Promise<Respon
   });
 }
 
-async function fetchHtmlWithSafeRedirects(
+interface FetchTextOptions {
+  accept?: string;
+  maxBytes?: number;
+  timeoutMs?: number;
+  allowContentType?: RegExp | null;
+}
+
+async function fetchTextWithSafeRedirects(
   initialUrl: URL,
   fetchImpl: FetchLike | undefined,
   crawlSignal: AbortSignal,
-): Promise<{ url: URL; html: string } | null> {
-  const signal = AbortSignal.any([crawlSignal, AbortSignal.timeout(WEBSITE_TIMEOUT_MS)]);
+  options?: FetchTextOptions,
+): Promise<{ url: URL; text: string } | null> {
+  const timeoutMs = options?.timeoutMs ?? WEBSITE_TIMEOUT_MS;
+  const maxBytes = options?.maxBytes ?? MAX_HTML_BYTES;
+  const allowContentType =
+    options?.allowContentType === undefined ? HTML_CONTENT_TYPE : options.allowContentType;
+  const headers = options?.accept ? { ...CRAWL_HEADERS, accept: options.accept } : CRAWL_HEADERS;
+  const signal = AbortSignal.any([crawlSignal, AbortSignal.timeout(timeoutMs)]);
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -474,9 +537,9 @@ async function fetchHtmlWithSafeRedirects(
           method: 'GET',
           redirect: 'manual',
           signal,
-          headers: CRAWL_HEADERS,
+          headers,
         })
-      : await fetchPinnedWebsite(currentUrl, signal);
+      : await fetchPinnedWebsite(currentUrl, signal, headers);
 
     if (res.status >= 300 && res.status < 400) {
       await res.body?.cancel();
@@ -491,17 +554,103 @@ async function fetchHtmlWithSafeRedirects(
     if (
       !res.ok ||
       res.headers.get('cf-mitigated') === 'challenge' ||
-      (contentType && !/text\/(?:html|plain)|application\/xhtml/.test(contentType))
+      (contentType && allowContentType && !allowContentType.test(contentType))
     ) {
       await res.body?.cancel();
       return null;
     }
 
-    const html = await readResponseTextBounded(res, MAX_HTML_BYTES);
-    return { url: currentUrl, html };
+    const text = await readResponseTextBounded(res, maxBytes);
+    return { url: currentUrl, text };
   }
 
   return null;
+}
+
+async function fetchHtmlWithSafeRedirects(
+  initialUrl: URL,
+  fetchImpl: FetchLike | undefined,
+  crawlSignal: AbortSignal,
+): Promise<{ url: URL; html: string } | null> {
+  const fetched = await fetchTextWithSafeRedirects(initialUrl, fetchImpl, crawlSignal);
+  return fetched ? { url: fetched.url, html: fetched.text } : null;
+}
+
+/**
+ * Fetches up to four stylesheets referenced by the page through the same
+ * SSRF-safe path and rewrites their relative asset URLs against each CSS URL.
+ * Failures degrade gracefully: the corresponding `<link>` tag stays absolute.
+ */
+async function fetchInlinedStylesheets(
+  html: string,
+  pageUrl: URL,
+  fetchImpl: FetchLike | undefined,
+  signal: AbortSignal,
+): Promise<Array<string | undefined>> {
+  const hrefs = extractStylesheetHrefs(html, pageUrl);
+  if (hrefs.length === 0) return [];
+
+  const results = await Promise.allSettled(
+    hrefs.map(async (href) => {
+      try {
+        const stylesheetUrl = await validateSafePublicUrl(href, { skipDnsLookup: true });
+        const fetched = await fetchTextWithSafeRedirects(stylesheetUrl, fetchImpl, signal, {
+          accept: 'text/css,*/*;q=0.1',
+          maxBytes: MAX_MIRROR_CSS_BYTES,
+          timeoutMs: MIRROR_CSS_TIMEOUT_MS,
+          allowContentType: CSS_CONTENT_TYPE,
+        });
+        return fetched ? rewriteCssUrls(fetched.text, fetched.url.href) : undefined;
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+
+  return results.map((outcome) => (outcome.status === 'fulfilled' ? outcome.value : undefined));
+}
+
+export async function buildCrawlMirrorPage(
+  fetched: { url: URL; html: string },
+  fetchImpl?: FetchLike,
+  signal?: AbortSignal,
+): Promise<{ page: CrawlPreviewPage; evidence: CrawlEvidenceItem[] }> {
+  const snapshot = extractCrawlPreview(fetched.html, fetched.url);
+  const inlinedCssBlocks = await fetchInlinedStylesheets(
+    fetched.html,
+    fetched.url,
+    fetchImpl,
+    signal ?? AbortSignal.timeout(MIRROR_PAGE_TIMEOUT_MS),
+  );
+  const mirror = buildSanitizedDomMirror(fetched.html, fetched.url.href, inlinedCssBlocks);
+  return {
+    page: {
+      ...snapshot.page,
+      sanitizedHtml: mirror.sanitizedHtml,
+      renderMode: mirror.renderMode,
+    },
+    evidence: snapshot.evidence,
+  };
+}
+
+/**
+ * Fetches and mirrors any public URL on demand for the DOM crawler stage.
+ * URL and DNS checks plus the redirect hop validation keep this SSRF-safe.
+ */
+export async function runCrawlMirrorPage(
+  rawUrl: string,
+): Promise<{ page: CrawlPreviewPage; evidence: CrawlEvidenceItem[] }> {
+  const target = await validateSafePublicUrl(rawUrl, { skipDnsLookup: true });
+  const signal = AbortSignal.timeout(MIRROR_PAGE_TIMEOUT_MS);
+  const fetched = await fetchHtmlWithSafeRedirects(target, crawlMirrorFetchOverride, signal);
+  if (!fetched) {
+    throw new AppError(
+      'CRAWL_MIRROR_UNAVAILABLE',
+      'Не удалось получить страницу сайта для зеркала',
+      502,
+    );
+  }
+  return buildCrawlMirrorPage(fetched, crawlMirrorFetchOverride, signal);
 }
 
 interface WebsiteCrawlResult {
@@ -520,16 +669,21 @@ async function crawlWebsite(
   const onProgress = options?.onProgress;
   let previewSent = false;
 
-  function parsePage(fetched: { url: URL; html: string }): ParsedHtmlPage {
+  async function parsePage(fetched: { url: URL; html: string }): Promise<ParsedHtmlPage> {
     const parsed = parseHtmlPage(fetched.html, fetched.url);
     if (onProgress && !visited.has(fetched.url.href) && !signal.aborted) {
       visited.add(fetched.url.href);
-      const snapshot = extractCrawlPreview(fetched.html, fetched.url);
-      if (snapshot.page.status === 'ok') {
+      let mirror: Awaited<ReturnType<typeof buildCrawlMirrorPage>> | null = null;
+      try {
+        mirror = await buildCrawlMirrorPage(fetched, options?.fetchImpl, signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+      if (mirror && mirror.page.status === 'ok' && !signal.aborted) {
         if (!previewSent) onProgress({ type: 'status', phase: 'scanning' });
         previewSent = true;
-        onProgress({ type: 'page', page: snapshot.page });
-        for (const evidence of snapshot.evidence) onProgress({ type: 'evidence', evidence });
+        onProgress({ type: 'page', page: mirror.page });
+        for (const evidence of mirror.evidence) onProgress({ type: 'evidence', evidence });
       }
     }
     return parsed;
@@ -553,12 +707,12 @@ async function crawlWebsite(
     };
   }
 
-  const mainPage = parsePage(mainResponse);
+  const mainPage = await parsePage(mainResponse);
   const subResults = await Promise.allSettled(
     mainPage.internalLinks.slice(0, MAX_INTERNAL_LINKS).map(async (link) => {
       const subUrl = await validateSafePublicUrl(link, { skipDnsLookup: true });
       const fetched = await fetchHtmlWithSafeRedirects(subUrl, options?.fetchImpl, signal);
-      return fetched ? parsePage(fetched) : null;
+      return fetched ? await parsePage(fetched) : null;
     }),
   );
   options?.signal?.throwIfAborted();

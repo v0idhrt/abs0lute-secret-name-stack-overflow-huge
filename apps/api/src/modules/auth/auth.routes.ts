@@ -10,9 +10,12 @@ import {
   DemoAccountsResponseSchema,
   ExecutorPhoneVerifyResponseSchema,
   LoginRequestSchema,
+  LogoutAuthSessionRequestSchema,
+  LogoutAuthSessionResponseSchema,
   PhoneOtpChallengeSchema,
   PhoneOtpSessionSchema,
   PhoneOtpVerificationSchema,
+  RefreshAuthSessionRequestSchema,
   RegisterCustomerRequestSchema,
   RegisterExecutorRequestSchema,
   RequestPhoneOtpSchema,
@@ -38,6 +41,8 @@ import {
   loginExecutor,
   loginExpert,
   loginManager,
+  logoutSession,
+  refreshSession,
   registerCustomer,
   registerExecutor,
   requestPhoneOtp,
@@ -298,6 +303,84 @@ const meRoute = createRoute({
     },
     401: {
       description: 'Missing or invalid access token',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+const refreshSessionRoute = createRoute({
+  method: 'post',
+  path: '/refresh',
+  tags: ['Auth'],
+  summary: 'Rotate an opaque refresh token and issue a fresh access JWT',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: RefreshAuthSessionRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Rotated session with a new access and refresh token',
+      content: {
+        'application/json': {
+          schema: AuthSessionResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid request payload',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+    401: {
+      description: 'Refresh token is unknown, expired, revoked or already rotated',
+      content: {
+        'application/json': {
+          schema: ApiErrorSchema,
+        },
+      },
+    },
+  },
+});
+
+const logoutSessionRoute = createRoute({
+  method: 'post',
+  path: '/logout',
+  tags: ['Auth'],
+  summary: 'Revoke an opaque refresh token (idempotent)',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: LogoutAuthSessionRequestSchema,
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Logout acknowledged',
+      content: {
+        'application/json': {
+          schema: LogoutAuthSessionResponseSchema,
+        },
+      },
+    },
+    400: {
+      description: 'Invalid request payload',
       content: {
         'application/json': {
           schema: ApiErrorSchema,
@@ -729,6 +812,14 @@ export const authRoutes = new OpenAPIHono({
   .openapi(meRoute, async (c) => {
     const user = await getCurrentUserFromHeader(c.req.header('authorization'));
     return c.json(user, 200);
+  })
+  .openapi(refreshSessionRoute, async (c) => {
+    const session = await refreshSession(c.req.valid('json'));
+    return c.json(session, 200);
+  })
+  .openapi(logoutSessionRoute, async (c) => {
+    const result = await logoutSession(c.req.valid('json'));
+    return c.json(result, 200);
   })
   .openapi(switchRoleRoute, async (c) => {
     const session = await switchAccountRole(c.req.header('authorization'), c.req.valid('json'));

@@ -1,6 +1,7 @@
-import type { CrawlPreviewPage, CrawlStreamEvent } from '@app/shared';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { CrawlMirrorResponse, CrawlPreviewPage, CrawlStreamEvent } from '@app/shared';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { scanIframeDocument } from '../model/dom-scanner';
 import { WebCrawlerStage } from './WebCrawlerStage';
 
 const page: CrawlPreviewPage = {
@@ -14,8 +15,26 @@ const page: CrawlPreviewPage = {
     { id: 'nav', kind: 'nav', text: 'О компании', href: 'https://sever.example/about' },
     { id: 'hero', kind: 'hero', text: 'Логистический центр', label: 'H1' },
     { id: 'service', kind: 'service', text: 'Ответственное хранение', fieldKey: 'services' },
+    {
+      id: 'meta',
+      kind: 'paragraph',
+      text: 'ИНН 7810449201 · 1С:ERP · 1200 заявок',
+    },
     { id: 'plain', kind: 'paragraph', text: '<img src=x onerror=alert(1)>' },
   ],
+};
+
+const liveMirrorPage: CrawlPreviewPage = {
+  url: 'https://habr.example/ru/articles/42',
+  path: '/ru/articles/42',
+  title: 'Архитектура краулера',
+  protocol: 'https',
+  host: 'habr.example',
+  status: 'ok',
+  renderMode: 'live_dom',
+  blocks: [{ id: 'h1', kind: 'hero', text: 'Архитектура краулера' }],
+  sanitizedHtml:
+    '<!doctype html><html><head><title>Архитектура краулера</title></head><body><h1>Архитектура краулера</h1><p>Компания ИНН 7707083893 использует 1С:ERP и <a href="https://habr.example/ru/hubs/ts">TypeScript</a>.</p></body></html>',
 };
 
 const pageEvent: CrawlStreamEvent = { type: 'page', page };
@@ -49,18 +68,116 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('WebCrawlerStage', () => {
-  it('uses native text blocks for the real site with non-interactive link labels', () => {
+describe('WebCrawlerStage v2', () => {
+  it('renders dark encyclopedic fallback blocks safely with inline tokens when sanitizedHtml is absent', () => {
     motion(true);
     const { container } = render(<WebCrawlerStage events={[pageEvent]} />);
     expect(screen.getByRole('heading', { name: 'Логистический центр' })).toBeInTheDocument();
-    expect(screen.getByText('/services')).toBeInTheDocument();
-    expect(screen.getByText('О компании', { exact: false })).toHaveAttribute(
+    expect(screen.getByRole('textbox', { name: 'Адрес сайта' })).toHaveValue(
+      'sever.example/services',
+    );
+    expect(screen.getByText('О компании').closest('[title]')).toHaveAttribute(
       'title',
       'https://sever.example/about',
     );
     expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+    expect(container.querySelector('[data-token-kind="inn"]')).toHaveTextContent('7810449201');
+    expect(container.querySelector('[data-token-kind="tech"]')).toHaveTextContent('1С:ERP');
     expect(container.querySelector('img, iframe, a, script')).toBeNull();
+  });
+
+  it('renders real website sanitizedHtml in a sandboxed srcdoc iframe and supports dark-habitat toggle', () => {
+    motion(true);
+    const { container } = render(
+      <WebCrawlerStage events={[{ type: 'page', page: liveMirrorPage }]} />,
+    );
+    const iframe = screen.getByTitle('Снимок сайта') as HTMLIFrameElement;
+    expect(iframe).toBeInTheDocument();
+    expect(iframe.getAttribute('sandbox')).toBe('allow-same-origin');
+    expect(iframe.getAttribute('srcdoc')).toContain('Архитектура краулера');
+    expect(iframe.getAttribute('srcdoc')).toContain('data-crawler-host');
+
+    const toggle = screen.getByRole('button', { name: 'Тёмный' });
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Оригинал' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(container.querySelector('iframe')?.getAttribute('srcdoc')).toContain('invert(0.92)');
+  });
+
+  it('measures real word-level and link-level rects inside an iframe document via Range.getClientRects', () => {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(liveMirrorPage.sanitizedHtml ?? '', 'text/html');
+
+    const origCreateRange = doc.createRange.bind(doc);
+    vi.spyOn(doc, 'createRange').mockImplementation(() => {
+      const range = origCreateRange();
+      range.getClientRects = () => [new DOMRect(42, 96, 88, 16)] as unknown as DOMRectList;
+      return range;
+    });
+    for (const el of Array.from(doc.body.querySelectorAll('h1, p, a'))) {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(new DOMRect(24, 90, 320, 24));
+    }
+
+    const scanned = scanIframeDocument(
+      doc,
+      liveMirrorPage,
+      [
+        {
+          id: 'ev-1',
+          fieldKey: 'software',
+          label: 'Стек',
+          value: '1С:ERP',
+          blockId: 'h1',
+          pagePath: liveMirrorPage.path,
+          confidence: 0.9,
+        },
+      ],
+      false,
+    );
+
+    expect(scanned.byEvidenceId.get('ev-1')?.text).toBe('1С:ERP');
+    expect(scanned.byEvidenceId.get('ev-1')?.box).toEqual({ x: 42, y: 96, width: 88, height: 16 });
+    expect(
+      scanned.tokens.some((t) => t.kind === 'link' && t.href === 'https://habr.example/ru/hubs/ts'),
+    ).toBe(true);
+    expect(scanned.tokens.some((t) => t.kind === 'inn' && t.text === '7707083893')).toBe(true);
+    expect(scanned.baselines.length).toBeGreaterThan(0);
+  });
+
+  it('submits any user-entered real URL from the address bar and switches to the mirrored website', async () => {
+    motion(true);
+    const mirrorResult: CrawlMirrorResponse = {
+      page: liveMirrorPage,
+      evidence: [
+        {
+          id: 'ev-mirror-1',
+          fieldKey: 'software',
+          label: 'Стек',
+          value: '1С:ERP',
+          blockId: 'h1',
+          pagePath: liveMirrorPage.path,
+          confidence: 0.92,
+        },
+      ],
+    };
+    const onRequestUrl = vi.fn(async () => mirrorResult);
+
+    render(<WebCrawlerStage events={[pageEvent]} onRequestUrl={onRequestUrl} />);
+    const input = screen.getByRole('textbox', { name: 'Адрес сайта' });
+    fireEvent.change(input, { target: { value: 'habr.example/ru/articles/42' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(onRequestUrl).toHaveBeenCalledWith('https://habr.example/ru/articles/42');
+    });
+    await waitFor(() => {
+      expect(screen.getByTitle('Снимок сайта')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('textbox', { name: 'Адрес сайта' })).toHaveValue(
+      'habr.example/ru/articles/42',
+    );
   });
 
   it('renders the customer’s description, business context, and attachment without a site', () => {
@@ -101,7 +218,7 @@ describe('WebCrawlerStage', () => {
     expect(screen.queryByText('Масштаб')).toBeNull();
   });
 
-  it('plays arrived evidence in normal motion even when the server already finished', () => {
+  it('plays arrived evidence in normal motion with 2.3x loupe and stops cleanly after done', () => {
     motion(false);
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(520);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(260);
@@ -134,13 +251,23 @@ describe('WebCrawlerStage', () => {
       }
     };
 
-    const { rerender } = render(<WebCrawlerStage events={[pageEvent]} />);
+    const { rerender, container } = render(<WebCrawlerStage events={[pageEvent]} />);
     advance(3);
     expect(screen.getByRole('heading', { name: 'Ответственное хранение' })).toBeInTheDocument();
     expect(screen.queryByText('✓')).toBeNull();
+
     rerender(<WebCrawlerStage events={[pageEvent, factEvent, { type: 'done' }]} />);
     expect(screen.getByText('Извлекаю')).toBeInTheDocument();
-    advance(210);
+
+    let sawLoupe = false;
+    for (let step = 0; step < 210; step++) {
+      advance(1);
+      if (container.querySelector('[data-visible="true"]')) {
+        sawLoupe = true;
+      }
+    }
+
+    expect(sawLoupe).toBe(true);
     expect(screen.getByText('✓')).toBeInTheDocument();
     expect(screen.getByText('Готово')).toBeInTheDocument();
     expect(frames.size).toBe(0);

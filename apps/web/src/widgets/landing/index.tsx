@@ -1,7 +1,8 @@
 // @role заказчик, исполнитель
 
-import type { ReactNode } from 'react';
-import { useScreenPath } from '@/shared/routing/navigation';
+import { type ReactNode, useContext } from 'react';
+import { useDemo, useHasCustomerSessionTokens } from '@/entities/session';
+import { NavigationMode, useScreenPath } from '@/shared/routing/navigation';
 import { Image, Link } from '@/shared/routing/next-compat';
 import { ChevronDown } from '@/shared/ui/icons';
 import { landing } from './model/content';
@@ -21,6 +22,13 @@ function Highlights({ items }: { items: readonly (readonly [string, string, stri
 
 export function Landing({ role, children }: { role: keyof typeof landing; children: ReactNode }) {
   const path = useScreenPath();
+  const mode = useContext(NavigationMode);
+  const { state } = useDemo();
+  const hasCustomerSession = useHasCustomerSessionTokens();
+  const customerAuthenticated =
+    role === 'client' &&
+    Boolean(state.phone.client) &&
+    (mode !== 'product' || Boolean(state.showcaseProjects) || hasCustomerSession);
   const content = landing[role];
   return (
     <>
@@ -33,17 +41,27 @@ export function Landing({ role, children }: { role: keyof typeof landing; childr
           <a href="#steps">Как это работает</a>
           <a href="#faq">Вопросы</a>
         </nav>
-        <nav className="role-switch" aria-label="Роль на платформе">
-          <Link href={path('home-client')} aria-current={role === 'client' ? 'page' : undefined}>
-            Я заказчик
-          </Link>
-          <Link
-            href={path('home-provider')}
-            aria-current={role === 'provider' ? 'page' : undefined}
-          >
-            Я исполнитель
-          </Link>
-        </nav>
+        <div className="header-controls">
+          <nav className="role-switch" aria-label="Роль на платформе">
+            <Link href={path('home-client')} aria-current={role === 'client' ? 'page' : undefined}>
+              Я заказчик
+            </Link>
+            <Link
+              href={path('home-provider')}
+              aria-current={role === 'provider' ? 'page' : undefined}
+            >
+              Я исполнитель
+            </Link>
+          </nav>
+          {role === 'client' && (
+            <Link
+              className="header-entry"
+              href={path(customerAuthenticated ? 'client-dashboard' : 'client-login')}
+            >
+              {customerAuthenticated ? 'Кабинет' : 'Войти'}
+            </Link>
+          )}
+        </div>
       </header>
       <div className="product-inner landing" id="start">
         <section className="hero">

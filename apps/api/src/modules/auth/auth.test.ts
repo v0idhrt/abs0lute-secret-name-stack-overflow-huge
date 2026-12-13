@@ -940,3 +940,232 @@ it('allows repeated demo OTP login in production while blocking non-demo phones 
     config.NODE_ENV = originalEnv;
   }
 });
+
+describe('access JWT + rotating refresh tokens', () => {
+  const app = createApp();
+
+  beforeEach(() => {
+    resetAuthRepository();
+    resetOrganizationsRepository();
+    resetBusinessProfileRepository();
+    resetContractorRepository();
+  });
+
+  async function otpSession(phone: string, role: 'customer' | 'executor' = 'customer') {
+    const issued = await requestJson(app, '/api/v1/auth/otp/request', {
+      method: 'POST',
+      body: { phone, role },
+    });
+    expect(issued.status).toBe(200);
+    const challenge = PhoneOtpChallengeSchema.parse(await issued.json());
+    const verified = await requestJson(app, '/api/v1/auth/otp/verify', {
+      method: 'POST',
+      body: { phone, role, code: challenge.devCode ?? '1234' },
+    });
+    expect(verified.status).toBe(200);
+    return verified;
+  }
+
+  it('issues a refresh token for OTP login and OTP registration', async () => {
+    const loginVerification = PhoneOtpVerificationSchema.parse(
+      await (await otpSession('+79000000000')).json(),
+    );
+    if (loginVerification.status !== 'authenticated') throw new Error('Expected authenticated');
+    expect(loginVerification.refreshToken).toHaveLength(43);
+    expect(new Date(loginVerification.refreshExpiresAt).getTime()).toBeGreaterThan(Date.now());
+
+    const registrationPhone = '+79991230001';
+    const registrationVerification = PhoneOtpVerificationSchema.parse(
+      await (await otpSession(registrationPhone)).json(),
+    );
+    if (registrationVerification.status !== 'registration_required') {
+      throw new Error('Expected registration_required');
+    }
+    const completed = await requestJson(app, '/api/v1/auth/otp/complete-registration', {
+      method: 'POST',
+      body: {
+        role: 'customer',
+        verificationToken: registrationVerification.verificationToken,
+        fullName: 'Регина Ротация',
+      },
+    });
+    expect(completed.status).toBe(200);
+    const session = PhoneOtpSessionSchema.parse(await completed.json());
+    expect(session.refreshToken).toHaveLength(43);
+    expect(new Date(session.refreshExpiresAt).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it.each([
+    ['customer', DEMO_CUSTOMER.email, DEMO_CUSTOMER.password],
+    ['executor', DEMO_EXECUTOR.email, DEMO_EXECUTOR.password],
+    ['manager', 'manager@demo.platform.ru', 'ManagerDemo2026!'],
+    ['curator', 'curator@demo.platform.ru', 'CuratorDemo2026!'],
+    ['expert', DEMO_EXPERT_1.email, DEMO_EXPERT_1.password],
+  ] as const)('issues a refresh token on %s login', async (role, email, password) => {
+    const response = await login(app, role, email, password);
+    expect(response.status).toBe(200);
+    const session = AuthSessionResponseSchema.parse(await response.json());
+    expect(session.refreshToken).toHaveLength(43);
+    expect(new Date(session.refreshExpiresAt).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('rotates the refresh token and rejects reuse of an already rotated token', async () => {
+    const loginRes = await login(app, 'customer', DEMO_CUSTOMER.email, DEMO_CUSTOMER.password);
+    const session = AuthSessionResponseSchema.parse(await loginRes.json());
+
+    const refreshedRes = await requestJson(app, '/api/v1/auth/refresh', {
+      method: 'POST',
+      body: { refreshToken: session.refreshToken },
+    });
+    expect(refreshedRes.status).toBe(200);
+    const refreshed = AuthSessionResponseSchema.parse(await refreshedRes.json());
+    expect(refreshed.token).not.toHaveLength(0);
+    expect(refreshed.refreshToken).not.toBe(session.refreshToken);
+    expect(new Date(refreshed.refreshExpiresAt).getTime()).toBeGreaterThan(Date.now());
+    expect(refreshed.user).toEqual(session.user);
+
+    const meRes = await requestJson(app, '/api/v1/auth/me', { token: refreshed.token });
+    expect(meRes.status).toBe(200);
+    expect(AuthUserSchema.parse(await meRes.json()).id).toBe(session.user.id);
+
+    const replayRes = await requestJson(app, '/api/v1/auth/refresh', {
+      method: 'POST',
+      body: { refreshToken: session.refreshToken },
+    });
+    expect(replayRes.status).toBe(401);
+    expect(await replayRes.json()).toMatchObject({
+      error: { code: 'INVALID_REFRESH_TOKEN' },
+    });
+
+    // Reuse detection revoked the whole chain, including the freshly rotated token.
+    const afterReuseRes = await requestJson(app, '/api/v1/auth/refresh', {
+      method: 'POST',
+      body: { refreshToken: refreshed.refreshToken },
+    });
+    expect(afterReuseRes.status).toBe(401);
+    expect(await afterReuseRes.json()).toMatchObject({
+      error: { code: 'INVALID_REFRESH_TOKEN' },
+    });
+  });
+
+  it('preserves the switched activeRole across refresh for a dual-role account', async () => {
+    const registration = await requestJson(app, '/api/v1/auth/register/customer', {
+      method: 'POST',
+      body: {
+        email: 'refresh.dual@example.ru',
+        password: 'DualRefresh2026!',
+        fullName: 'Дарья Двойная',
+        companyName: 'ООО «Ротация»',
+      },
+    });
+    expect(registration.status).toBe(201);
+    const customerSession = AuthSessionResponseSchema.parse(await registration.json());
+
+    const activation = await requestJson(app, '/api/v1/auth/activate-role/executor', {
+      method: 'POST',
+      token: customerSession.token,
+      body: {
+        specialization: 'Интегратор',
+        experienceLevel: 'middle',
+        skills: ['TypeScript'],
+      },
+    });
+    expect(activation.status).toBe(201);
+    const executorSession = AuthSessionResponseSchema.parse(await activation.json());
+    expect(executorSession.user.role).toBe('executor');
+
+    const rotatedExecutor = AuthSessionResponseSchema.parse(
+      await (
+        await requestJson(app, '/api/v1/auth/refresh', {
+          method: 'POST',
+          body: { refreshToken: executorSession.refreshToken },
+        })
+      ).json(),
+    );
+    expect(rotatedExecutor.user.role).toBe('executor');
+    const meExecutor = await requestJson(app, '/api/v1/auth/me', {
+      token: rotatedExecutor.token,
+    });
+    expect(AuthUserSchema.parse(await meExecutor.json()).role).toBe('executor');
+
+    const switched = await requestJson(app, '/api/v1/auth/switch-role', {
+      method: 'POST',
+      token: rotatedExecutor.token,
+      body: { targetRole: 'customer' },
+    });
+    expect(switched.status).toBe(200);
+    const customerAgain = AuthSessionResponseSchema.parse(await switched.json());
+    expect(customerAgain.user.role).toBe('customer');
+
+    const rotatedCustomer = AuthSessionResponseSchema.parse(
+      await (
+        await requestJson(app, '/api/v1/auth/refresh', {
+          method: 'POST',
+          body: { refreshToken: customerAgain.refreshToken },
+        })
+      ).json(),
+    );
+    expect(rotatedCustomer.user.role).toBe('customer');
+    const meCustomer = await requestJson(app, '/api/v1/auth/me', {
+      token: rotatedCustomer.token,
+    });
+    expect(AuthUserSchema.parse(await meCustomer.json()).role).toBe('customer');
+  });
+
+  it('revokes the refresh token on logout so the next refresh fails with 401', async () => {
+    const loginRes = await login(app, 'customer', DEMO_CUSTOMER.email, DEMO_CUSTOMER.password);
+    const session = AuthSessionResponseSchema.parse(await loginRes.json());
+
+    const logoutRes = await requestJson(app, '/api/v1/auth/logout', {
+      method: 'POST',
+      body: { refreshToken: session.refreshToken },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(await logoutRes.json()).toEqual({ revoked: true });
+
+    const refreshRes = await requestJson(app, '/api/v1/auth/refresh', {
+      method: 'POST',
+      body: { refreshToken: session.refreshToken },
+    });
+    expect(refreshRes.status).toBe(401);
+    expect(await refreshRes.json()).toMatchObject({
+      error: { code: 'INVALID_REFRESH_TOKEN' },
+    });
+
+    // Logout stays idempotent for unknown or already revoked tokens.
+    const secondLogout = await requestJson(app, '/api/v1/auth/logout', {
+      method: 'POST',
+      body: { refreshToken: session.refreshToken },
+    });
+    expect(secondLogout.status).toBe(200);
+    expect(await secondLogout.json()).toEqual({ revoked: true });
+  });
+
+  it('rejects expired refresh tokens with 401 INVALID_REFRESH_TOKEN', async () => {
+    const loginRes = await login(app, 'customer', DEMO_CUSTOMER.email, DEMO_CUSTOMER.password);
+    const session = AuthSessionResponseSchema.parse(await loginRes.json());
+
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 31 * 24 * 60 * 60 * 1000;
+      const refreshRes = await requestJson(app, '/api/v1/auth/refresh', {
+        method: 'POST',
+        body: { refreshToken: session.refreshToken },
+      });
+      expect(refreshRes.status).toBe(401);
+      expect(await refreshRes.json()).toMatchObject({
+        error: { code: 'INVALID_REFRESH_TOKEN' },
+      });
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('publishes refresh and logout endpoints in the OpenAPI document', async () => {
+    const res = await requestJson(app, '/api/openapi.json');
+    expect(res.status).toBe(200);
+    const spec = (await res.json()) as { paths: Record<string, unknown> };
+    expect(spec.paths['/api/v1/auth/refresh']).toBeDefined();
+    expect(spec.paths['/api/v1/auth/logout']).toBeDefined();
+  });
+});

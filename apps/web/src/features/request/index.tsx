@@ -9,7 +9,9 @@ import { z } from 'zod';
 import {
   customerApi,
   customerRequestType,
+  hasCustomerSessionTokens,
   customerRequestSegments as segments,
+  startCustomerProjectDraft,
   useDemo,
 } from '@/entities/session';
 import { NavigationMode, useNavigate } from '@/shared/routing/navigation';
@@ -40,7 +42,7 @@ const requestSchema = z
 export function useRequest() {
   const navigate = useNavigate();
   const mode = useContext(NavigationMode);
-  const { update } = useDemo();
+  const { state, update } = useDemo();
   const form = useForm<z.infer<typeof requestSchema>>({
     resolver: zodResolver(requestSchema),
     defaultValues: { segment: '', problem: '', attachment: '', fileName: '' },
@@ -100,15 +102,27 @@ export function useRequest() {
           message: 'Файл недоступен. Замените или удалите его.',
           missing: true,
         });
-      update((state) => {
-        state.pendingRequest = {
-          ...values,
-          draftId: crypto.randomUUID(),
-          requestType: customerRequestType(values.segment),
-        };
-        delete state.customerVerificationToken;
-        delete state.challenges?.client;
-        delete state.confirmed.client;
+      const nextRequest = {
+        ...values,
+        draftId: crypto.randomUUID(),
+        requestType: customerRequestType(values.segment),
+      };
+      const authenticated =
+        mode === 'product' && Boolean(state.phone.client && hasCustomerSessionTokens());
+      if (authenticated) {
+        update((draftState) => {
+          startCustomerProjectDraft(draftState, nextRequest);
+        });
+        draft.clear();
+        navigate('client-company');
+        setRedirecting(true);
+        return;
+      }
+      update((draftState) => {
+        draftState.pendingRequest = nextRequest;
+        delete draftState.customerVerificationToken;
+        delete draftState.challenges?.client;
+        delete draftState.confirmed.client;
       });
       navigate('client-login');
       setRedirecting(true);

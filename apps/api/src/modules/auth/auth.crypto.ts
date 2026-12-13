@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { config } from '@api/core/config';
 import { type UserRole, UserRoleSchema } from '@app/shared';
 import { sign, verify } from 'hono/jwt';
@@ -7,6 +7,22 @@ const SCRYPT_PREFIX = 'scrypt';
 const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_SALT_BYTES = 16;
 const JWT_ALGORITHM = 'HS256';
+const REFRESH_TOKEN_BYTES = 32;
+
+export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Opaque refresh tokens are random 256-bit values encoded as base64url, so they
+ * can be sent through JSON without extra escaping. Only their SHA-256 hash is
+ * ever persisted.
+ */
+export function generateRefreshToken(): string {
+  return randomBytes(REFRESH_TOKEN_BYTES).toString('base64url');
+}
+
+export function hashRefreshToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken).digest('hex');
+}
 
 export interface IssuedAccessToken {
   token: string;

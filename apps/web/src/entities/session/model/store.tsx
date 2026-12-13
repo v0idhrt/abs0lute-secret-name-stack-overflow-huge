@@ -10,13 +10,21 @@ import {
 } from 'react';
 import { providerDemoAccounts } from '@/entities/account';
 import type { Order } from '@/entities/order';
-import { getContractorToken, setContractorToken } from '@/shared/auth/contractor-token';
+import {
+  clearContractorTokens,
+  getContractorSessionEpoch,
+  hasContractorSessionTokens,
+  useHasContractorSessionTokens,
+} from '@/shared/auth/contractor-token';
 import { NavigationMode } from '@/shared/routing/navigation';
+import { ContractorApiError } from '../api/contractor-api';
 import {
   CustomerApiError,
+  clearCustomerTokens,
   customerApi,
-  getCustomerToken,
-  setCustomerToken,
+  getCustomerSessionEpoch,
+  hasCustomerSessionTokens,
+  useHasCustomerSessionTokens,
 } from '../api/customer-api';
 import type { ContractorProjectState } from './contractor-session';
 import {
@@ -342,29 +350,31 @@ export function DemoProvider({
 }) {
   const [store] = useState(() => createDemoStore(storageKey));
   const mode = useContext(NavigationMode);
-  const [token] = useState(() => (mode === 'product' ? getCustomerToken() : null));
-  const [customerHydrating, setCustomerHydrating] = useState(!!token);
-  const [contractorToken] = useState(() => (mode === 'product' ? getContractorToken() : null));
-  const [contractorHydrating, setContractorHydrating] = useState(!!contractorToken);
+  const [customerHydrating, setCustomerHydrating] = useState(
+    () => mode === 'product' && hasCustomerSessionTokens(),
+  );
+  const [contractorHydrating, setContractorHydrating] = useState(
+    () => mode === 'product' && hasContractorSessionTokens(),
+  );
   const hydration = useRef(false);
   const contractorHydration = useRef(false);
   const { mutate: hydrate } = useMutation({
-    mutationFn: async (storedToken: string) => {
+    mutationFn: async (startedEpoch: number) => {
       const preferred = store.getSnapshot().customer.sessionId;
       const data = await loadCustomerSession(
-        storedToken,
+        undefined,
         typeof preferred === 'string' ? preferred : undefined,
       );
-      if (getCustomerToken() === storedToken)
+      if (getCustomerSessionEpoch() === startedEpoch && hasCustomerSessionTokens())
         store.update((state) => hydrateCustomerState(state, data));
     },
-    onError: (error, storedToken) => {
+    onError: (error, startedEpoch) => {
       if (
         error instanceof CustomerApiError &&
         error.status === 401 &&
-        getCustomerToken() === storedToken
+        getCustomerSessionEpoch() === startedEpoch
       ) {
-        setCustomerToken(null);
+        clearCustomerTokens();
         store.update((state) => {
           delete state.phone.client;
           state.customer = {};
@@ -376,35 +386,44 @@ export function DemoProvider({
   });
   const contractorQuery = useQueryClient();
   const { mutateAsync: hydrateContractor } = useMutation({
-    mutationFn: loadContractorWorkspace,
-    onSuccess: (data) => {
-      store.update((state) => hydrateContractorState(state, data));
+    mutationFn: async (startedEpoch: number) => {
+      const data = await loadContractorWorkspace();
+      return { data, startedEpoch };
     },
-    onError: (error: unknown) => {
-      if (error instanceof Error && 'status' in error && error.status === 401) {
-        setContractorToken(null);
+    onSuccess: ({ data, startedEpoch }) => {
+      if (getContractorSessionEpoch() === startedEpoch && hasContractorSessionTokens()) {
+        store.update((state) => hydrateContractorState(state, data));
+      }
+    },
+    onError: (error: unknown, startedEpoch) => {
+      if (
+        error instanceof ContractorApiError &&
+        error.status === 401 &&
+        getContractorSessionEpoch() === startedEpoch
+      ) {
+        clearContractorTokens();
         store.update(clearContractorState);
       }
     },
     onSettled: () => setContractorHydrating(false),
   });
   useEffect(() => {
-    if (!token || hydration.current) return;
+    if (mode !== 'product' || !hasCustomerSessionTokens() || hydration.current) return;
     hydration.current = true;
-    hydrate(token);
-  }, [hydrate, token]);
+    hydrate(getCustomerSessionEpoch());
+  }, [hydrate, mode]);
   useEffect(() => {
-    if (!contractorToken || contractorHydration.current) return;
+    if (mode !== 'product' || !hasContractorSessionTokens() || contractorHydration.current) return;
     contractorHydration.current = true;
-    void hydrateContractor();
-  }, [contractorToken, hydrateContractor]);
+    void hydrateContractor(getContractorSessionEpoch());
+  }, [hydrateContractor, mode]);
   async function refreshContractor() {
-    if (!getContractorToken()) return false;
+    if (!hasContractorSessionTokens()) return false;
     setContractorHydrating(true);
     try {
-      const data = await hydrateContractor();
+      const result = await hydrateContractor(getContractorSessionEpoch());
       await contractorQuery.invalidateQueries({ queryKey: ['contractor-flow'] });
-      return !!data;
+      return !!result.data;
     } catch {
       return false;
     }
@@ -437,11 +456,9 @@ export function useDemo() {
 export function useCustomerConnection() {
   const mode = useContext(NavigationMode);
   const { state, customerHydrating } = useDemo();
+  const hasTokens = useHasCustomerSessionTokens();
   const userId = state.customer.userId;
-  return mode === 'product' &&
-    !customerHydrating &&
-    typeof userId === 'string' &&
-    getCustomerToken()
+  return mode === 'product' && !customerHydrating && typeof userId === 'string' && hasTokens
     ? userId
     : '';
 }
@@ -500,16 +517,16 @@ export function useCustomerProjectSwitcher() {
   const query = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
-      const token = getCustomerToken();
-      if (!user || !token) return false;
+      const startedEpoch = getCustomerSessionEpoch();
+      if (!user || !hasCustomerSessionTokens()) return false;
       const [session, workspace] = await Promise.all([
-        customerApi.getSession(id, token),
-        customerApi.businessProfile(token),
+        customerApi.getSession(id),
+        customerApi.businessProfile(),
       ]);
       const version = session.tzDocument?.version;
       const approved = !!version && version === session.tzDocument?.approvedVersion;
       const project = await loadCustomerProject(id, approved);
-      if (getCustomerToken() !== token) return false;
+      if (getCustomerSessionEpoch() !== startedEpoch || !hasCustomerSessionTokens()) return false;
       query.setQueryData(
         ['customer-flow', user, 'project', id, String(version ?? ''), approved],
         project,
@@ -568,11 +585,9 @@ export function useReadCustomerNotifications() {
 export function useContractorConnection() {
   const mode = useContext(NavigationMode);
   const { state, contractorHydrating } = useDemo();
+  const hasTokens = useHasContractorSessionTokens();
   const id = state.contractor?.contractorId;
-  return mode === 'product' &&
-    !contractorHydrating &&
-    typeof id === 'string' &&
-    getContractorToken()
+  return mode === 'product' && !contractorHydrating && typeof id === 'string' && hasTokens
     ? id
     : '';
 }

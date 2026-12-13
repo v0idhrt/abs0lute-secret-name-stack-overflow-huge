@@ -26,7 +26,10 @@ import {
   type ExecutorUser,
   type ExpertUser,
   type LoginRequest,
+  type LogoutAuthSessionRequest,
+  type LogoutAuthSessionResponse,
   normalizeCounterpartyInn,
+  type RefreshAuthSessionRequest,
   type RegisterCustomerRequest,
   type RegisterExecutorRequest,
   type RequestPhoneOtp,
@@ -42,7 +45,15 @@ import {
   type VerifyExecutorPhoneCodeRequest,
   type VerifyPhoneOtp,
 } from '@app/shared';
-import { hashPassword, issueAccessToken, verifyAccessToken, verifyPassword } from './auth.crypto';
+import {
+  generateRefreshToken,
+  hashPassword,
+  hashRefreshToken,
+  issueAccessToken,
+  REFRESH_TOKEN_TTL_MS,
+  verifyAccessToken,
+  verifyPassword,
+} from './auth.crypto';
 import { getAuthRepository, type StoredAuthUser } from './auth.repository';
 import { getDemoAccountsPreview, isDemoPhoneForRole, normalizeEmail } from './auth.seed';
 import { consumePhoneCode, issuePhoneCode, PHONE_CODE_TTL_SECONDS } from './phone-codes';
@@ -145,6 +156,27 @@ async function toAuthUser(user: StoredAuthUser, activeRoleOverride?: UserRole): 
   return { ...base, role: 'curator' };
 }
 
+interface IssuedRefreshToken {
+  refreshToken: string;
+  refreshExpiresAt: string;
+}
+
+async function issueRefreshToken(
+  userId: string,
+  activeRole: UserRole,
+): Promise<IssuedRefreshToken> {
+  const refreshToken = generateRefreshToken();
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+  await getAuthRepository().createRefreshToken({
+    id: randomUUID(),
+    userId,
+    tokenHash: hashRefreshToken(refreshToken),
+    activeRole,
+    expiresAt,
+  });
+  return { refreshToken, refreshExpiresAt: expiresAt.toISOString() };
+}
+
 async function createSession(
   user: StoredAuthUser,
   activeRoleOverride?: UserRole,
@@ -155,11 +187,92 @@ async function createSession(
     role: effectiveRole,
     email: user.email,
   });
+  const refresh = await issueRefreshToken(user.id, effectiveRole);
   return {
     token,
     expiresAt,
+    ...refresh,
     user: await toAuthUser(user, effectiveRole),
   };
+}
+
+function invalidRefreshToken(): AppError {
+  return new AppError('INVALID_REFRESH_TOKEN', 'Сессия истекла, войдите повторно', 401);
+}
+
+export async function refreshSession(
+  input: RefreshAuthSessionRequest,
+): Promise<AuthSessionResponse> {
+  const repository = getAuthRepository();
+  const stored = await repository.findRefreshTokenByHash(hashRefreshToken(input.refreshToken));
+
+  if (!stored) {
+    recordDomainEvent('auth', 'refresh_session', 'invalid');
+    throw invalidRefreshToken();
+  }
+
+  // Reuse of an already rotated / revoked token is a strong signal of theft:
+  // invalidate every refresh token of the user and force a fresh login.
+  if (stored.revokedAt !== null) {
+    await repository.revokeAllUserRefreshTokens(stored.userId);
+    recordDomainEvent('auth', 'refresh_session', 'reuse_detected');
+    throw invalidRefreshToken();
+  }
+
+  if (stored.expiresAt.getTime() <= Date.now()) {
+    await repository.revokeRefreshTokenByHash(stored.tokenHash);
+    recordDomainEvent('auth', 'refresh_session', 'expired');
+    throw invalidRefreshToken();
+  }
+
+  const user = await repository.findById(stored.userId);
+  if (!user) {
+    await repository.revokeRefreshTokenByHash(stored.tokenHash);
+    recordDomainEvent('auth', 'refresh_session', 'user_missing');
+    throw invalidRefreshToken();
+  }
+
+  const effectiveRole = resolveEffectiveRole(user, stored.activeRole);
+  const authUser = await toAuthUser(user, effectiveRole);
+
+  const nextRefreshToken = generateRefreshToken();
+  const nextExpiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
+  await repository.rotateRefreshToken({
+    currentTokenId: stored.id,
+    next: {
+      id: randomUUID(),
+      userId: user.id,
+      tokenHash: hashRefreshToken(nextRefreshToken),
+      activeRole: effectiveRole,
+      expiresAt: nextExpiresAt,
+    },
+  });
+
+  const { token, expiresAt } = await issueAccessToken({
+    id: user.id,
+    role: effectiveRole,
+    email: user.email,
+  });
+
+  recordDomainEvent('auth', 'refresh_session', 'success');
+  return {
+    token,
+    expiresAt,
+    refreshToken: nextRefreshToken,
+    refreshExpiresAt: nextExpiresAt.toISOString(),
+    user: authUser,
+  };
+}
+
+export async function logoutSession(
+  input: LogoutAuthSessionRequest,
+): Promise<LogoutAuthSessionResponse> {
+  const rawToken = input.refreshToken?.trim();
+  if (rawToken) {
+    await getAuthRepository().revokeRefreshTokenByHash(hashRefreshToken(rawToken));
+  }
+  recordDomainEvent('auth', 'logout', 'success');
+  return { revoked: true };
 }
 
 async function loginAs(expectedRole: UserRole, input: LoginRequest): Promise<AuthSessionResponse> {

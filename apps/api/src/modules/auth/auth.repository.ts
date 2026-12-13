@@ -8,9 +8,9 @@ import {
   type ExecutorProfile,
   type UserRole,
 } from '@app/shared';
-import { eq, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { hashPassword } from './auth.crypto';
-import { users } from './auth.schema';
+import { authRefreshTokens, users } from './auth.schema';
 import { demoUserSeeds, normalizeEmail } from './auth.seed';
 import { resetPhoneVerificationCodesForTests } from './phone-codes';
 import { resetPhoneOtp } from './phone-otp';
@@ -53,6 +53,30 @@ export interface CustomerAccountPatch {
   preferences: Partial<CustomerPreferences>;
 }
 
+export interface StoredRefreshToken {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  activeRole: UserRole;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  replacedByTokenId: string | null;
+  createdAt: Date;
+}
+
+export interface CreateRefreshTokenInput {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  activeRole: UserRole;
+  expiresAt: Date;
+}
+
+export interface RotateRefreshTokenInput {
+  currentTokenId: string;
+  next: CreateRefreshTokenInput;
+}
+
 export interface AuthRepository {
   findByPhone(phone: string): Promise<StoredAuthUser | null>;
   findByEmail(email: string): Promise<StoredAuthUser | null>;
@@ -66,6 +90,11 @@ export interface AuthRepository {
     patch: UpdateAuthRolesAndProfilesPatch,
   ): Promise<StoredAuthUser>;
   create(input: CreateAuthUserInput): Promise<StoredAuthUser>;
+  createRefreshToken(input: CreateRefreshTokenInput): Promise<StoredRefreshToken>;
+  findRefreshTokenByHash(tokenHash: string): Promise<StoredRefreshToken | null>;
+  rotateRefreshToken(input: RotateRefreshTokenInput): Promise<StoredRefreshToken>;
+  revokeRefreshTokenByHash(tokenHash: string): Promise<boolean>;
+  revokeAllUserRefreshTokens(userId: string): Promise<void>;
 }
 
 export class DrizzleAuthRepository implements AuthRepository {
@@ -190,6 +219,85 @@ export class DrizzleAuthRepository implements AuthRepository {
 
     return row;
   }
+
+  async createRefreshToken(input: CreateRefreshTokenInput): Promise<StoredRefreshToken> {
+    const [row] = await getDb()
+      .insert(authRefreshTokens)
+      .values({
+        id: input.id,
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        activeRole: input.activeRole,
+        expiresAt: input.expiresAt,
+      })
+      .returning();
+
+    if (!row) {
+      throw new Error('Failed to create refresh token');
+    }
+
+    return row;
+  }
+
+  async findRefreshTokenByHash(tokenHash: string): Promise<StoredRefreshToken | null> {
+    const [row] = await getDb()
+      .select()
+      .from(authRefreshTokens)
+      .where(eq(authRefreshTokens.tokenHash, tokenHash))
+      .limit(1);
+
+    return row ?? null;
+  }
+
+  async rotateRefreshToken(input: RotateRefreshTokenInput): Promise<StoredRefreshToken> {
+    return getDb().transaction(async (tx) => {
+      const [revoked] = await tx
+        .update(authRefreshTokens)
+        .set({ revokedAt: new Date(), replacedByTokenId: input.next.id })
+        .where(
+          and(eq(authRefreshTokens.id, input.currentTokenId), isNull(authRefreshTokens.revokedAt)),
+        )
+        .returning({ id: authRefreshTokens.id });
+
+      if (!revoked) {
+        throw new Error('Refresh token was already rotated or revoked');
+      }
+
+      const [row] = await tx
+        .insert(authRefreshTokens)
+        .values({
+          id: input.next.id,
+          userId: input.next.userId,
+          tokenHash: input.next.tokenHash,
+          activeRole: input.next.activeRole,
+          expiresAt: input.next.expiresAt,
+        })
+        .returning();
+
+      if (!row) {
+        throw new Error('Failed to rotate refresh token');
+      }
+
+      return row;
+    });
+  }
+
+  async revokeRefreshTokenByHash(tokenHash: string): Promise<boolean> {
+    const rows = await getDb()
+      .update(authRefreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(authRefreshTokens.tokenHash, tokenHash), isNull(authRefreshTokens.revokedAt)))
+      .returning({ id: authRefreshTokens.id });
+
+    return rows.length > 0;
+  }
+
+  async revokeAllUserRefreshTokens(userId: string): Promise<void> {
+    await getDb()
+      .update(authRefreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(authRefreshTokens.userId, userId), isNull(authRefreshTokens.revokedAt)));
+  }
 }
 
 let demoUsersTemplate: StoredAuthUser[] | null = null;
@@ -216,6 +324,7 @@ function getDemoUsersTemplate(): StoredAuthUser[] {
 
 export class InMemoryAuthRepository implements AuthRepository {
   private readonly store = new Map<string, StoredAuthUser>();
+  private readonly refreshTokens = new Map<string, StoredRefreshToken>();
 
   constructor() {
     this.reset();
@@ -223,6 +332,7 @@ export class InMemoryAuthRepository implements AuthRepository {
 
   reset(): void {
     this.store.clear();
+    this.refreshTokens.clear();
     for (const user of getDemoUsersTemplate()) {
       this.store.set(user.id, { ...user });
     }
@@ -342,6 +452,78 @@ export class InMemoryAuthRepository implements AuthRepository {
 
     this.store.set(user.id, user);
     return user;
+  }
+
+  async createRefreshToken(input: CreateRefreshTokenInput): Promise<StoredRefreshToken> {
+    const record: StoredRefreshToken = {
+      id: input.id,
+      userId: input.userId,
+      tokenHash: input.tokenHash,
+      activeRole: input.activeRole,
+      expiresAt: input.expiresAt,
+      revokedAt: null,
+      replacedByTokenId: null,
+      createdAt: new Date(),
+    };
+    this.refreshTokens.set(record.id, record);
+    return structuredClone(record);
+  }
+
+  async findRefreshTokenByHash(tokenHash: string): Promise<StoredRefreshToken | null> {
+    for (const record of this.refreshTokens.values()) {
+      if (record.tokenHash === tokenHash) {
+        return structuredClone(record);
+      }
+    }
+    return null;
+  }
+
+  async rotateRefreshToken(input: RotateRefreshTokenInput): Promise<StoredRefreshToken> {
+    const current = this.refreshTokens.get(input.currentTokenId);
+    if (!current || current.revokedAt !== null) {
+      throw new Error('Refresh token was already rotated or revoked');
+    }
+
+    const next: StoredRefreshToken = {
+      id: input.next.id,
+      userId: input.next.userId,
+      tokenHash: input.next.tokenHash,
+      activeRole: input.next.activeRole,
+      expiresAt: input.next.expiresAt,
+      revokedAt: null,
+      replacedByTokenId: null,
+      createdAt: new Date(),
+    };
+
+    this.refreshTokens.set(current.id, {
+      ...current,
+      revokedAt: new Date(),
+      replacedByTokenId: next.id,
+    });
+    this.refreshTokens.set(next.id, next);
+
+    return structuredClone(next);
+  }
+
+  async revokeRefreshTokenByHash(tokenHash: string): Promise<boolean> {
+    for (const [id, record] of this.refreshTokens) {
+      if (record.tokenHash === tokenHash) {
+        if (record.revokedAt !== null) {
+          return false;
+        }
+        this.refreshTokens.set(id, { ...record, revokedAt: new Date() });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async revokeAllUserRefreshTokens(userId: string): Promise<void> {
+    for (const [id, record] of this.refreshTokens) {
+      if (record.userId === userId && record.revokedAt === null) {
+        this.refreshTokens.set(id, { ...record, revokedAt: new Date() });
+      }
+    }
   }
 }
 

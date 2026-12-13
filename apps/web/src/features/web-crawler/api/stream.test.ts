@@ -1,6 +1,7 @@
-import type { BusinessWorkspaceResponse, CrawlStreamEvent } from '@app/shared';
+import type { BusinessWorkspaceResponse, CrawlMirrorResponse, CrawlStreamEvent } from '@app/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { streamBusinessEnrich } from './stream';
+import { CUSTOMER_REFRESH_TOKEN_KEY, CUSTOMER_TOKEN_KEY } from '@/shared/auth/session-tokens';
+import { fetchCrawlMirror, streamBusinessEnrich } from './stream';
 
 const workspace: BusinessWorkspaceResponse = {
   profile: null,
@@ -25,7 +26,10 @@ function responseFromChunks(chunks: Uint8Array[]) {
   );
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+});
 
 describe('streamBusinessEnrich', () => {
   it('reads framed events across UTF-8, line, and event splits and ignores malformed data', async () => {
@@ -114,5 +118,124 @@ describe('streamBusinessEnrich', () => {
     await expect(
       streamBusinessEnrich({ token: 'sample-token', input: {}, onEvent: vi.fn() }),
     ).rejects.toMatchObject({ code: 'CRAWL_STREAM_INTERRUPTED' });
+  });
+});
+
+describe('fetchCrawlMirror', () => {
+  it('posts to /me/crawl-mirror with Bearer token and validates the mirrored DOM response', async () => {
+    const mirrorResponse: CrawlMirrorResponse = {
+      page: {
+        url: 'https://example.org/wiki/Spider',
+        path: '/wiki/Spider',
+        title: 'Spider — Example',
+        host: 'example.org',
+        protocol: 'https',
+        status: 'ok',
+        blocks: [{ id: 'h1', kind: 'hero', text: 'Spider' }],
+        sanitizedHtml: '<!doctype html><html><body><h1>Spider</h1><p>Arachnids</p></body></html>',
+        renderMode: 'live_dom',
+      },
+      evidence: [],
+    };
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(mirrorResponse), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      fetchCrawlMirror({ token: 'jwt-token', url: 'https://example.org/wiki/Spider' }),
+    ).resolves.toEqual(mirrorResponse);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/me/crawl-mirror'),
+      expect.objectContaining({
+        method: 'POST',
+        body: '{"url":"https://example.org/wiki/Spider"}',
+      }),
+    );
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer jwt-token');
+  });
+
+  it('surfaces structured API errors from /me/crawl-mirror', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: { code: 'UNSAFE_URL', message: 'Недопустимый адрес сайта' },
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          ),
+      ),
+    );
+
+    await expect(
+      fetchCrawlMirror({ token: 'jwt-token', url: 'http://127.0.0.1' }),
+    ).rejects.toMatchObject({
+      code: 'UNSAFE_URL',
+      message: 'Недопустимый адрес сайта',
+    });
+  });
+
+  it('refreshes customer JWT silently on 401 and retries crawl mirror', async () => {
+    window.localStorage.setItem(CUSTOMER_TOKEN_KEY, 'expired-jwt');
+    window.localStorage.setItem(CUSTOMER_REFRESH_TOKEN_KEY, 'rt_valid_refresh_token_0000001');
+
+    const mirrorResponse: CrawlMirrorResponse = {
+      page: {
+        url: 'https://example.org',
+        path: '/',
+        title: 'Example',
+        host: 'example.org',
+        protocol: 'https',
+        status: 'ok',
+        blocks: [],
+        renderMode: 'live_dom',
+      },
+      evidence: [],
+    };
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/auth/refresh')) {
+        return new Response(
+          JSON.stringify({
+            token: 'refreshed-jwt',
+            expiresAt: '2026-12-14T00:00:00.000Z',
+            refreshToken: 'rt_rotated_refresh_token_0000002',
+            refreshExpiresAt: '2027-01-13T00:00:00.000Z',
+            user: {},
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth !== 'Bearer refreshed-jwt') {
+        return new Response(
+          JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Expired' } }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify(mirrorResponse), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      fetchCrawlMirror({ token: 'expired-jwt', url: 'https://example.org' }),
+    ).resolves.toEqual(mirrorResponse);
+
+    expect(window.localStorage.getItem(CUSTOMER_TOKEN_KEY)).toBe('refreshed-jwt');
+    expect(window.localStorage.getItem(CUSTOMER_REFRESH_TOKEN_KEY)).toBe(
+      'rt_rotated_refresh_token_0000002',
+    );
   });
 });

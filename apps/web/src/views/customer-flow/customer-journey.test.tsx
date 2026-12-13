@@ -16,9 +16,8 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { createQueryClient } from '@/core/query-client';
-import { CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
-
-const CUSTOMER_TOKEN_KEY = 'podelu:auth:customer:token';
+import { CONTRACTOR_REFRESH_TOKEN_KEY, CONTRACTOR_TOKEN_KEY } from '@/shared/auth/contractor-token';
+import { CUSTOMER_REFRESH_TOKEN_KEY, CUSTOMER_TOKEN_KEY } from '@/shared/auth/session-tokens';
 
 interface RecordedApiCall {
   method: string;
@@ -869,5 +868,208 @@ describe('PoDelu customer & dual-role E2E journey against real API', () => {
     });
     expect(window.localStorage.getItem(CUSTOMER_TOKEN_KEY)).toBe(customerToken);
     expect(window.localStorage.getItem(CONTRACTOR_TOKEN_KEY)).toBe(contractorToken);
+  });
+
+  it('silently refreshes expired customer JWT via single-flight refresh on reload and mutation', async () => {
+    // 1. Log in as demo customer via OTP
+    renderApp('/customer/login');
+    fireEvent.click(screen.getByRole('link', { name: /Войти в демо/ }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/customer/dashboard');
+    });
+
+    const initialAccess = window.localStorage.getItem(CUSTOMER_TOKEN_KEY);
+    const initialRefresh = window.localStorage.getItem(CUSTOMER_REFRESH_TOKEN_KEY);
+    expect(initialAccess).toBeTruthy();
+    expect(initialRefresh).toBeTruthy();
+
+    // 2. Corrupt access JWT while keeping valid refresh token, then reload onto /customer/profile
+    cleanup();
+    window.localStorage.setItem(CUSTOMER_TOKEN_KEY, 'expired.jwt.token');
+    const callsBeforeReload = bridge.calls.length;
+
+    renderApp('/customer/profile');
+
+    await waitFor(() => {
+      const editBtn = screen.getByRole('button', { name: 'Изменить личные данные' });
+      expect(editBtn).not.toBeDisabled();
+    });
+
+    const reloadCalls = bridge.calls.slice(callsBeforeReload);
+    const refreshCalls = reloadCalls.filter(
+      (call) => call.method === 'POST' && call.path === '/api/v1/auth/refresh',
+    );
+    expect(refreshCalls).toHaveLength(1);
+    expect(refreshCalls[0]?.status).toBe(200);
+
+    const rotatedAccess = window.localStorage.getItem(CUSTOMER_TOKEN_KEY);
+    const rotatedRefresh = window.localStorage.getItem(CUSTOMER_REFRESH_TOKEN_KEY);
+    expect(rotatedAccess).toBeTruthy();
+    expect(rotatedAccess).not.toBe('expired.jwt.token');
+    expect(rotatedRefresh).toBeTruthy();
+    expect(rotatedRefresh).not.toBe(initialRefresh);
+
+    // 3. Expire access JWT again in-place and submit a profile update mutation
+    window.localStorage.setItem(CUSTOMER_TOKEN_KEY, 'expired.jwt.token.2');
+    const callsBeforePatch = bridge.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить личные данные' }));
+    fireEvent.change(screen.getByLabelText('Должность'), {
+      target: { value: 'Операционный директор' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить данные' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Изменения сохранены')).toBeInTheDocument();
+    });
+
+    const patchCalls = bridge.calls.slice(callsBeforePatch);
+    expect(
+      patchCalls.filter(
+        (call) =>
+          call.method === 'POST' && call.path === '/api/v1/auth/refresh' && call.status === 200,
+      ),
+    ).toHaveLength(1);
+    expect(
+      patchCalls.some(
+        (call) => call.method === 'PATCH' && call.path === '/api/v1/auth/me' && call.status === 200,
+      ),
+    ).toBe(true);
+    expect(window.localStorage.getItem(CUSTOMER_TOKEN_KEY)).not.toBe('expired.jwt.token.2');
+    expect(window.localStorage.getItem(CUSTOMER_REFRESH_TOKEN_KEY)).not.toBe(rotatedRefresh);
+  });
+
+  it('preserves customer session on /customer landing, skips /customer/login for new requests, and redirects from /customer/login', async () => {
+    // 1. Log in as demo customer
+    renderApp('/customer/login');
+    fireEvent.click(screen.getByRole('link', { name: /Войти в демо/ }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/customer/dashboard');
+    });
+
+    const accessToken = window.localStorage.getItem(CUSTOMER_TOKEN_KEY);
+    const refreshToken = window.localStorage.getItem(CUSTOMER_REFRESH_TOKEN_KEY);
+    expect(accessToken).toBeTruthy();
+    expect(refreshToken).toBeTruthy();
+
+    // 2. Exit to /customer landing — header shows "Кабинет" and links back to /customer/dashboard
+    cleanup();
+    renderApp('/customer');
+
+    const cabinetLink = await screen.findByRole('link', { name: 'Кабинет' });
+    expect(cabinetLink).toHaveAttribute('href', '/customer/dashboard');
+    fireEvent.click(cabinetLink);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/customer/dashboard');
+    });
+
+    // 3. Return to /customer via "Новый проект" and submit a new task -> straight to /customer/company
+    fireEvent.click(screen.getByRole('link', { name: 'Новый проект' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/customer');
+    });
+    expect(screen.getByRole('link', { name: 'Кабинет' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Ищу решение' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Опишите задачу' }), {
+      target: { value: 'Нужно автоматизировать контроль сроков отгрузки и оповещения клиентов' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/customer/company');
+    });
+    expect(window.localStorage.getItem(CUSTOMER_TOKEN_KEY)).toBe(accessToken);
+    expect(window.localStorage.getItem(CUSTOMER_REFRESH_TOKEN_KEY)).toBe(refreshToken);
+
+    // 4. Visiting /customer/login directly while already authenticated redirects to /customer/dashboard
+    cleanup();
+    renderApp('/customer/login');
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/customer/dashboard');
+    });
+  });
+
+  it('persists contractor refresh token, recovers from expired JWT on reload, redirects /contractor/login, and revokes on logout', async () => {
+    // 1. Log in as demo contractor (+79000000001 / 1234)
+    renderApp('/contractor/login');
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '+7 (900) 000-00-01' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Получить код' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/code');
+    });
+    fireEvent.change(screen.getByLabelText('Код подтверждения'), {
+      target: { value: '1234' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/market');
+    });
+
+    const initialAccess = window.localStorage.getItem(CONTRACTOR_TOKEN_KEY);
+    const initialRefresh = window.localStorage.getItem(CONTRACTOR_REFRESH_TOKEN_KEY);
+    expect(initialAccess).toBeTruthy();
+    expect(initialRefresh).toBeTruthy();
+
+    // 2. Visiting /contractor preserves session with "Кабинет", and /contractor/login redirects to market
+    cleanup();
+    renderApp('/contractor');
+    const contractorCabinet = await screen.findByRole('link', { name: 'Кабинет' });
+    expect(contractorCabinet).toHaveAttribute('href', '/contractor/market');
+
+    cleanup();
+    renderApp('/contractor/login');
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/market');
+    });
+
+    // 3. Expire contractor access token while keeping valid refresh token, reload onto /contractor/settings
+    cleanup();
+    window.localStorage.setItem(CONTRACTOR_TOKEN_KEY, 'expired.contractor.jwt');
+    const callsBeforeReload = bridge.calls.length;
+
+    renderApp('/contractor/settings');
+
+    const logoutButton = await screen.findByRole('button', { name: 'Выйти' });
+    await waitFor(() => {
+      const refreshCalls = bridge.calls
+        .slice(callsBeforeReload)
+        .filter((call) => call.method === 'POST' && call.path === '/api/v1/auth/refresh');
+      expect(refreshCalls).toHaveLength(1);
+      expect(refreshCalls[0]?.status).toBe(200);
+      expect(window.localStorage.getItem(CONTRACTOR_TOKEN_KEY)).not.toBe('expired.contractor.jwt');
+    });
+
+    const rotatedRefresh = window.localStorage.getItem(CONTRACTOR_REFRESH_TOKEN_KEY);
+    expect(rotatedRefresh).toBeTruthy();
+    expect(rotatedRefresh).not.toBe(initialRefresh);
+
+    // 4. Logout revokes refresh token via POST /api/v1/auth/logout and clears both tokens
+    const callsBeforeLogout = bridge.calls.length;
+    fireEvent.click(logoutButton);
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/contractor/login');
+    });
+    expect(window.localStorage.getItem(CONTRACTOR_TOKEN_KEY)).toBeNull();
+    expect(window.localStorage.getItem(CONTRACTOR_REFRESH_TOKEN_KEY)).toBeNull();
+
+    const logoutCalls = bridge.calls.slice(callsBeforeLogout);
+    expect(
+      logoutCalls.some(
+        (call) =>
+          call.method === 'POST' && call.path === '/api/v1/auth/logout' && call.status === 200,
+      ),
+    ).toBe(true);
+
+    // 5. Replaying the revoked refresh token directly against the backend fails with 401
+    const replayRes = await app.request('/api/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: rotatedRefresh }),
+    });
+    expect(replayRes.status).toBe(401);
   });
 });

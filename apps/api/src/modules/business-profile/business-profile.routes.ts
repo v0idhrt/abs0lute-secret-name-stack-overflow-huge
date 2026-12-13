@@ -8,6 +8,8 @@ import {
   BusinessWorkspaceResponseSchema,
   CompleteCustomerOnboardingRequestSchema,
   CrawlEnrichRequestSchema,
+  CrawlMirrorRequestSchema,
+  CrawlMirrorResponseSchema,
   type CrawlStreamEvent,
   CreateBusinessRequestInputSchema,
   DeleteBusinessDocumentResponseSchema,
@@ -26,6 +28,7 @@ import {
   enrichMyBusinessProfile,
   getMyBusinessWorkspace,
   listMyBusinessRequests,
+  mirrorMyCrawlUrl,
   prepareBusinessProfileEnrichment,
   updateMyCustomerCompany,
   uploadMyBusinessDocument,
@@ -205,6 +208,45 @@ const enrichStreamRoute = createRoute({
     200: {
       description: 'Server-sent crawl events, serialized as JSON in SSE data fields',
       content: { 'text/event-stream': { schema: z.string() } },
+    },
+  },
+});
+
+const crawlMirrorRoute = createRoute({
+  method: 'post',
+  path: '/me/crawl-mirror',
+  tags: ['BusinessProfile'],
+  summary: 'Fetch and sanitize any real website page into a DOM mirror for the crawler stage',
+  request: {
+    body: {
+      content: { 'application/json': { schema: CrawlMirrorRequestSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    200: {
+      description: 'Sanitized HTML+CSS page mirror plus extracted grounded evidence',
+      content: { 'application/json': { schema: CrawlMirrorResponseSchema } },
+    },
+    400: {
+      description: 'Validation error or unsafe website URL',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    401: {
+      description: 'Missing or invalid Bearer token',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    403: {
+      description: 'Only customer accounts may mirror website pages',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    429: {
+      description: 'Per-user crawl mirror hourly rate limit exceeded',
+      content: { 'application/json': { schema: ApiErrorSchema } },
+    },
+    502: {
+      description: 'Upstream page could not be fetched or returned no usable document',
+      content: { 'application/json': { schema: ApiErrorSchema } },
     },
   },
 });
@@ -749,6 +791,10 @@ export const businessProfileRoutes = new OpenAPIHono({
         await pending;
       }
     });
+  })
+  .openapi(crawlMirrorRoute, async (c) => {
+    const mirror = await mirrorMyCrawlUrl(c.req.header('authorization'), c.req.valid('json'));
+    return c.json(mirror, 200);
   })
   .openapi(verifyFieldsRoute, async (c) => {
     const workspace = await verifyMyBusinessProfileFields(

@@ -1,9 +1,14 @@
 // @role заказчик
 
-import { useRef, useState } from 'react';
-import { caseExamples, publicProfile, useDemo } from '@/entities/session';
+import { useContext, useRef, useState } from 'react';
+import {
+  caseExamples,
+  publicProfile,
+  useDemo,
+  useHasCustomerSessionTokens,
+} from '@/entities/session';
 import { useRequest } from '@/features/request';
-import { useScreenPath } from '@/shared/routing/navigation';
+import { NavigationMode, useScreenPath } from '@/shared/routing/navigation';
 import { Image, Link } from '@/shared/routing/next-compat';
 import {
   ArrowDownRight,
@@ -219,6 +224,12 @@ const questions = [
 
 export function Concept() {
   const path = useScreenPath();
+  const mode = useContext(NavigationMode);
+  const { state } = useDemo();
+  const hasCustomerSession = useHasCustomerSessionTokens();
+  const customerAuthenticated =
+    Boolean(state.phone.client) &&
+    (mode !== 'product' || Boolean(state.showcaseProjects) || hasCustomerSession);
   const example = useRef<HTMLDialogElement>(null);
   const [menu, setMenu] = useState(false);
   return (
@@ -265,8 +276,11 @@ export function Concept() {
               </div>
             )}
           </div>
-          <Link className={s.login} href={path('client-login')}>
-            Войти <ArrowUpRight />
+          <Link
+            className={s.login}
+            href={path(customerAuthenticated ? 'client-dashboard' : 'client-login')}
+          >
+            {customerAuthenticated ? 'Кабинет' : 'Войти'} <ArrowUpRight />
           </Link>
         </header>
         <div className={s.grid}>

@@ -1,10 +1,10 @@
 // @role исполнитель
 
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { providerMarketOrders } from '@/entities/order';
 import { useGetOrdersQuery } from '@/entities/order/client';
-import { useDemo } from '@/entities/session';
-import { useNavigate, useScreenPath } from '@/shared/routing/navigation';
+import { useDemo, useHasContractorSessionTokens } from '@/entities/session';
+import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Image, Link } from '@/shared/routing/next-compat';
 import {
   ArrowDownRight,
@@ -95,10 +95,20 @@ function OpenOrders() {
 
 export function ContractorHome() {
   const path = useScreenPath();
-  const { account } = useDemo();
+  const mode = useContext(NavigationMode);
+  const { account, state } = useDemo();
+  const hasContractorSession = useHasContractorSessionTokens();
+  const activeAccount =
+    account && (mode !== 'product' || Boolean(state.showcaseProjects) || hasContractorSession)
+      ? account
+      : undefined;
   const other = path('home-client');
   const entry = path(
-    !account ? 'provider-login' : account.company ? 'provider-market' : 'provider-profile',
+    !activeAccount
+      ? 'provider-login'
+      : activeAccount.company
+        ? 'provider-market'
+        : 'provider-profile',
   );
   const [menu, setMenu] = useState(false);
   return (
@@ -136,7 +146,7 @@ export function ContractorHome() {
             )}
           </div>
           <Link className={s.login} href={entry}>
-            {account ? 'Кабинет' : 'Войти'} <ArrowUpRight />
+            {activeAccount ? 'Кабинет' : 'Войти'} <ArrowUpRight />
           </Link>
         </header>
         <div className={s.grid}>
@@ -160,14 +170,16 @@ export function ContractorHome() {
             </p>
             <div className={s.cut}>
               <Link
-                href={account ? entry : path('provider-market')}
+                href={activeAccount ? entry : path('provider-market')}
                 aria-label={
-                  account && !account.company ? 'Продолжить заполнение профиля' : undefined
+                  activeAccount && !activeAccount.company
+                    ? 'Продолжить заполнение профиля'
+                    : undefined
                 }
               >
-                {!account
+                {!activeAccount
                   ? 'Получать заказы'
-                  : account.company
+                  : activeAccount.company
                     ? 'Перейти к заказам'
                     : 'Продолжить профиль'}{' '}
                 <ArrowUpRight />

@@ -6,19 +6,26 @@ import type { Order } from '@/entities/order';
 import {
   ContractorApiError,
   CustomerApiError,
+  clearContractorTokens,
+  clearCustomerTokens,
   contractorApi,
   contractorErrorMessage,
   customerApi,
   customerErrorMessage,
+  getContractorRefreshToken,
   getContractorToken,
+  getCustomerRefreshToken,
   getCustomerToken,
   hydrateContractorState,
   hydrateCustomerState,
   loadContractorWorkspace,
   loadCustomerSession,
-  setContractorToken,
-  setCustomerToken,
+  setContractorSessionTokens,
+  setCustomerSessionTokens,
+  startCustomerProjectDraft,
   useDemo,
+  useHasContractorSessionTokens,
+  useHasCustomerSessionTokens,
 } from '@/entities/session';
 import { NavigationMode, useNavigate, useScreenPath } from '@/shared/routing/navigation';
 import { Link, useRouter } from '@/shared/routing/next-compat';
@@ -37,11 +44,13 @@ export function PhoneAuth({
   stage: 'phone' | 'code' | 'register';
   responseOrder?: Order;
 }) {
-  const { state, update } = useDemo();
+  const { state, account, customerHydrating, contractorHydrating, update } = useDemo();
   const navigate = useNavigate();
   const provider = role === 'provider';
   const mode = useContext(NavigationMode);
   const real = mode === 'product';
+  const hasCustomerSession = useHasCustomerSessionTokens();
+  const hasContractorSession = useHasContractorSessionTokens();
   const api = provider ? contractorApi : customerApi;
   const errorMessage = provider ? contractorErrorMessage : customerErrorMessage;
   const savedChallenge = state.challenges?.[role];
@@ -55,15 +64,27 @@ export function PhoneAuth({
   });
   const { mutateAsync: register } = useMutation({ mutationFn: api.register });
   const { mutateAsync: hydrateCustomer, isPending: hydrating } = useMutation({
-    mutationFn: ({ token, preferred }: { token: string; preferred?: string }) =>
+    mutationFn: ({ token, preferred }: { token?: string; preferred?: string }) =>
       loadCustomerSession(token, preferred),
   });
   const { mutateAsync: hydrateContractor } = useMutation({
     mutationFn: loadContractorWorkspace,
   });
-  const loginAttempt = useRef<{ phone: string; code: string; token: string }>(null);
-  const registrationAttempt = useRef<{ verificationToken: string; token: string }>(null);
+  const loginAttempt = useRef<{
+    phone: string;
+    code: string;
+    token: string;
+    refreshToken?: string;
+  }>(null);
+  const registrationAttempt = useRef<{
+    verificationToken: string;
+    token: string;
+    refreshToken?: string;
+  }>(null);
   const [demoBusy, setDemoBusy] = useState(false);
+  const path = useScreenPath();
+  const router = useRouter();
+  const order = provider ? responseOrder : undefined;
   const verified = state.confirmed[role];
   const [now, tick] = useState(Date.now);
   const deadline = challenge?.expiresAt;
@@ -72,6 +93,52 @@ export function PhoneAuth({
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [stage, deadline]);
+  useEffect(() => {
+    if (!real || stage !== 'phone' || demoBusy) return;
+    if (!provider) {
+      if (customerHydrating || !state.phone.client || !hasCustomerSession) return;
+      if (state.pendingRequest) {
+        update((draft) => {
+          if (draft.pendingRequest) startCustomerProjectDraft(draft, draft.pendingRequest);
+        });
+        clearDraft(mode, 'request');
+        router.replace(path('client-company'));
+      } else {
+        router.replace(path('client-dashboard'));
+      }
+      return;
+    }
+    if (contractorHydrating || !state.contractor || !hasContractorSession) return;
+    if (order) {
+      update((draft) => {
+        draft.orderId = order.id;
+      });
+      router.replace(
+        path(account?.verification === 'approved' ? 'provider-response' : 'provider-verification'),
+      );
+      return;
+    }
+    router.replace(path(account?.company ? 'provider-market' : 'provider-profile'));
+  }, [
+    account?.company,
+    account?.verification,
+    contractorHydrating,
+    customerHydrating,
+    demoBusy,
+    hasContractorSession,
+    hasCustomerSession,
+    mode,
+    order,
+    path,
+    provider,
+    real,
+    router,
+    stage,
+    state.contractor,
+    state.pendingRequest,
+    state.phone.client,
+    update,
+  ]);
   function finish() {
     if (!provider && state.pendingRequest) clearDraft(mode, 'request');
   }
@@ -93,8 +160,8 @@ export function PhoneAuth({
     });
     tick(Date.now());
   }
-  async function signInContractor(token: string) {
-    setContractorToken(token);
+  async function signInContractor(token: string, refreshToken?: string) {
+    setContractorSessionTokens(refreshToken ? { token, refreshToken } : { token });
     try {
       const data = await hydrateContractor();
       update((draft) => {
@@ -104,12 +171,13 @@ export function PhoneAuth({
         delete draft.providerVerificationToken;
       });
     } catch (issue) {
-      setContractorToken(null);
+      clearContractorTokens();
       throw issue;
     }
   }
   async function signInCustomer(
     token: string,
+    refreshToken: string | undefined,
     phone: string,
     intent: 'login' | 'register' | 'demo',
   ) {
@@ -119,7 +187,7 @@ export function PhoneAuth({
       preferred:
         state.phone.client === phone && typeof preferred === 'string' ? preferred : undefined,
     });
-    setCustomerToken(token);
+    setCustomerSessionTokens(refreshToken ? { token, refreshToken } : { token });
     update((draft) => {
       hydrateCustomerState(draft, data, intent !== 'demo');
       delete draft.challenges?.client;
@@ -140,8 +208,14 @@ export function PhoneAuth({
     try {
       const current = provider ? getContractorToken() : getCustomerToken();
       let token = loginAttempt.current?.phone === phone ? loginAttempt.current.token : undefined;
-      if (!token && current && (provider ? !!state.contractor : state.phone.client === phone))
+      let refreshToken =
+        loginAttempt.current?.phone === phone ? loginAttempt.current.refreshToken : undefined;
+      if (!token && current && (provider ? !!state.contractor : state.phone.client === phone)) {
         token = current;
+        refreshToken = provider
+          ? (getContractorRefreshToken() ?? undefined)
+          : (getCustomerRefreshToken() ?? undefined);
+      }
       if (!token) {
         try {
           await requestOtp('+' + phone);
@@ -152,13 +226,14 @@ export function PhoneAuth({
         const result = await verifyOtp({ phone: '+' + phone, code: '1234' });
         if (result.status !== 'authenticated') throw new Error('Демоаккаунт недоступен');
         token = result.token;
-        loginAttempt.current = { phone, code: '1234', token };
+        refreshToken = result.refreshToken;
+        loginAttempt.current = { phone, code: '1234', token, refreshToken };
       }
       if (provider) {
-        await signInContractor(token);
+        await signInContractor(token, refreshToken);
         navigate('provider-portfolio');
       } else {
-        await signInCustomer(token, phone, 'demo');
+        await signInCustomer(token, refreshToken, phone, 'demo');
       }
     } catch (issue) {
       if (
@@ -166,17 +241,14 @@ export function PhoneAuth({
         issue.status === 401
       ) {
         loginAttempt.current = null;
-        if (provider) setContractorToken(null);
-        else setCustomerToken(null);
+        if (provider) clearContractorTokens();
+        else clearCustomerTokens();
       }
       setError(errorMessage(issue));
     } finally {
       setDemoBusy(false);
     }
   }
-  const path = useScreenPath();
-  const router = useRouter();
-  const order = provider ? responseOrder : undefined;
   const authPath = (step: 'provider-login' | 'provider-code' | 'provider-register') =>
     path(step) + (order ? '?respond=' + encodeURIComponent(order.id) : '');
   const login = provider ? (
@@ -334,9 +406,9 @@ export function PhoneAuth({
                 const attempt = loginAttempt.current;
                 if (attempt?.phone === phone && attempt.code === entered) {
                   if (provider) {
-                    await signInContractor(attempt.token);
+                    await signInContractor(attempt.token, attempt.refreshToken);
                     navigate('provider-market');
-                  } else await signInCustomer(attempt.token, phone, 'login');
+                  } else await signInCustomer(attempt.token, attempt.refreshToken, phone, 'login');
                   return;
                 }
                 if (Date.now() >= expiresAt) return 'Получите новый код';
@@ -352,11 +424,16 @@ export function PhoneAuth({
                   else navigate('client-name');
                   return;
                 }
-                loginAttempt.current = { phone, code: entered, token: result.token };
+                loginAttempt.current = {
+                  phone,
+                  code: entered,
+                  token: result.token,
+                  refreshToken: result.refreshToken,
+                };
                 if (provider) {
-                  await signInContractor(result.token);
+                  await signInContractor(result.token, result.refreshToken);
                   navigate('provider-market');
-                } else await signInCustomer(result.token, phone, 'login');
+                } else await signInCustomer(result.token, result.refreshToken, phone, 'login');
               } catch (issue) {
                 const message = errorMessage(issue);
                 const codeIssue =
@@ -434,21 +511,24 @@ export function PhoneAuth({
             try {
               const attempt = registrationAttempt.current;
               const email = str(v, 'email');
-              const token =
+              const registered =
                 attempt?.verificationToken === verificationToken
-                  ? attempt.token
-                  : (
-                      await register({
-                        verificationToken,
-                        fullName: name,
-                        ...(provider && email ? { email } : {}),
-                      })
-                    ).token;
-              registrationAttempt.current = { verificationToken, token };
+                  ? { token: attempt.token, refreshToken: attempt.refreshToken }
+                  : await register({
+                      verificationToken,
+                      fullName: name,
+                      ...(provider && email ? { email } : {}),
+                    });
+              registrationAttempt.current = {
+                verificationToken,
+                token: registered.token,
+                refreshToken: registered.refreshToken,
+              };
               if (provider) {
-                await signInContractor(token);
+                await signInContractor(registered.token, registered.refreshToken);
                 navigate('provider-profile');
-              } else await signInCustomer(token, phone, 'register');
+              } else
+                await signInCustomer(registered.token, registered.refreshToken, phone, 'register');
             } catch (issue) {
               return errorMessage(issue);
             }

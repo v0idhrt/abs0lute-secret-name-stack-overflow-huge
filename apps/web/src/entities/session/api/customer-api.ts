@@ -24,8 +24,21 @@ import {
   type UpdateMarketplaceOrderLifecycleRequest,
 } from '@app/shared';
 import { apiClient } from '@/core/api-client';
+import {
+  CUSTOMER_REFRESH_TOKEN_KEY,
+  CUSTOMER_TOKEN_KEY,
+  clearCustomerTokens,
+  getCustomerRefreshToken,
+  getCustomerSessionEpoch,
+  getCustomerToken,
+  hasCustomerSessionTokens,
+  RefreshTransientError,
+  refreshCustomerAccessToken,
+  setCustomerSessionTokens,
+  setCustomerToken,
+  useHasCustomerSessionTokens,
+} from '@/shared/auth/session-tokens';
 
-const tokenKey = 'podelu:auth:customer:token';
 const {
   auth,
   'business-profile': business,
@@ -42,31 +55,27 @@ const agreement = collaboration.threads[':threadId'];
 const deal = deals[':dealId'];
 const stage = deal.stages[':stageId'];
 
+export {
+  CUSTOMER_REFRESH_TOKEN_KEY,
+  CUSTOMER_TOKEN_KEY,
+  clearCustomerTokens,
+  getCustomerRefreshToken,
+  getCustomerSessionEpoch,
+  getCustomerToken,
+  hasCustomerSessionTokens,
+  refreshCustomerAccessToken,
+  setCustomerSessionTokens,
+  setCustomerToken,
+  useHasCustomerSessionTokens,
+};
+
 export type CustomerCatalogueQuery = NonNullable<
   NonNullable<Parameters<typeof matching.contractors.$get>[0]>['query']
 >;
 
-async function blob(request: Promise<Response>) {
-  const response = await request;
-  await checkResponse(response);
-  return response.blob();
-}
+type AuthOptions = { headers: { Authorization: string } };
 
-export function getCustomerToken() {
-  try {
-    return window.localStorage.getItem(tokenKey);
-  } catch {
-    return null;
-  }
-}
-
-export function setCustomerToken(token: string | null) {
-  if (token) window.localStorage.setItem(tokenKey, token);
-  else window.localStorage.removeItem(tokenKey);
-}
-
-function authorize(token = getCustomerToken()) {
-  if (!token) throw new Error('Войдите в аккаунт заказчика');
+function authHeaders(token: string): AuthOptions {
   return { headers: { Authorization: 'Bearer ' + token } };
 }
 
@@ -98,6 +107,61 @@ async function json<T extends Response>(
   return (response as Extract<T, { ok: true }>).json();
 }
 
+async function withAuth<T extends Response>(
+  call: (authOptions: AuthOptions) => Promise<T>,
+  explicitToken?: string,
+): Promise<T> {
+  let token = explicitToken ?? getCustomerToken();
+  if (!token && !explicitToken && getCustomerRefreshToken()) {
+    try {
+      token = await refreshCustomerAccessToken(null);
+    } catch (error) {
+      if (error instanceof RefreshTransientError) {
+        throw new CustomerApiError(error.message, error.status, error.code);
+      }
+      throw error;
+    }
+  }
+  if (!token) {
+    throw new CustomerApiError('Войдите в аккаунт заказчика', 401, 'UNAUTHENTICATED');
+  }
+
+  let response = await call(authHeaders(token));
+  if (response.status === 401 && (!explicitToken || explicitToken === getCustomerToken())) {
+    let refreshed: string | null;
+    try {
+      refreshed = await refreshCustomerAccessToken(token);
+    } catch (error) {
+      if (error instanceof RefreshTransientError) {
+        throw new CustomerApiError(error.message, error.status, error.code);
+      }
+      throw error;
+    }
+    if (refreshed) {
+      response = await call(authHeaders(refreshed));
+    }
+  }
+  return response;
+}
+
+async function jsonWithAuth<T extends Response>(
+  call: (authOptions: AuthOptions) => Promise<T>,
+  explicitToken?: string,
+): Promise<Awaited<ReturnType<Extract<T, { ok: true }>['json']>>> {
+  const response = await withAuth(call, explicitToken);
+  await checkResponse(response);
+  return (response as Extract<T, { ok: true }>).json();
+}
+
+async function blobWithAuth(
+  call: (authOptions: AuthOptions) => Promise<Response>,
+  explicitToken?: string,
+): Promise<Blob> {
+  const response = await withAuth(call, explicitToken);
+  await checkResponse(response);
+  return response.blob();
+}
+
 export function customerErrorMessage(error: unknown) {
   return error instanceof Error && !(error instanceof TypeError)
     ? error.message
@@ -111,117 +175,176 @@ export const customerApi = {
     json(auth.otp.verify.$post({ json: { phone, role: 'customer', code } })),
   register: (data: Omit<CompletePhoneRegistration, 'role'>) =>
     json(auth.otp['complete-registration'].$post({ json: { ...data, role: 'customer' } })),
-  me: (token?: string) => json(auth.me.$get({}, authorize(token))),
-  updateAccount: (data: UpdateCustomerAccountRequest) =>
-    json(auth.me.$patch({ json: data }, authorize())),
-  businessProfile: (token?: string) => json(business.me.$get({}, authorize(token))),
-  updateBusinessProfile: (data: Partial<CustomerCompanyContext>) =>
-    json(business.me.$patch({ json: data }, authorize())),
-  enrichBusinessProfile: (data: EnrichBusinessProfileRequest) =>
-    json(business.me.enrich.$post({ json: data }, authorize())),
-  uploadDocument: (file: File) =>
-    json(business.documents.$post({ form: { file, kind: 'technical_spec' } }, authorize())),
-  async downloadDocument(documentId: string) {
-    const response = await business.documents[':documentId'].download.$get(
-      { param: { documentId } },
-      authorize(),
-    );
-    await checkResponse(response);
-    return response.blob();
+  async logout() {
+    const refreshToken = getCustomerRefreshToken();
+    clearCustomerTokens();
+    try {
+      await auth.logout.$post({ json: refreshToken ? { refreshToken } : {} });
+    } catch {
+      /* Local tokens are already cleared; ignore transient logout network errors. */
+    }
   },
-  listSessions: (token?: string) => json(diagnostic.sessions.$get({ query: {} }, authorize(token))),
+  me: (token?: string) => jsonWithAuth((authOptions) => auth.me.$get({}, authOptions), token),
+  updateAccount: (data: UpdateCustomerAccountRequest) =>
+    jsonWithAuth((authOptions) => auth.me.$patch({ json: data }, authOptions)),
+  businessProfile: (token?: string) =>
+    jsonWithAuth((authOptions) => business.me.$get({}, authOptions), token),
+  updateBusinessProfile: (data: Partial<CustomerCompanyContext>) =>
+    jsonWithAuth((authOptions) => business.me.$patch({ json: data }, authOptions)),
+  enrichBusinessProfile: (data: EnrichBusinessProfileRequest) =>
+    jsonWithAuth((authOptions) => business.me.enrich.$post({ json: data }, authOptions)),
+  uploadDocument: (file: File) =>
+    jsonWithAuth((authOptions) =>
+      business.documents.$post({ form: { file, kind: 'technical_spec' } }, authOptions),
+    ),
+  downloadDocument: (documentId: string) =>
+    blobWithAuth((authOptions) =>
+      business.documents[':documentId'].download.$get({ param: { documentId } }, authOptions),
+    ),
+  listSessions: (token?: string) =>
+    jsonWithAuth((authOptions) => diagnostic.sessions.$get({ query: {} }, authOptions), token),
   getSession: (sessionId: string, token?: string) =>
-    json(session.$get({ param: { sessionId } }, authorize(token))),
+    jsonWithAuth((authOptions) => session.$get({ param: { sessionId } }, authOptions), token),
   startSession: (data: StartDiagnosticSessionRequest) =>
-    json(diagnostic.sessions.$post({ json: data }, authorize())),
+    jsonWithAuth((authOptions) => diagnostic.sessions.$post({ json: data }, authOptions)),
   submitBrief: (sessionId: string, data: CustomerDiagnosticBrief) =>
-    json(session.brief.$post({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      session.brief.$post({ param: { sessionId }, json: data }, authOptions),
+    ),
   updateReview: (sessionId: string, data: UpdateCustomerDiagnosticReview) =>
-    json(session.review.$patch({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      session.review.$patch({ param: { sessionId }, json: data }, authOptions),
+    ),
   refine: (sessionId: string, data: RefineCustomerDiagnosis) =>
-    json(session.refine.$post({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      session.refine.$post({ param: { sessionId }, json: data }, authOptions),
+    ),
   generateTz: (sessionId: string) =>
-    json(session['generate-tz'].$post({ param: { sessionId } }, authorize())),
+    jsonWithAuth((authOptions) =>
+      session['generate-tz'].$post({ param: { sessionId } }, authOptions),
+    ),
   approveTz: (sessionId: string, data: ApproveTechnicalSpecRequest) =>
-    json(session['approve-tz'].$post({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      session['approve-tz'].$post({ param: { sessionId }, json: data }, authOptions),
+    ),
   catalogue: (query: CustomerCatalogueQuery = {}) =>
-    json(matching.contractors.$get({ query }, authorize())),
+    jsonWithAuth((authOptions) => matching.contractors.$get({ query }, authOptions)),
   contractor: (contractorId: string) =>
-    json(contractor.$get({ param: { contractorId }, query: {} }, authorize())),
+    jsonWithAuth((authOptions) =>
+      contractor.$get({ param: { contractorId }, query: {} }, authOptions),
+    ),
   contractorCases: (contractorId: string) =>
-    json(contractor.cases.$get({ param: { contractorId } }, authorize())),
+    jsonWithAuth((authOptions) => contractor.cases.$get({ param: { contractorId } }, authOptions)),
   recommendations: (sessionId: string, withHistory: boolean) =>
-    json(
-      project.recommendations.$get({ param: { sessionId }, query: { withHistory } }, authorize()),
+    jsonWithAuth((authOptions) =>
+      project.recommendations.$get({ param: { sessionId }, query: { withHistory } }, authOptions),
     ),
   proposals: (sessionId: string) =>
-    json(project.proposals.$get({ param: { sessionId } }, authorize())),
+    jsonWithAuth((authOptions) => project.proposals.$get({ param: { sessionId } }, authOptions)),
   sendProposals: (sessionId: string, data: SendCollaborationProposalsRequest) =>
-    json(project.proposals.$post({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      project.proposals.$post({ param: { sessionId }, json: data }, authOptions),
+    ),
   marketplace: (sessionId: string) =>
-    json(project.marketplace.$get({ param: { sessionId } }, authorize())),
+    jsonWithAuth((authOptions) => project.marketplace.$get({ param: { sessionId } }, authOptions)),
   publish: (sessionId: string, data: PublishMarketplaceOrderRequest) =>
-    json(project.marketplace.$post({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      project.marketplace.$post({ param: { sessionId }, json: data }, authOptions),
+    ),
   marketplaceLifecycle: (sessionId: string, data: UpdateMarketplaceOrderLifecycleRequest) =>
-    json(project.marketplace.lifecycle.$post({ param: { sessionId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      project.marketplace.lifecycle.$post({ param: { sessionId }, json: data }, authOptions),
+    ),
   decideBid: (sessionId: string, bidId: string, data: CustomerDecideBidRequest) =>
-    json(
-      project.bids[':bidId'].decide.$post({ param: { sessionId, bidId }, json: data }, authorize()),
+    jsonWithAuth((authOptions) =>
+      project.bids[':bidId'].decide.$post({ param: { sessionId, bidId }, json: data }, authOptions),
     ),
-  threads: () => json(matching.threads.$get({}, authorize())),
+  threads: () => jsonWithAuth((authOptions) => matching.threads.$get({}, authOptions)),
   sendMessage: (threadId: string, body: string) =>
-    json(thread.messages.$post({ param: { threadId }, json: { body } }, authorize())),
-  sendAttachment: (threadId: string, file: File, body: string) =>
-    json(thread.attachments.$post({ param: { threadId }, form: { file, body } }, authorize())),
-  downloadAttachment: (threadId: string, attachmentId: string) =>
-    blob(
-      thread.attachments[':attachmentId'].$get({ param: { threadId, attachmentId } }, authorize()),
+    jsonWithAuth((authOptions) =>
+      thread.messages.$post({ param: { threadId }, json: { body } }, authOptions),
     ),
-  notifications: () => json(matching.notifications.$get({}, authorize())),
+  sendAttachment: (threadId: string, file: File, body: string) =>
+    jsonWithAuth((authOptions) =>
+      thread.attachments.$post({ param: { threadId }, form: { file, body } }, authOptions),
+    ),
+  downloadAttachment: (threadId: string, attachmentId: string) =>
+    blobWithAuth((authOptions) =>
+      thread.attachments[':attachmentId'].$get({ param: { threadId, attachmentId } }, authOptions),
+    ),
+  notifications: () => jsonWithAuth((authOptions) => matching.notifications.$get({}, authOptions)),
   markNotificationsRead: (ids: string[]) =>
-    json(matching.notifications.read.$post({ json: { ids } }, authorize())),
+    jsonWithAuth((authOptions) =>
+      matching.notifications.read.$post({ json: { ids } }, authOptions),
+    ),
   collaborationOverview: (sessionId: string) =>
-    json(collaboration.projects[':sessionId'].$get({ param: { sessionId } }, authorize())),
-  agreement: (threadId: string) => json(agreement.$get({ param: { threadId } }, authorize())),
+    jsonWithAuth((authOptions) =>
+      collaboration.projects[':sessionId'].$get({ param: { sessionId } }, authOptions),
+    ),
+  agreement: (threadId: string) =>
+    jsonWithAuth((authOptions) => agreement.$get({ param: { threadId } }, authOptions)),
   sendAgreement: (threadId: string, data: CreateCommercialProposalRequest) =>
-    json(agreement.proposals.$post({ param: { threadId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      agreement.proposals.$post({ param: { threadId }, json: data }, authOptions),
+    ),
   reviewAgreement: (proposalId: string, data: CustomerReviewCommercialProposalRequest) =>
-    json(
+    jsonWithAuth((authOptions) =>
       collaboration.proposals[':proposalId'].review.$post(
         { param: { proposalId }, json: data },
-        authorize(),
+        authOptions,
       ),
     ),
   reopenAgreement: (threadId: string, reason: string) =>
-    json(
-      agreement['reopen-agreement'].$post({ param: { threadId }, json: { reason } }, authorize()),
+    jsonWithAuth((authOptions) =>
+      agreement['reopen-agreement'].$post({ param: { threadId }, json: { reason } }, authOptions),
     ),
   externalMilestone: (threadId: string, milestone: 'request_completion' | 'confirm_completion') =>
-    json(
+    jsonWithAuth((authOptions) =>
       agreement['external-milestone'].$post(
         { param: { threadId }, json: { milestone } },
-        authorize(),
+        authOptions,
       ),
     ),
-  deal: (dealId: string) => json(deal.$get({ param: { dealId } }, authorize())),
+  deal: (dealId: string) =>
+    jsonWithAuth((authOptions) => deal.$get({ param: { dealId } }, authOptions)),
   reservePayment: (dealId: string) =>
-    json(deal['reserve-payment'].$post({ param: { dealId }, json: {} }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal['reserve-payment'].$post({ param: { dealId }, json: {} }, authOptions),
+    ),
   fundStage: (dealId: string, stageId: string) =>
-    json(stage.fund.$post({ param: { dealId, stageId }, json: {} }, authorize())),
+    jsonWithAuth((authOptions) =>
+      stage.fund.$post({ param: { dealId, stageId }, json: {} }, authOptions),
+    ),
   reviewStage: (dealId: string, stageId: string, data: ReviewStageDeliveryRequest) =>
-    json(stage.review.$post({ param: { dealId, stageId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      stage.review.$post({ param: { dealId, stageId }, json: data }, authOptions),
+    ),
   openDispute: (dealId: string, data: OpenDealDisputeRequest) =>
-    json(deal.disputes.$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.disputes.$post({ param: { dealId }, json: data }, authOptions),
+    ),
   uploadMaterial: (dealId: string, purpose: DealMaterial['purpose'], note: string, file?: File) =>
-    json(deal.materials.$post({ param: { dealId }, form: { purpose, note, file } }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.materials.$post({ param: { dealId }, form: { purpose, note, file } }, authOptions),
+    ),
   downloadMaterial: (dealId: string, materialId: string) =>
-    blob(deal.materials[':materialId'].$get({ param: { dealId, materialId } }, authorize())),
+    blobWithAuth((authOptions) =>
+      deal.materials[':materialId'].$get({ param: { dealId, materialId } }, authOptions),
+    ),
   submitMetrics: (dealId: string, data: SubmitEfficiencyMetricsRequest) =>
-    json(deal.metrics.submit.$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.metrics.submit.$post({ param: { dealId }, json: data }, authOptions),
+    ),
   confirmMetrics: (dealId: string, data: CounterpartyConfirmMetricsRequest) =>
-    json(deal.metrics.confirm.$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.metrics.confirm.$post({ param: { dealId }, json: data }, authOptions),
+    ),
   submitAssessment: (dealId: string, data: CustomerDealAssessmentInput) =>
-    json(deal.assessment.$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal.assessment.$post({ param: { dealId }, json: data }, authOptions),
+    ),
   casePublicity: (dealId: string, data: UpdateCasePublicityRequest) =>
-    json(deal['case-publicity'].$post({ param: { dealId }, json: data }, authorize())),
+    jsonWithAuth((authOptions) =>
+      deal['case-publicity'].$post({ param: { dealId }, json: data }, authOptions),
+    ),
 };
